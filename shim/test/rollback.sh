@@ -1,0 +1,175 @@
+#!/bin/sh
+# Rollback for shared-screen play, on the host: two shims, the fake core, a
+# loopback link shaped by netem.
+#
+#   ./rollback.sh
+#   DELAY_MS=60 JITTER_MS=20 LOSS=2 FRAMES=1500 ./rollback.sh
+#
+# The fake core folds both players' inputs into its state every frame
+# (FAKE_STATE_INPUTS), so a state hash that matches the peer's proves both
+# devices ran every frame up to it on the same inputs - which, with one side
+# guessing and replaying, is the whole claim. Inputs change every frame
+# (HARNESS_VARY_INPUT): every guess is wrong, the worst case.
+#
+# Cases:
+#   clean        no shaping: rollback is agreed and stays in sync
+#   lockstep     the shaped link in lockstep, at the delay that link needs
+#   short        lockstep again at rollback's delay: what that delay costs
+#                without rollback
+#   rollback     the same link with rollback: must replay, stay in sync, stall
+#                far less than lockstep at its delay, and not much more than
+#                lockstep at the long one - the same play, six frames sooner
+#   one-sided    only the host asks: both play lockstep
+#   inexact      a core whose load is not exact: rollback desyncs, and the
+#                second mismatch ends it; lockstep then holds
+#   canon        the same core, loading every frame it saves: no desync
+#   too-large    a state too large to save every frame is never offered
+#
+# Shaped cases run in their own network namespace (unshare -rn) and are
+# skipped, with a note, where that or netem is unavailable.
+
+set -u
+cd "$(dirname "$0")"
+
+CC="${CC:-cc}"
+DELAY_MS="${DELAY_MS:-40}"
+JITTER_MS="${JITTER_MS:-10}"
+LOSS="${LOSS:-1}"
+FRAMES="${FRAMES:-1500}"
+FRAME_MS="${FRAME_MS:-12}"
+LOCKSTEP_DELAY="${LOCKSTEP_DELAY:-8}"
+OUT=$(mktemp -d)
+PORT=${PORT:-$((42000 + ($$ % 18000)))}
+cleanup() {
+	if [ -n "${KEEP_TEST_OUTPUT:-}" ]; then echo "test logs kept at $OUT"; else rm -rf "$OUT"; fi
+}
+trap cleanup EXIT
+
+echo "== building"
+(cd .. && make native >/dev/null 2>&1) || { echo "FAIL: shim did not build"; exit 1; }
+$CC fake_core.c -o "$OUT/fake_libretro.so" -shared -fPIC -I../include -O0 -std=gnu99 || exit 1
+$CC harness.c   -o "$OUT/harness"          -I../include -O0 -std=gnu99 -ldl || exit 1
+SHIM=../../bin/native/netplay_shim.so
+
+cat > "$OUT/pair.sh" <<'PAIR'
+#!/bin/sh
+if [ -n "${NETEM:-}" ]; then
+	ip link set lo up || exit 3
+	tc qdisc add dev lo root netem $NETEM || exit 3
+fi
+printf 'role=host\nport=%s\nmode=netplay\ninput_delay=%s\n%s' "$PAIR_PORT" "$PAIR_DELAY" "$PAIR_HOST_LINES" > "$PAIR_OUT/$PAIR_LABEL-host.session"
+printf 'role=client\nport=%s\npeer=127.0.0.1\nmode=netplay\ninput_delay=%s\n%s' "$PAIR_PORT" "$PAIR_DELAY" "$PAIR_CLIENT_LINES" > "$PAIR_OUT/$PAIR_LABEL-client.session"
+env $PAIR_ENV HARNESS_BUTTONS=16 HARNESS_VARY_INPUT=1 FAKE_STATE_INPUTS=1 \
+	NETPLAY_REAL_CORE="$PAIR_OUT/fake_libretro.so" \
+	NETPLAY_SESSION="$PAIR_OUT/$PAIR_LABEL-host.session" \
+	"$PAIR_OUT/harness" "$PAIR_SHIM" "$PAIR_FRAMES" "$PAIR_FRAME_MS" \
+	> "$PAIR_OUT/$PAIR_LABEL-host.log" 2>&1 &
+H=$!
+sleep 0.5
+env $PAIR_ENV HARNESS_BUTTONS=32 HARNESS_VARY_INPUT=1 FAKE_STATE_INPUTS=1 \
+	NETPLAY_REAL_CORE="$PAIR_OUT/fake_libretro.so" \
+	NETPLAY_SESSION="$PAIR_OUT/$PAIR_LABEL-client.session" \
+	"$PAIR_OUT/harness" "$PAIR_SHIM" "$PAIR_FRAMES" "$PAIR_FRAME_MS" \
+	> "$PAIR_OUT/$PAIR_LABEL-client.log" 2>&1 &
+C=$!
+wait $H; wait $C
+PAIR
+chmod +x "$OUT/pair.sh"
+
+RB='rollback=1
+'
+shaping=0
+if command -v unshare >/dev/null && \
+   unshare -rn sh -c 'ip link set lo up && tc qdisc add dev lo root netem loss 0% && tc qdisc del dev lo root' 2>/dev/null; then
+	shaping=1
+fi
+
+run() { # <label> <shaped 0|1> <input_delay> <host lines> <client lines> <env>
+	label=$1
+	if [ "$2" = 1 ] && [ "$shaping" = 0 ]; then
+		echo "  SKIP $label: unshare/netem unavailable"
+		touch "$OUT/$label-skipped"
+		return
+	fi
+	wrap=
+	netem=
+	if [ "$2" = 1 ]; then
+		wrap="unshare -rn"
+		netem="delay ${DELAY_MS}ms ${JITTER_MS}ms loss ${LOSS}%"
+	fi
+	PAIR_LABEL=$label PAIR_DELAY=$3 PAIR_HOST_LINES=$4 PAIR_CLIENT_LINES=$5 PAIR_ENV=$6 \
+	PAIR_OUT=$OUT PAIR_SHIM=$SHIM PAIR_PORT=$PORT PAIR_FRAMES=$FRAMES PAIR_FRAME_MS=$FRAME_MS \
+	NETEM=$netem $wrap sh "$OUT/pair.sh"
+	PORT=$((PORT + 2))
+}
+
+echo "== running (shaped link: ${DELAY_MS}ms +/- ${JITTER_MS}ms each way, ${LOSS}% loss)"
+run clean     0 3 "$RB" "$RB" ""
+run lockstep  1 "$LOCKSTEP_DELAY" "" "" ""
+run short     1 2 "" "" ""
+run rollback  1 "$LOCKSTEP_DELAY" "$RB" "$RB" ""
+run one-sided 0 3 "$RB" "" ""
+run inexact   1 "$LOCKSTEP_DELAY" "$RB" "$RB" "FAKE_LOAD_RESETS=1"
+run canon     1 "$LOCKSTEP_DELAY" "$RB" "$RB" "FAKE_LOAD_RESETS=1 NETPLAY_ROLLBACK_CANON=1"
+run too-large 0 3 "$RB" "$RB" "FAKE_STATE_PAD=3000000"
+
+both() { cat "$OUT/$1-host.log" "$OUT/$1-client.log" 2>/dev/null; }
+count() { both "$1" | grep -c "$2"; }
+sum() { both "$1" | sed -n "s/$2/\\1/p" | awk '{t+=$1} END {print t+0}'; }
+frames_of() { sed -n 's/.*session totals: \([0-9]*\) frames.*/\1/p' "$OUT/$1-host.log" | tail -1; }
+stalled_of() { sum "$1" '.*session totals: [0-9]* frames, stalled \([0-9]*\).*'; }
+rollbacks_of() { sum "$1" '.*rollback: \([0-9]*\) rollbacks, .*'; }
+
+fail=0
+say() { if [ "$1" -eq 0 ]; then echo "  ok   $2"; else echo "  MISS $2"; fail=1; fi; }
+skipped() { [ -f "$OUT/$1-skipped" ]; }
+
+echo
+printf '%-10s %7s %8s %10s %8s %8s\n' case frames stalled rollbacks in-sync desyncs
+for c in clean lockstep short rollback one-sided inexact canon too-large; do
+	skipped $c && { printf '%-10s %7s\n' $c skipped; continue; }
+	printf '%-10s %7s %8s %10s %8s %8s\n' $c "$(frames_of $c)" "$(stalled_of $c)" \
+		"$(rollbacks_of $c)" "$(count $c 'in sync at frame')" "$(count $c 'DESYNC')"
+done
+echo
+
+ran() { [ "$(frames_of "$1")" -ge $((FRAMES * 3 / 4)) ] 2>/dev/null; }
+
+[ "$(count clean 'rollback on from frame')" -ge 2 ]; say $? "clean: both devices run rollback"
+ran clean && [ "$(count clean 'in sync at frame')" -ge 3 ] && [ "$(count clean 'DESYNC')" -eq 0 ]
+say $? "clean: in sync at every check"
+
+if ! skipped rollback; then
+	ran lockstep && [ "$(count lockstep 'DESYNC')" -eq 0 ]; say $? "lockstep on the shaped link completes in sync"
+	ran rollback && [ "$(count rollback 'in sync at frame')" -ge 3 ] && [ "$(count rollback 'DESYNC')" -eq 0 ]
+	say $? "rollback on the shaped link completes in sync"
+	[ "$(rollbacks_of rollback)" -gt 0 ]; say $? "rollback replayed frames ($(rollbacks_of rollback) rollbacks)"
+	[ "$(count rollback 'rollback ended')" -eq 0 ]; say $? "rollback stayed on"
+	ls=$(stalled_of lockstep); ss=$(stalled_of short); rs=$(stalled_of rollback)
+	[ "$((rs * 4))" -lt "$ss" ]; say $? "at delay 2, rollback stalled $rs frames and lockstep $ss"
+	[ "$rs" -le "$((ls * 2 + 60))" ]; say $? "rollback at delay 2 stalls like lockstep at delay $LOCKSTEP_DELAY ($rs vs $ls)"
+fi
+
+[ "$(count one-sided 'rollback on from frame')" -eq 0 ] && \
+	[ "$(count one-sided 'rollback not used')" -ge 2 ] && ran one-sided && \
+	[ "$(count one-sided 'in sync at frame')" -ge 3 ] && [ "$(count one-sided 'DESYNC')" -eq 0 ]
+say $? "one-sided: lockstep, in sync"
+
+if ! skipped inexact; then
+	[ "$(count inexact 'DESYNC')" -ge 2 ] && [ "$(count inexact 'rollback ended')" -eq 2 ]
+	say $? "inexact load: the second mismatch ends rollback on both devices"
+	last=$(grep -n "rollback ended" "$OUT/inexact-client.log" | tail -1 | cut -d: -f1)
+	after=$(tail -n +"${last:-1}" "$OUT/inexact-client.log" | grep -c "in sync at frame")
+	late=$(tail -n +"${last:-1}" "$OUT/inexact-client.log" | grep -c "DESYNC")
+	[ "$after" -ge 1 ] && [ "$late" -eq 0 ]; say $? "inexact load: lockstep afterwards stays in sync ($after checks)"
+	ran canon && [ "$(count canon 'DESYNC')" -eq 0 ] && [ "$(count canon 'in sync at frame')" -ge 3 ] && \
+		[ "$(rollbacks_of canon)" -gt 0 ] && [ "$(count canon 'rollback ended')" -eq 0 ]
+	say $? "inexact load, loading every frame: rollback stays in sync"
+fi
+
+[ "$(count too-large 'rollback not offered: the state is too large')" -eq 2 ] && ran too-large && \
+	[ "$(count too-large 'DESYNC')" -eq 0 ]
+say $? "too-large: never offered, lockstep in sync"
+
+[ "$fail" -eq 0 ] && echo PASS || echo FAIL
+exit $fail

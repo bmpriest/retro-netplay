@@ -199,6 +199,8 @@ static void report_options(const char* tag) {
 	}
 }
 
+static unsigned load_residue;
+
 void retro_run(void) {
 	HIT("run");
 	{
@@ -207,6 +209,16 @@ void retro_run(void) {
 			report_options("option-update");
 	}
 	state_blob[1]++;
+	/* FAKE_LOAD_RESETS models a core whose load is not exact but is a function
+	 * of the bytes loaded (picodrive): something that is emulated state, and
+	 * shows in every save, is put back to a fixed value by a load instead of
+	 * to what was saved. Two devices that load at the same frames agree; one
+	 * that rolled back and one that did not do not. */
+	if (getenv("FAKE_LOAD_RESETS")) {
+		load_residue++;
+		state_blob[9] = (unsigned char)load_residue;
+		state_blob[10] = (unsigned char)(load_residue >> 8);
+	}
 	const char* corrupt_at = getenv("FAKE_CORE_CORRUPT_AT");
 	if (corrupt_at && core_runs == (unsigned)atoi(corrupt_at)) {
 		state_blob[2] ^= 0x5A;
@@ -383,6 +395,7 @@ bool retro_unserialize(const void* data, size_t size) {
 			return false;
 		}
 	memcpy(state_blob, data, sizeof(state_blob));
+	load_residue = 0;
 	/* Both the initialized and post-reset machine states are states produced by
 	 * this core. Rejecting the latter made the host-authoritative reset test
 	 * model a core that could not load its own serialization. */

@@ -93,7 +93,8 @@ Detail, including the filename rule that keeps save paths stock:
 The shim forwards all 25 libretro entry points and intercepts only what
 multiplayer needs. With no session armed it is a pure passthrough.
 
-**Shared screen** is input delay with lockstep, not rollback. Each side sends
+**Shared screen** is input delay with lockstep; rollback is an experimental
+alternative, off by default ([analysis/rollback.md](analysis/rollback.md)). Each side sends
 its input for frame `F + delay`; a frame missing the peer's input stalls. The
 app writes a transport floor (3 frames ad hoc, 10 through an access point) and
 the shim raises it from the measured round trip; both adopt the higher. The host
@@ -188,7 +189,8 @@ further.
 ## Testing
 
 - **Host-side**: `make test` runs the shim suites (`shim/test/run.sh` for
-  shared screen including forced desyncs and rejoins, `link.sh`, `dual.sh`) and
+  shared screen including forced desyncs and rejoins, `link.sh`, `dual.sh`,
+  `rollback.sh`) and
   the launcher and app script tests under `testing/`.
 - **Two devices**: DevBridge scripts under `testing/devbridge/`
   ([testing/test-harness.md](testing/test-harness.md)) and the unattended
@@ -200,7 +202,7 @@ further.
 |---|---|
 | Product | [features.md](features.md), [upcoming.md](upcoming.md), [game-systems.md](game-systems.md) |
 | Analysis | [shim-architecture](analysis/shim-architecture.md), [state-sync](analysis/state-sync.md), [determinism](analysis/determinism.md), [adhoc](analysis/adhoc.md), [varnish](analysis/varnish.md) |
-| Plans | [usb-cable-plan](analysis/usb-cable-plan.md), [retroarch-plan](analysis/retroarch-plan.md), [retroarch-protocol](analysis/retroarch-protocol.md) |
+| Plans | [rollback](analysis/rollback.md), [usb-cable-plan](analysis/usb-cable-plan.md), [retroarch-plan](analysis/retroarch-plan.md), [retroarch-protocol](analysis/retroarch-protocol.md) |
 | Game Boy family | [multi-instance](gbs/multi-instance.md), [mgba-groundwork](gbs/mgba-groundwork.md) |
 | Nintendo DS | [dsperate](nintendo-ds/dsperate.md), [drastic](nintendo-ds/drastic.md), [ds-wifi-mp-protocol](nintendo-ds/ds-wifi-mp-protocol.md) |
 | Testing | [test-harness](testing/test-harness.md), [test-matrix](testing/test-matrix.md) |

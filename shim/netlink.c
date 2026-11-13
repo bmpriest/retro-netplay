@@ -204,6 +204,9 @@ static struct {
 		uint32_t buttons;
 		bool     valid;
 	} inputs[INPUT_RING];
+	/* Highest peer input frame stored on this timeline. */
+	uint32_t inputs_newest;
+	bool     inputs_any;
 
 	/* In-progress reassembly. */
 	uint8_t* state_buf;
@@ -403,6 +406,10 @@ static void store_peer_input(uint32_t frame, uint32_t buttons) {
 	nl.inputs[slot].frame = frame;
 	nl.inputs[slot].buttons = buttons;
 	nl.inputs[slot].valid = true;
+	if (!nl.inputs_any || (int32_t)(frame - nl.inputs_newest) > 0) {
+		nl.inputs_newest = frame;
+		nl.inputs_any = true;
+	}
 	pthread_mutex_unlock(&nl.lock);
 }
 
@@ -1281,8 +1288,9 @@ static void* worker(void* arg) {
 			nl.resync_begin_epoch = ntohl(*(uint32_t*)buf);
 			nl.resync_begin_frame = ntohl(*(uint32_t*)(buf + 4));
 			uint32_t kind = ntohl(*(uint32_t*)(buf + 8));
-			nl.resync_begin_kind = kind == NETLINK_RECOVERY_RESET
-			                     ? NETLINK_RECOVERY_RESET : NETLINK_RECOVERY_SYNC;
+			nl.resync_begin_kind = kind == NETLINK_RECOVERY_RESET ? NETLINK_RECOVERY_RESET
+			                     : kind == NETLINK_RECOVERY_SYNC_LOCKSTEP
+			                     ? NETLINK_RECOVERY_SYNC_LOCKSTEP : NETLINK_RECOVERY_SYNC;
 			nl.resync_begin_ready = true;
 			/* BEGIN owns the state stream which follows it: anything still
 			 * queued or half-received belongs to an abandoned attempt. */
@@ -1442,6 +1450,8 @@ uint32_t NetLink_connectionGeneration(void) {
 
 static void reset_timeline_locked(void) {
 	memset(nl.inputs, 0, sizeof(nl.inputs));
+	nl.inputs_newest = 0;
+	nl.inputs_any = false;
 	/* A new timeline must not re-send the old one's redundant entries. */
 	memset(nl.tx_inputs, 0, sizeof(nl.tx_inputs));
 	memset(nl.tx_hashes, 0, sizeof(nl.tx_hashes));
@@ -1505,6 +1515,14 @@ bool NetLink_getRemoteInput(uint32_t frame, uint32_t* buttons) {
 	unsigned slot = frame % INPUT_RING;
 	bool ok = nl.inputs[slot].valid && nl.inputs[slot].frame == frame;
 	if (ok && buttons) *buttons = nl.inputs[slot].buttons;
+	pthread_mutex_unlock(&nl.lock);
+	return ok;
+}
+
+bool NetLink_remoteInputNewest(uint32_t* frame) {
+	pthread_mutex_lock(&nl.lock);
+	bool ok = nl.inputs_any;
+	if (ok && frame) *frame = nl.inputs_newest;
 	pthread_mutex_unlock(&nl.lock);
 	return ok;
 }
