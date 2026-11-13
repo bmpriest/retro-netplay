@@ -1,11 +1,14 @@
 #!/bin/sh
 set -eu
 
-# build-compat.sh <arch> [spruce32]
+# build-compat.sh <arch> [spruce32|rollback]
 #
 # With no set, the shared pins (Makefile *_REV) into dist/compatibility/<arch>.
 # spruce32 builds the pins matching spruce's 32-bit RetroArch cores (*_REV_SPRUCE32,
 # cloned under .cache/cores/spruce32) into dist/compatibility-spruce32/<arch>.
+# rollback builds the shared pins with cores/patches/rollback applied (cloned
+# under .cache/cores/rollback) into dist/rollback-cores/<arch>: only the cores
+# that have such patches. Experimental, not shipped: docs/analysis/rollback.md.
 arch=${1:?usage: build-compat.sh armv7|aarch64 [spruce32]}
 set_name=${2:-}
 root=${CORE_SRC_ROOT:-.cache/cores}
@@ -13,6 +16,7 @@ out="dist/compatibility/$arch"
 case "$set_name" in
 	'') ;;
 	spruce32) root="$root/spruce32"; out="dist/compatibility-spruce32/$arch" ;;
+	rollback) root="$root/rollback"; out="dist/rollback-cores/$arch" ;;
 	*) echo "unknown compatibility set: $set_name" >&2; exit 2 ;;
 esac
 jobs=${JOBS:-4}
@@ -66,6 +70,13 @@ build() {
 	cp "$dir/$output" "$out/${name}_libretro.so"
 	"$strip" --strip-unneeded "$out/${name}_libretro.so"
 }
+
+if [ "$set_name" = rollback ]; then
+	build mednafen_supafaust "$root/mednafen_supafaust" Makefile "$platform" \
+		mednafen_supafaust_libretro.so
+	echo "built the rollback cores for $arch in $out"
+	exit 0
+fi
 
 build fceumm "$root/fceumm" Makefile.libretro "$platform" fceumm_libretro.so
 

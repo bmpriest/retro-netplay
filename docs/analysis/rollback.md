@@ -89,13 +89,70 @@ one load a frame, 0.2 ms for picodrive.
 What is left cannot be known in advance, so it is caught in play
 ([Leaving rollback](#leaving-rollback)): Supafaust exposes no memory to
 compare, so its states are compared whole and Super Mario Kart's two bytes
-count against it; the pak's picodrive build drifts even in canon when
+count against it (a real bug, fixed in the [rollback
+cores](#rollback-cores)); the pak's picodrive build drifts even in canon when
 rollbacks are dense.
 
 Telling the core that a replayed frame will not be shown
 (`GET_AUDIO_VIDEO_ENABLE`) was measured and dropped: of the cores tried only
 snes9x got faster (4.8 to 3.1 ms a frame), and it then computed a different
 game.
+
+## Rollback cores
+
+The table above is what the cores do as shipped. `make rollback-cores` builds
+the same pinned revisions with `cores/patches/rollback/` applied, into
+`dist/rollback-cores/aarch64/`: cores whose save and load round-trip
+exactly, for the best case. They are not shipped and nothing selects them
+yet; they are kept apart from the compatibility set because a fix that adds a
+field to a state changes its size, and the compatibility cores have to stay
+what spruce's RetroArch runs.
+
+### Supafaust
+
+**The DSP-1 and DSP-2 chips did not save a timestamp**
+(`supafaust-001-dsp-timestamp-state.patch`). `last_master_timestamp` is what
+the chip measures elapsed time from on each access. Nothing rebases it at the
+end of a frame (`AdjustTS` is empty for these two chips, unlike CX4's), so it
+carries from frame to frame, and it was not in the state. A load kept the
+value the discarded frames had left; the chip then ran a different number of
+cycles on its next access and `run_count_mod` - the two bytes that differed -
+was off from then on. The chip does the game's Mode 7 arithmetic, so this is
+the game, not residue. The patch saves the variable: four more bytes in the
+state of a DSP-1 or DSP-2 cartridge, no change for any other, and no change
+to what any frame computes. It helps lockstep too: a resync's load becomes
+exact for these games.
+
+**Replayed frames are not drawn** (`supafaust-002-skip-undisplayed-frames.patch`).
+The core already had the question (`GET_AUDIO_VIDEO_ENABLE`) commented out;
+the patch asks it, and the shim answers "video off" during a replay for this
+core only. Supafaust draws on a second thread from a copy of the PPU's
+registers, so emulation cannot depend on it. The emulation thread saves about
+10% (3.4 to 3.1 ms a frame in Super Mario Kart on the RG35XXH); the larger
+effect is the drawing thread's core left idle.
+
+Patched build, spruce RG35XXH, 1800 frames with a rollback every 9 and
+replays undrawn - every state identical at every check:
+
+| chip | games |
+|---|---|
+| DSP-1 | Super Mario Kart, Pilotwings |
+| SA-1 | Kirby Super Star, Super Mario RPG |
+| CX4 | Mega Man X2 |
+| SuperFX | Star Fox, Yoshi's Island |
+| S-DD1 | Star Ocean |
+| none | Super Mario World, Super Metroid, Donkey Kong Country, A Link to the Past, F-Zero, Chrono Trigger, Mortal Kombat II, Contra III |
+
+The stock build on Super Mario Kart, 3000 frames: different at 45 of 50
+checks. Supafaust's memory is deliberately still not exposed to the shim:
+with whole states now exact, comparing them is the stronger check.
+
+Cost is what limits SNES now, not correctness: 3.3-4.7 ms a frame for most
+cartridges leaves a window of 2 or 3, and the SA-1 games (7-8 ms) leave 0 or 1.
+
+Not yet run between two devices: the bare harness aborts this core on the
+two-CPU spruce Brick (its thread affinity defaults name a CPU that is
+offline there), and the other devices were off the network.
 
 ## What a device can afford
 
@@ -235,6 +292,12 @@ lockstep too.
   whether delay 2 with a window of 1 beats lockstep at 5 on those needs
   measuring.
 - **Paired and link modes** are untouched: only shared screen rolls back.
-- **Upstream.** Saving the sound output path would make fceumm and Supafaust
-  states comparable again; picodrive's load being exact would remove its
-  per-frame load.
+- **Rollback cores are not selected by anything.** They are built and
+  probed; a session still runs the installed or compatibility core. Using
+  them means a third set the devices can agree on at arm time.
+- **Next cores.** PCSX ReARMed (a smaller, cheaper state would help lockstep
+  resyncs as much as rollback) and picodrive (locate what its load does not
+  restore).
+- **Upstream.** Supafaust's DSP timestamp belongs upstream as it stands.
+  Saving fceumm's sound output path would make its states comparable again;
+  picodrive's load being exact would remove its per-frame load.

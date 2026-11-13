@@ -58,6 +58,19 @@ runs the host's values on both (docs/analysis/core-options.md); RetroArch has
 no way to, so a note in the core's netplay documentation would save others the
 search.
 
+### Supafaust (libretro/supafaust)
+
+**DSP-1 and DSP-2 leave a timestamp out of the state.**
+`mednafen/snes_faust/cart/dsp1.cpp` and `dsp2.cpp` save `run_count_mod` but
+not `last_master_timestamp`, which `Update()` measures elapsed time from and
+which nothing rebases at the end of a frame (`AdjustTS` is empty). After a
+load it holds whatever ran before the load, the chip runs a different number
+of cycles on its next access, and `run_count_mod` differs from then on. Super
+Mario Kart and Pilotwings never round-trip; every other chip and every plain
+cartridge tried does. Fix: add `SFVAR(last_master_timestamp)` to both
+`StateRegs` (`cores/patches/rollback/supafaust-001-dsp-timestamp-state.patch`;
+measured in [analysis/rollback.md](analysis/rollback.md#rollback-cores)).
+
 ### picodrive (libretro/picodrive)
 
 **1. A state does not round-trip.** `unserialize(serialize(x))` differs from

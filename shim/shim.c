@@ -357,6 +357,8 @@ static int rb_delay = 2;      /* our proposal; both adopt the higher */
 static int rb_delay_agreed;
 static int rb_window_max = 6;
 static int rb_budget_pct = 80;
+static int rb_replaying;      /* inside a replayed frame's core.run */
+static int rb_skip_video;     /* this core may skip drawing replayed frames */
 static int rb_host_leave_pending;
 static int rb_leave_requested;
 static void rb_reset_timeline(uint32_t frame);
@@ -1659,6 +1661,16 @@ static bool shim_environment(unsigned cmd, void* data) {
 	 * the core sees the rollback-netplay savestate context and fast savestates.
 	 * Cores may write different bytes for that context, so the shim answers
 	 * the same way around its own serialize calls in a RetroArch session. */
+	/* A replayed frame is never shown. Cores known to compute the same game
+	 * without drawing are told so (rb_core_skips_video); every other core
+	 * gets the frontend's own answer, replay or not - snes9x runs faster
+	 * when told and then plays a different game. Audio stays declared on:
+	 * for these cores it is emulated state, not output. */
+	if (cmd == RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE && rb_replaying && rb_skip_video) {
+		if (data) *(int*)data = 2;
+		return true;
+	}
+
 	if (ra_special_state) {
 		if (cmd == RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT) {
 			if (data) *(int*)data = RETRO_SAVESTATE_CONTEXT_ROLLBACK_NETPLAY;
@@ -5441,6 +5453,17 @@ static bool rb_core_wants_canon(void) {
 	                             contains_ci(info.library_name, "genesis plus gx"));
 }
 
+/* Cores whose emulation does not depend on drawing, measured with
+ * rbprobe --avskip: Supafaust renders on its own thread from a copy of the
+ * PPU's registers. Its stock build ignores the answer; the rollback build
+ * (cores/patches/rollback) skips the drawing. */
+static bool rb_core_skips_video(void) {
+	struct retro_system_info info;
+	memset(&info, 0, sizeof(info));
+	core.get_system_info(&info);
+	return info.library_name && contains_ci(info.library_name, "supafaust");
+}
+
 /* Decide, once, whether this device offers rollback for this core. Called as
  * the identity is built: the guest is held until the host's state replaces
  * its own, and the host loads the state it sends, so the saves timed here
@@ -5464,6 +5487,7 @@ static void rb_consider_offer(void) {
 		if (!why && best > RB_SAVE_LIMIT_US) why = "a save takes too long on this device";
 		if (!why) {
 			rb_canon = rb_canon_forced >= 0 ? rb_canon_forced : rb_core_wants_canon();
+			rb_skip_video = rb_core_skips_video();
 			rb_offer = 1;
 			rb_hash_memory = core.get_memory_size(RETRO_MEMORY_SYSTEM_RAM) > 0 &&
 			                 core.get_memory_data(RETRO_MEMORY_SYSTEM_RAM) != NULL;
@@ -5574,6 +5598,7 @@ static void rb_run(uint32_t frame, uint32_t theirs, bool replay) {
 	frame_buttons[1] = host ? theirs : mine;
 	rb_used[frame % 256] = theirs;
 	ra_suppress_av = replay;
+	rb_replaying = replay;
 	rb_frontend_us = 0;
 	uint64_t t = rb_now_us();
 	NetLink_setCoreRunning(true);
@@ -5581,6 +5606,7 @@ static void rb_run(uint32_t frame, uint32_t theirs, bool replay) {
 	NetLink_setCoreRunning(false);
 	t = rb_now_us() - t;
 	ra_suppress_av = 0;
+	rb_replaying = 0;
 	rb_average(replay ? &rb_us_replay : &rb_us_run, t > rb_frontend_us ? t - rb_frontend_us : 0);
 }
 
