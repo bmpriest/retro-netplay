@@ -42,3 +42,4 @@ build/
 testing/devbridge/rig.json
 __pycache__/
 testing/spruce/rig.conf
+testing/rollback/delaylink-aarch64
