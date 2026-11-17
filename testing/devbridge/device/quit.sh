@@ -10,7 +10,8 @@
 #   nds  DraStic's menu: MENU, UP (wraps to About), UP (Exit DraStic), A.
 #        0.2 s holds: 0.3 s auto-repeats there (two rows a press, and A
 #        landed on Restart game), and an H700 dropped 0.15 s ones.
-#   minarch  MinArch's menu: MENU, DOWN x4 to Quit, A. DevBridge's QUIT_GAME
+#   minarch  MinArch's menu: MENU, UP (wraps to Quit, the last entry, so an
+#        extra menu entry in a modified NextUI does not move it), A. DevBridge's QUIT_GAME
 #        does the same with remote presses, which a tunnel stretches into
 #        auto-repeats, and an older NextUI's menu may differ: hence the
 #        fallbacks.
@@ -31,7 +32,7 @@ ra_pids() { pgrep 'ra[36][24]\.' 2>/dev/null; }
 case $mode in
 dsp) proc=dsperate; keys="menu:0.12:0.8 up:0.12:0.4 a:0.12:0" ;;
 nds) proc=drastic;  keys="menu:0.2:2 up:0.2:0.7 up:0.2:0.7 a:0.2:0" ;;
-minarch) proc=minarch.elf; keys="menu:0.12:0.8 down:0.08:0.25 down:0.08:0.25 down:0.08:0.25 down:0.08:0.25 a:0.12:0" ;;
+minarch) proc=minarch.elf; keys="menu:0.12:1.5 up:0.1:0.6 a:0.12:0" ;;
 retroarch) proc=retroarch ;;
 *) echo "usage: quit.sh dsp|nds|minarch|retroarch" >&2; exit 2 ;;
 esac
@@ -67,12 +68,32 @@ else
 	# shellcheck disable=SC2086
 	sh "$HERE/keys.sh" $keys
 fi
+# MinArch: over a slow link (Tailscale on cellular, 2026-11-17) the host's
+# menu opened late, the DOWNs went before it, and A opened Options instead
+# of quitting. If it is still up, B out of whatever opened (a B in the game
+# itself is harmless here) and try again with room for the menu to appear.
+if [ "$proc" = minarch.elf ] && ! gone_within 12; then
+	echo "quit: $proc still running 12 s after its menu's quit; backing out and retrying" >&2
+	sh "$HERE/keys.sh" b:0.12:1 b:0.12:1 b:0.12:2
+	sh "$HERE/keys.sh" menu:0.12:3 up:0.1:1 a:0.12:0
+fi
 gone_within 25 && { echo "quit: menu"; exit 0; }
 # NextUI on H700: a SIGTERMed minarch, DevBridge relaunching, and the device
 # powered itself off three seconds later (2026-11-15, RG35XXH). Until that is
 # understood, leave the emulator running and say so; a person decides.
 if [ "$proc" = minarch.elf ] && [ -d /mnt/SDCARD/.system/h700 ]; then
 	echo "quit: $proc still running 25 s after its menu's quit; not killing it on NextUI H700" >&2
+	exit 1
+fi
+# NextUI tg5040: a SIGTERMed minarch runs PLAT_powerOff - keymon, batmon and
+# audiomon killed, backlight 0, /tmp/poweroff - and DevBridge relaunching over
+# it left a dark Brick whose buttons stayed dead (2026-11-17). SIGKILL skips
+# that path; the launcher still archives the log.
+if [ "$proc" = minarch.elf ] && [ -d /mnt/SDCARD/.system/tg5040 ]; then
+	echo "quit: $proc still running 25 s after its menu's quit; SIGKILL (SIGTERM powers NextUI off)" >&2
+	stop -9
+	gone_within 10 && { echo "quit: kill"; exit 0; }
+	echo "quit: $proc survived SIGKILL" >&2
 	exit 1
 fi
 echo "quit: $proc still running 25 s after its menu's quit; SIGTERM" >&2
