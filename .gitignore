@@ -45,3 +45,6 @@ testing/spruce/rig.conf
 testing/rollback/delaylink-aarch64
 shim/test/pipecheck-aarch64
 testing/internet/stunprobe-aarch64
+shim/test/relcheck
+shim/test/relcheck-aarch64
+testing/results/internet/
