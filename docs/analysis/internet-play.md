@@ -176,8 +176,17 @@ It holds no state beyond live rooms. This replaces the LAN broadcast (55438)
 for internet sessions; LAN play keeps broadcast.
 
 **STUN: required, can be public.** Each device asks a STUN server what address
-the internet sees it as. Public servers exist; the rendezvous host can run one
-too (coturn).
+the internet sees it as. Testing uses the free public ones -
+`stun.l.google.com:19302` (and `stun1`-`stun4`) and `stun.cloudflare.com:3478`
+- which need no account and offer no relay. They promise no uptime and see
+each device's public address, so a release keeps them only as a fallback
+behind one the rendezvous host runs (coturn).
+
+`testing/internet/stunprobe.c` asks several servers from one socket and says
+whether the NAT keeps one mapping for every destination (hole punching works)
+or varies it (symmetric: TURN needed). On 2026-11-17 both Bricks on house WiFi
+got answers from Google (~40 ms) and Cloudflare (8-17 ms), one mapping across
+both, and their local port preserved.
 
 **Hole punching via ICE.** Each device gathers candidates - LAN address,
 STUN-learned public address, relay address - the two exchange them through the
