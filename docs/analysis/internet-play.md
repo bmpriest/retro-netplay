@@ -263,6 +263,58 @@ harness can run identical games through each.
   interface on the default route.
 - WiFi power save off for the whole session, on every device that allows it.
 
+### ENet against KCP: first measurements (2026-11-17)
+
+`shim/test/relcheck.c` runs both libraries under one workload through the
+pipe (see its header): 60 Hz inputs outside the library, a control message
+every 100 ms echoed back, and states of 14 KB, 700 KB and 4.4 MB timed to an
+intact acknowledgement. `testing/internet/relmatrix.sh` runs configurations
+between two devices and tabulates them; `REPEAT=n` repeats each, which this
+link needs. Two Bricks on house WiFi, through delaylink's 165 ms profile.
+
+**The libraries' defaults are both wrong for this.** KCP's fast mode
+(congestion control off, 1024 segments in flight) flooded the WiFi: 35-67%
+of input datagrams lost, up to 7x the payload on the wire. ENet lost almost
+no inputs but queued a whole state ahead of every later control message -
+it keeps one outgoing queue per peer, so its channels do not separate them -
+and moved 4.4 MB at ~80 KB/s even on the LAN. Turning KCP's congestion
+control on protected inputs and control (control p50 208 ms during a
+transfer, against 191 idle) but collapsed its throughput: 700 KB in 25 s, and
+4.4 MB did not finish in 120 s.
+
+The two best so far, four runs each (the spread is the result - single runs
+mislead):
+
+| | 14 KB | 700 KB | 4.4 MB | wire | control during transfers, p50 / max | inputs lost |
+|---|---|---|---|---|---|---|
+| KCP: window 64, congestion control off, no fast resend, 64 KB chunks | 0.27-0.71 s | 5.2-11.6 s | 38-65 s | 1.22-1.41x | 0.3-0.6 / 1.5-4.1 s | under 1% |
+| ENet: 64 KB chunks | 0.29-0.67 s | 7.8-12.7 s | 44-73 s | 1.37-1.47x | 1.0-1.4 / 3.1-5.8 s | under 0.2% |
+
+KCP with a small fixed window is ahead on state time and on how long control
+waits; ENet loses fewer inputs. ENet with 16 KB chunks was far worse in its
+one run (700 KB in 30 s, 4.4 MB timed out, 7.5% of inputs lost); a 1 MB/s
+ENet bandwidth limit changed nothing.
+
+**What this does and does not say.** delaylink drops nothing, so the 22-47%
+extra on the wire is retransmission of packets that were only late: both
+libraries' timers misjudge a link whose round trip swings 105-380 ms. Its
+jitter is also per packet with no overtaking, so a burst waits for its
+slowest packet; a real cellular path is limited more by bandwidth than by
+that, so this profile probably understates bulk throughput. The numbers rank
+configurations on this profile; they need confirming on a real cellular link
+before a default is picked.
+
+**What it means for the design already:** a 14 KB state (fceumm) takes about
+a third of a second and a 700 KB one (picodrive) 5-12 s; a 4.4 MB PlayStation
+state takes about a minute, so over the internet PlayStation either syncs by
+delta only (the shim's block deltas already cut Crash Team Racing's resync to
+16 KB) or is not offered. States go in chunks paced by the library's queue -
+never whole - so control is not stuck behind them. Inputs stay outside the
+reliable library, which is what kept them intact once KCP's flooding stopped.
+
+Next: KCP window 32 and 128, interval 20; ENet with chunks of 32 KB and a
+retransmit floor; then the same matrix on a real cellular link.
+
 ## Rollback over the internet
 
 What the measurements say rollback needs before it can be the internet default:

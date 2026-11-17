@@ -10,7 +10,8 @@
 #   kcp-cc=kcp,RC_KCP_NC=0,RC_KCP_WND=256
 #   enet-chunk=enet,RC_CHUNK_KB=64
 # With no CONFIG, the set below. SIZES (environment) overrides the transfer
-# sizes. Prints one row per configuration from relpair.sh's result lines.
+# sizes; REPEAT=n runs each configuration n times (one row per run: single
+# runs on a jittery link vary a lot). Prints rows from relpair.sh's results.
 set -eu
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 [ $# -ge 4 ] || { sed -n '3,14p' "$0" >&2; exit 2; }
@@ -24,11 +25,13 @@ shift 4
 	enet-chunk=enet,RC_CHUNK_KB=64 \
 	enet-chunk-bw=enet,RC_CHUNK_KB=64,RC_ENET_BW=1000000
 SIZES=${SIZES:-14336 716800 4613734}
+REPEAT=${REPEAT:-1}
 
 printf '%-14s %-8s' config link
 for s in $SIZES; do printf ' %10s' "${s}B ms"; done
 printf ' %8s %8s %9s %9s\n' "wire" "idle p50" "busy p50" "busy max"
 for c in "$@"; do
+for rep in $(seq "$REPEAT"); do
 	name=${c%%=*} rest=${c#*=}
 	t=${rest%%,*}
 	envs=
@@ -46,4 +49,5 @@ for c in "$@"; do
 	bp=$(echo "$res" | sed -n 's/.*ctl_busy_p50=\([0-9]*\).*/\1/p')
 	bm=$(echo "$res" | sed -n 's/.*ctl_busy_max=\([0-9]*\).*/\1/p')
 	printf ' %8s %8s %9s %9s\n' "${wire}x" "${idle:--}" "${bp:--}" "${bm:--}"
+done
 done
