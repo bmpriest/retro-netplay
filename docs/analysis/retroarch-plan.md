@@ -180,7 +180,8 @@ bytes of 678,519 differ) and that `serialize` itself mutates state. Lockstep
 survives that because both devices do the same thing in the same order;
 rollback would only replay on the device that guessed wrong, and the two would
 diverge. It could be offered per core, for cores whose round trip is exact
-(Supafaust's is), as a later feature.
+(Supafaust's is), as a later feature. Since built and measured:
+[rollback.md](rollback.md).
 
 **CRC32 beside SHA-256, or CRC32 instead?** Beside. The shim already computes
 the CRC32 of the same bytes its SHA-256 covers (for finding the peer's

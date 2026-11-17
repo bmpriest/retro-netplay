@@ -335,6 +335,42 @@ static uint32_t local_inputs[256];     // our own, kept for the delay window
 static uint32_t last_scheduled;        // highest frame we have already sent
 static int      input_scheduled;
 
+/* Rollback for shared screen: see the section above retro_run. Declared here
+ * because the handshake and the recovery barrier decide whether it is on. */
+#define RB_MAX_WINDOW 8
+#define RB_RING (RB_MAX_WINDOW + 2)
+/* Carried in the session identity's mode word, above the mode itself: the
+ * offer, the save discipline, and this device's proposed rollback delay in
+ * bits 16-23. A peer that offers nothing sends a bare 1, as every earlier
+ * build does. */
+#define RB_MODE_OFFER 0x100u
+#define RB_MODE_CANON 0x200u
+/* In a resync request's frame: this guest is leaving rollback. */
+#define RB_RESYNC_LEAVE 0x80000000u
+static int rb_requested;      /* session asked for it */
+static int rb_offer;          /* this device can do it for this core */
+static int rb_agreed;         /* and so can the peer, the same way */
+static int rb_active;         /* the current timeline is running it */
+static int rb_demoted;        /* it was tried this session and given up */
+static int rb_canon;          /* every frame loads the state it just saved */
+static int rb_canon_forced = -1;
+static int rb_delay = 2;      /* our proposal; both adopt the higher */
+static int rb_delay_agreed;
+static int rb_window_max = 6;
+static int rb_budget_pct = 80;
+static int rb_replaying;      /* inside a replayed frame's core.run */
+static int rb_skip_video;     /* this core may skip drawing replayed frames */
+static int rb_host_leave_pending;
+static int rb_leave_requested;
+static void rb_reset_timeline(uint32_t frame);
+static void rb_consider_offer(void);
+static void rb_leave(const char* who);
+static uint32_t rb_resync_frame(uint32_t frame);
+static void rb_report(void);
+static void rb_read_session(const char* path);
+static void rb_frame(void);
+static uint64_t rb_now_us(void);
+
 typedef enum {
 	RECOVERY_IDLE = 0,
 	RECOVERY_CLIENT_WAIT_BEGIN,
@@ -1354,6 +1390,40 @@ static void adopt_measured_delay(int proposed) {
 	}
 }
 
+/* rollback=1 asks for rollback in shared-screen play; the rest tune it.
+ *   rollback_delay=N    frames of input delay under rollback (default 1 where
+ *                       the transport floor is 3 or less - ad hoc - else 2)
+ *   rollback_window=N   most frames to run ahead of the peer's input (1-8)
+ *   rollback_budget=P   percent of a frame's time a replay may use
+ *   rollback_canon=0|1  override the per-core save discipline
+ * Environment variables of the same names in capitals, prefixed NETPLAY_,
+ * override the file: the host test suites use them. */
+static void rb_read_session(const char* path) {
+	int delay = 0, window = 0, budget = 0;
+	FILE* f = fopen(path, "r");
+	if (f) {
+		char line[256];
+		int n;
+		while (fgets(line, sizeof(line), f)) {
+			if (sscanf(line, "rollback=%d", &n) == 1) rb_requested = n != 0;
+			else if (sscanf(line, "rollback_delay=%d", &n) == 1) delay = n;
+			else if (sscanf(line, "rollback_window=%d", &n) == 1) window = n;
+			else if (sscanf(line, "rollback_budget=%d", &n) == 1) budget = n;
+			else if (sscanf(line, "rollback_canon=%d", &n) == 1) rb_canon_forced = n != 0;
+		}
+		fclose(f);
+	}
+	const char* e;
+	if ((e = getenv("NETPLAY_ROLLBACK")) && *e) rb_requested = atoi(e) != 0;
+	if ((e = getenv("NETPLAY_ROLLBACK_DELAY")) && *e) delay = atoi(e);
+	if ((e = getenv("NETPLAY_ROLLBACK_WINDOW")) && *e) window = atoi(e);
+	if ((e = getenv("NETPLAY_ROLLBACK_BUDGET")) && *e) budget = atoi(e);
+	if ((e = getenv("NETPLAY_ROLLBACK_CANON")) && *e) rb_canon_forced = atoi(e) != 0;
+	rb_delay = delay >= 1 && delay <= 8 ? delay : (input_delay <= 3 ? 1 : 2);
+	if (window >= 1 && window <= RB_MAX_WINDOW) rb_window_max = window;
+	if (budget >= 10 && budget <= 200) rb_budget_pct = budget;
+}
+
 static const char* find_option_override(const char* key) {
 	for (int i = 0; i < option_override_count; i++) {
 		if (!strcmp(option_override[i].key, key)) return option_override[i].value;
@@ -1519,6 +1589,7 @@ static void ensure_loaded(void) {
 		         override >= 0 ? "from session" : "from core");
 
 		input_delay = session_input_delay(session);
+		rb_read_session(session);
 		/* NETPLAY_DUAL_DISABLE is set by the launcher when a previous process of
 		 * this game demoted itself: the paired core is not even staged, so this
 		 * is belt and braces against relaunching into the same negotiation. */
@@ -1736,6 +1807,16 @@ static bool shim_environment_answer(unsigned cmd, void* data) {
 	 * the core sees the rollback-netplay savestate context and fast savestates.
 	 * Cores may write different bytes for that context, so the shim answers
 	 * the same way around its own serialize calls in a RetroArch session. */
+	/* A replayed frame is never shown. Cores known to compute the same game
+	 * without drawing are told so (rb_core_skips_video); every other core
+	 * gets the frontend's own answer, replay or not - snes9x runs faster
+	 * when told and then plays a different game. Audio stays declared on:
+	 * for these cores it is emulated state, not output. */
+	if (cmd == RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE && rb_replaying && rb_skip_video) {
+		if (data) *(int*)data = 2;
+		return true;
+	}
+
 	if (ra_special_state) {
 		if (cmd == RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT) {
 			if (data) *(int*)data = RETRO_SAVESTATE_CONTEXT_ROLLBACK_NETPLAY;
@@ -2522,11 +2603,30 @@ static bool identity_matches(const NetLinkSessionIdentity* peer) {
 		shim_log("refusing peer: ROM content hashes differ\n");
 		return false;
 	}
-	if (peer->mode != 1) {
+	if ((peer->mode & 0xffu) != 1) {
 		shim_log("refusing peer: mode differs (peer %u, ours 1)\n", peer->mode);
 		return false;
 	}
 	adopt_peer_delay(peer->input_delay, "peer");
+	/* Rollback needs both: the same discipline on both devices, or their
+	 * states stop being comparable. Both adopt the higher delay, as for
+	 * lockstep, so the two arrive at the same number in either order. */
+	bool live = rb_offer && !rb_demoted;
+	bool peer_offers = (peer->mode & RB_MODE_OFFER) != 0;
+	bool peer_canon = (peer->mode & RB_MODE_CANON) != 0;
+	rb_agreed = live && peer_offers && peer_canon == (rb_canon != 0);
+	if (rb_agreed) {
+		int theirs = (int)((peer->mode >> 16) & 0xffu);
+		rb_delay_agreed = theirs > rb_delay ? theirs : rb_delay;
+		if (rb_delay_agreed < 1) rb_delay_agreed = 1;
+		shim_log("rollback agreed with the peer: delay %d, window up to %d%s\n",
+		         rb_delay_agreed, rb_window_max, rb_canon ? ", loading every frame" : "");
+	} else if (live || peer_offers) {
+		shim_log("rollback not used: %s\n",
+		         !live ? "this device does not offer it"
+		         : !peer_offers ? "the peer does not offer it"
+		         : "the two devices disagree on how states are saved");
+	}
 	if (peer->core_identity != mine || peer->state_size != state_size ||
 	    peer->sram_size != sram_size || peer->rtc_size != rtc_size) {
 		shim_log("refusing peer: core/state/persistent-memory identity differs "
@@ -2743,6 +2843,10 @@ static void netplay_handshake(void) {
 		memset(&mine, 0, sizeof(mine));
 		memcpy(mine.rom_sha256, rom_sha256, 32);
 		mine.mode = 1;
+		rb_consider_offer();
+		if (rb_offer && !rb_demoted)
+			mine.mode |= RB_MODE_OFFER | (rb_canon ? RB_MODE_CANON : 0) |
+			             ((uint32_t)rb_delay << 16);
 		mine.input_delay = (uint32_t)input_delay;
 		mine.core_identity = core_identity();
 		mine.state_size = (uint32_t)core.serialize_size();
@@ -2843,6 +2947,7 @@ static void reset_netplay_timeline(uint32_t frame) {
 	memset(own_hashes, 0, sizeof(own_hashes));
 	memset(pending_peer_hashes, 0, sizeof(pending_peer_hashes));
 	NetLink_resetTimeline();
+	rb_reset_timeline(frame);
 }
 
 static void recovery_clock_start(void) {
@@ -3119,9 +3224,17 @@ static bool netplay_recovery_tick(void) {
 			return true;
 		}
 
-		uint32_t mismatch_frame;
+		uint32_t mismatch_frame = netplay_frame;
 		if (recovery_phase == RECOVERY_IDLE &&
-		    NetLink_takeResyncRequest(&mismatch_frame)) {
+		    (NetLink_takeResyncRequest(&mismatch_frame) ||
+		     (rb_host_leave_pending && netplay_synced))) {
+			/* Either side may end rollback, and it ends at a barrier like
+			 * any other change of timeline: the guest by flagging its
+			 * request, the host by starting one unasked. */
+			bool leave = rb_host_leave_pending || (mismatch_frame & RB_RESYNC_LEAVE);
+			mismatch_frame &= ~RB_RESYNC_LEAVE;
+			rb_host_leave_pending = 0;
+			if (leave && !rb_active) leave = false;
 			size_t sz = 0;
 			void* buf = NULL;
 			if (!capture_authoritative_state(&buf, &sz, NULL)) {
@@ -3134,12 +3247,13 @@ static bool netplay_recovery_tick(void) {
 			recovery_resume_frame = netplay_frame + RECOVERY_FRAME_JUMP;
 			recovery_clock_start();
 
-			recovery_kind = NETLINK_RECOVERY_SYNC;
+			recovery_kind = leave ? NETLINK_RECOVERY_SYNC_LOCKSTEP : NETLINK_RECOVERY_SYNC;
 			bool sent = NetLink_beginResync(recovery_epoch, recovery_resume_frame,
 			                                recovery_kind) &&
 			            NetLink_sendState(NETLINK_STATE_AUTHORITATIVE, buf, sz);
 			bool adopted = apply_authoritative_state(buf, sz);
 			free(buf);
+			if (leave) rb_leave("host");
 
 			if (!sent || !adopted) {
 				recovery_fail("Host could not send or adopt recovery state.");
@@ -3196,6 +3310,7 @@ static bool netplay_recovery_tick(void) {
 			recovery_epoch = epoch;
 			recovery_resume_frame = frame;
 			recovery_kind = kind;
+			if (kind == NETLINK_RECOVERY_SYNC_LOCKSTEP) rb_leave("guest");
 			recovery_phase = RECOVERY_CLIENT_WAIT_STATE;
 			shim_log("authoritative %s %u beginning; resume frame %u\n",
 			         kind == NETLINK_RECOVERY_RESET ? "reset" : "resync", epoch, frame);
@@ -3264,7 +3379,9 @@ static void netplay_reportPacing(void) {
 	shim_log("pacing: %u frames in %ldms (%u.%u fps), stalled %u frames (%u%%), "
 	         "longest %u, waits %u, pauses %u, delay %d\n",
 	         stat_frames, ms, fps10 / 10, fps10 % 10,
-	         stat_stalls, stall_pct, stat_stall_max, stat_waits, stat_pauses, input_delay);
+	         stat_stalls, stall_pct, stat_stall_max, stat_waits, stat_pauses,
+	         rb_active ? rb_delay_agreed : input_delay);
+	if (rb_active) rb_report();
 
 	stat_frames = stat_stalls = stat_stall_max = stat_waits = stat_pauses = 0;
 	stat_since = now;
@@ -3443,18 +3560,23 @@ static void trace_frame(void) {
 	free(snap);
 }
 
-static bool netplay_checkDivergence(void) {
-	if (NetLink_getRole() == NETLINK_ROLE_HOST) {
-		uint32_t frame, hash;
-		bool matched;
-		while (NetLink_takeCheckpointAck(&frame, &hash, &matched)) {
-			if (matched && checkpoint_candidate &&
-			    frame == checkpoint_candidate_frame && hash == checkpoint_candidate_hash)
-				promote_checkpoint();
-			else if (!matched)
-				shim_log("guest rejected checkpoint at frame %u\n", frame);
-		}
+static bool divergence_client_compare(void);
+
+static void divergence_host_acks(void) {
+	if (NetLink_getRole() != NETLINK_ROLE_HOST) return;
+	uint32_t frame, hash;
+	bool matched;
+	while (NetLink_takeCheckpointAck(&frame, &hash, &matched)) {
+		if (matched && checkpoint_candidate &&
+		    frame == checkpoint_candidate_frame && hash == checkpoint_candidate_hash)
+			promote_checkpoint();
+		else if (!matched)
+			shim_log("guest rejected checkpoint at frame %u\n", frame);
 	}
+}
+
+static bool netplay_checkDivergence(void) {
+	divergence_host_acks();
 
 	// Both sides hash at exactly the same frames.
 	//
@@ -3493,6 +3615,12 @@ static bool netplay_checkDivergence(void) {
 		own_hashes[slot] = (StateHash){ netplay_frame, mine, 1 };
 	}
 
+	return divergence_client_compare();
+}
+
+/* The guest's half: compare each host hash with ours for the same frame,
+ * whichever arrived first. Returns true when this frame must not run. */
+static bool divergence_client_compare(void) {
 	if (NetLink_getRole() == NETLINK_ROLE_HOST) return false;
 
 	/* The host can reach a checkpoint slightly before this device. Keep those
@@ -3526,7 +3654,7 @@ static bool netplay_checkDivergence(void) {
 					return true;
 				}
 				offer_state_basis();   /* replaced by the host's state anyway */
-				if (!NetLink_requestResync(f)) return true;
+				if (!NetLink_requestResync(rb_resync_frame(f))) return true;
 				recovery_phase = RECOVERY_CLIENT_WAIT_BEGIN;
 				recovery_clock_start();
 				shim_log("requested authoritative state from host\n");
@@ -3586,6 +3714,16 @@ static void pump_netpacket(void) {
 
 static void present_paused_frame(unsigned frame_counter, const char* msg);
 
+/* Time the frontend spends inside its own callbacks during one core.run -
+ * MinArch scales and flips in video_refresh - so rollback can cost a frame
+ * by what the core takes, not by what the screen takes. */
+static uint64_t rb_frontend_us;
+static uint64_t rb_now_us(void) {
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
+}
+
 static void shim_video_refresh(const void* data, unsigned width, unsigned height, size_t pitch) {
 	if (ra_suppress_av) return;
 	if (data && session_active) {
@@ -3614,7 +3752,11 @@ static void shim_video_refresh(const void* data, unsigned width, unsigned height
 		}
 		startup_notice[0] = '\0';
 	}
-	if (fe_video_refresh) fe_video_refresh(data, width, height, pitch);
+	if (fe_video_refresh) {
+		uint64_t t = rb_active ? rb_now_us() : 0;
+		fe_video_refresh(data, width, height, pitch);
+		if (rb_active) rb_frontend_us += rb_now_us() - t;
+	}
 }
 
 static size_t pixel_bytes(void) {
@@ -3761,10 +3903,17 @@ static void shim_audio_sample(int16_t left, int16_t right) {
 
 static size_t shim_audio_sample_batch(const int16_t* data, size_t frames) {
 	if (ra_suppress_av) return frames;
-	return fe_audio_sample_batch ? fe_audio_sample_batch(data, frames) : 0;
+	if (!fe_audio_sample_batch) return 0;
+	uint64_t t = rb_active ? rb_now_us() : 0;
+	size_t done = fe_audio_sample_batch(data, frames);
+	if (rb_active) rb_frontend_us += rb_now_us() - t;
+	return done;
 }
 
 static void shim_input_poll(void) {
+	/* A replayed frame is not a frontend frame: polling for each one would
+	 * consume button edges the frontend watches for (its menu key). */
+	if (ra_suppress_av) return;
 	if (fe_input_poll) fe_input_poll();
 }
 
@@ -5477,6 +5626,568 @@ static void ra_tick(void) {
 	ra_report();
 }
 
+//////////////////////////////////////////////////////////////////////////////
+// rollback (shared screen)
+//
+// Lockstep holds a frame until the other player's input for it has arrived,
+// so it needs an input delay as long as the link's worst moment and still
+// stalls on every spike past it. Rollback runs the frame anyway, on a guess:
+// the other player is still holding what they held last. When their real
+// input arrives and differs, the state saved before that frame is loaded and
+// the frames since are run again, unseen, inside the same frontend frame.
+// The delay can then be one or two frames, and a late packet costs nothing
+// unless a button actually changed in it.
+//
+// The method is GGPO's (save every frame, predict by repeating, replay from
+// the first wrong frame, hold the device that runs ahead), written here
+// rather than linked: GGPO brings its own transport and its own session
+// handshake, and this shim already has both, plus the state transfer and
+// the resync barrier a libretro core needs and GGPO has no notion of.
+//
+// What the devices and cores impose (docs/analysis/rollback.md):
+//
+//  - A replay of N frames costs N frames of emulation. The window - how far
+//    this device will run ahead of confirmed input - is sized each frame from
+//    what a frame, a save and a load have measured to cost here, so a replay
+//    always fits in what is left of the frame. A window of 0 is lockstep.
+//  - Two devices load at different moments, so a load has to be exact. Where
+//    it is not but is still a function of the bytes (picodrive), every frame
+//    loads the state it just saved ("canon"), which makes each frame start
+//    from a loaded state on both devices whether or not either rolled back.
+//  - Whether a load is exact varies by game, not only by core (a mapper or a
+//    cartridge chip with unsaved state), so nothing here trusts a list. States
+//    are compared as in lockstep, on confirmed frames; a second mismatch, or a
+//    device that cannot afford replays, ends rollback for the session at a
+//    resync barrier and both continue in lockstep.
+//////////////////////////////////////////////////////////////////////////////
+
+/* A save every frame has to be small beside the frame: PlayStation's 4.4 MB
+ * takes 4.4 ms on a Brick, and is not offered. */
+#define RB_SAVE_LIMIT_US 2500
+#define RB_STATE_LIMIT   (2u * 1024u * 1024u)
+/* Mismatches on confirmed frames before rollback is given up. One happens in
+ * lockstep too; a second says this game's loads are not exact. */
+#define RB_DESYNC_LIMIT 2
+/* Frames over which the lead on the peer is averaged before holding one. */
+#define RB_SYNC_WINDOW 60
+/* Pacing reports in a row with no room to replay, or mostly waiting. */
+#define RB_POOR_REPORTS 2
+#define RB_POOR_STALL_PCT 15
+
+static uint8_t* rb_slot[RB_RING];       /* state | save RAM | RTC, before that frame ran */
+static uint32_t rb_slot_frame[RB_RING];
+static uint8_t  rb_slot_valid[RB_RING];
+static uint32_t rb_slot_hash[RB_RING];  /* checkpoint frames only */
+static int      rb_hash_memory;
+static size_t   rb_state_size, rb_slot_size;
+static uint32_t rb_sram_size, rb_rtc_size;
+static uint32_t rb_confirmed;           /* every frame below ran on the peer's real input */
+static uint32_t rb_used[256];           /* the peer input each frame ran on */
+static uint32_t rb_predicted;           /* the peer's newest real input */
+static uint32_t rb_predicted_frame;
+static int      rb_predicted_valid;
+static uint32_t rb_next_hash;
+static unsigned rb_desyncs;
+static uint32_t rb_us_run, rb_us_replay, rb_us_save, rb_us_load; /* moving averages */
+static long     rb_sync_sum, rb_sync_peer_sum;
+static int      rb_lead_now;            /* sent with each input, bits 24-31 */
+static int      rb_peer_lead;           /* the peer's, from its newest input */
+static unsigned rb_hold_frames;
+#define RB_HOLD_MAX 4
+static unsigned rb_sync_ticks;
+static unsigned rb_poor_reports;
+static int      rb_probed;
+static uint32_t rb_stat_rollbacks, rb_stat_replayed, rb_stat_deepest, rb_stat_predicted;
+static uint32_t rb_stat_holds, rb_stat_tick_max;
+static uint32_t rb_total_rollbacks, rb_total_replayed, rb_total_predicted;
+
+static void rb_average(uint32_t* avg, uint64_t sample) {
+	if (sample > 1000000u) sample = 1000000u;
+	*avg = *avg ? (uint32_t)(((uint64_t)*avg * 7u + sample) / 8u) : (uint32_t)sample;
+}
+
+/* Eight bytes at a time: FNV-1a a byte at a time takes 3 ms over snes9x's
+ * 825 KB on a Brick. Both peers are little-endian ARM; compared only between
+ * two devices that agreed to rollback. */
+static uint32_t rb_hash(const uint8_t* p, size_t n) {
+	uint64_t h = 0x9E3779B97F4A7C15ull ^ (uint64_t)n;
+	size_t i = 0;
+	for (; i + 8 <= n; i += 8) {
+		uint64_t w;
+		memcpy(&w, p + i, 8);
+		h = (h ^ w) * 0x100000001B3ull;
+		h ^= h >> 29;
+	}
+	for (; i < n; i++) h = (h ^ p[i]) * 0x100000001B3ull;
+	return (uint32_t)(h ^ (h >> 32));
+}
+
+static void rb_free(void) {
+	for (int i = 0; i < RB_RING; i++) { free(rb_slot[i]); rb_slot[i] = NULL; }
+	rb_slot_size = rb_state_size = 0;
+}
+
+static bool rb_alloc(void) {
+	size_t state = core.serialize_size();
+	uint32_t sram = 0, rtc = 0;
+	if (!state || state > RB_STATE_LIMIT || !persistent_memory_sizes(&sram, &rtc)) return false;
+	size_t total = state + sram + rtc;
+	if (rb_slot[0] && total == rb_slot_size && state == rb_state_size) return true;
+	rb_free();
+	for (int i = 0; i < RB_RING; i++) {
+		void* p = NULL;
+		if (posix_memalign(&p, 16, total)) { rb_free(); return false; }
+		memset(p, 0, total);
+		rb_slot[i] = p;
+	}
+	rb_state_size = state;
+	rb_sram_size = sram;
+	rb_rtc_size = rtc;
+	rb_slot_size = total;
+	return true;
+}
+
+/* Save the state before `frame` runs. The buffers are reused, and a core that
+ * leaves bytes of its state unwritten would leave whatever an earlier frame
+ * put there, different on each device; only a state that is going to be
+ * compared needs them cleared. */
+static bool rb_save(uint32_t frame) {
+	unsigned s = frame % RB_RING;
+	uint8_t* slot = rb_slot[s];
+	uint64_t t = rb_now_us();
+	if (frame % HASH_INTERVAL == 0) memset(slot, 0, rb_state_size);
+	rb_slot_valid[s] = 0;
+	if (!core.serialize(slot, rb_state_size)) return false;
+	scrub_core_state(slot, rb_state_size);
+	if (rb_sram_size) {
+		void* sram = core.get_memory_data(RETRO_MEMORY_SAVE_RAM);
+		if (!sram) return false;
+		memcpy(slot + rb_state_size, sram, rb_sram_size);
+	}
+	if (rb_rtc_size) {
+		void* rtc = core.get_memory_data(RETRO_MEMORY_RTC);
+		if (!rtc) return false;
+		memcpy(slot + rb_state_size + rb_sram_size, rtc, rb_rtc_size);
+	}
+	rb_slot_frame[s] = frame;
+	rb_slot_valid[s] = 1;
+	rb_average(&rb_us_save, rb_now_us() - t);
+	/* Outside the average: once in HASH_INTERVAL frames. */
+	if (frame % HASH_INTERVAL == 0)
+		rb_slot_hash[s] = rb_hash_memory ? memory_check_hash() : rb_hash(slot, rb_slot_size);
+	return true;
+}
+
+static bool rb_load(uint32_t frame) {
+	unsigned s = frame % RB_RING;
+	if (!rb_slot_valid[s] || rb_slot_frame[s] != frame) return false;
+	const uint8_t* slot = rb_slot[s];
+	uint64_t t = rb_now_us();
+	if (!core.unserialize(slot, rb_state_size)) return false;
+	if (rb_sram_size) {
+		void* sram = core.get_memory_data(RETRO_MEMORY_SAVE_RAM);
+		if (sram) memcpy(sram, slot + rb_state_size, rb_sram_size);
+	}
+	if (rb_rtc_size) {
+		void* rtc = core.get_memory_data(RETRO_MEMORY_RTC);
+		if (rtc) memcpy(rtc, slot + rb_state_size + rb_sram_size, rb_rtc_size);
+	}
+	rb_average(&rb_us_load, rb_now_us() - t);
+	return true;
+}
+
+/* Cores whose load is not exact but is a function of the bytes loaded, as
+ * shim/test/rbprobe.c measures it: these load every frame they save. */
+static bool rb_core_wants_canon(void) {
+	struct retro_system_info info;
+	memset(&info, 0, sizeof(info));
+	core.get_system_info(&info);
+	return info.library_name && (contains_ci(info.library_name, "picodrive") ||
+	                             contains_ci(info.library_name, "genesis plus gx"));
+}
+
+/* Cores whose emulation does not depend on drawing, measured with
+ * rbprobe --avskip: Supafaust renders on its own thread from a copy of the
+ * PPU's registers. Its stock build ignores the answer; the rollback build
+ * (cores/patches/rollback) skips the drawing. */
+static bool rb_core_skips_video(void) {
+	struct retro_system_info info;
+	memset(&info, 0, sizeof(info));
+	core.get_system_info(&info);
+	return info.library_name && contains_ci(info.library_name, "supafaust");
+}
+
+/* Decide, once, whether this device offers rollback for this core. Called as
+ * the identity is built: the guest is held until the host's state replaces
+ * its own, and the host loads the state it sends, so the saves timed here
+ * leave nothing behind on either. */
+static void rb_consider_offer(void) {
+	if (rb_probed) return;
+	rb_probed = 1;
+	rb_offer = 0;
+	if (!rb_requested) return;
+	const char* why = NULL;
+	if (ra_mode || dual_link_mode || armgba_together) why = "not a plain shared-screen session";
+	else if (!rb_alloc()) why = "the state is too large to save every frame";
+	if (!why) {
+		uint64_t best = UINT64_MAX;
+		for (int i = 0; i < 3; i++) {
+			uint64_t t = rb_now_us();
+			if (!core.serialize(rb_slot[0], rb_state_size)) { why = "the core could not save"; break; }
+			t = rb_now_us() - t;
+			if (t < best) best = t;
+		}
+		if (!why && best > RB_SAVE_LIMIT_US) why = "a save takes too long on this device";
+		if (!why) {
+			rb_canon = rb_canon_forced >= 0 ? rb_canon_forced : rb_core_wants_canon();
+			rb_skip_video = rb_core_skips_video();
+			rb_offer = 1;
+			rb_hash_memory = core.get_memory_size(RETRO_MEMORY_SYSTEM_RAM) > 0 &&
+			                 core.get_memory_data(RETRO_MEMORY_SYSTEM_RAM) != NULL;
+			shim_log("rollback offered: state %zu bytes, save %u us, delay %d, window up to %d, "
+			         "checks compare %s%s\n",
+			         rb_slot_size, (unsigned)best, rb_delay, rb_window_max,
+			         rb_hash_memory ? "game memory" : "saved states",
+			         rb_canon ? ", loading every frame" : "");
+			return;
+		}
+	}
+	rb_free();
+	shim_log("rollback not offered: %s\n", why);
+}
+
+static void rb_reset_timeline(uint32_t frame) {
+	rb_active = rb_agreed && !rb_demoted && rb_alloc();
+	rb_confirmed = frame;
+	memset(rb_slot_valid, 0, sizeof(rb_slot_valid));
+	memset(rb_used, 0, sizeof(rb_used));
+	rb_predicted = 0;
+	rb_predicted_valid = 0;
+	rb_next_hash = frame + (HASH_INTERVAL - frame % HASH_INTERVAL) % HASH_INTERVAL;
+	rb_sync_ticks = 0;
+	rb_lead_now = rb_peer_lead = 0;
+	rb_hold_frames = 0;
+	rb_poor_reports = 0;
+	rb_leave_requested = 0;
+	rb_stat_rollbacks = rb_stat_replayed = rb_stat_deepest = rb_stat_predicted = 0;
+	rb_stat_holds = rb_stat_tick_max = 0;
+	if (rb_active)
+		shim_log("rollback on from frame %u: delay %d\n", frame, rb_delay_agreed);
+}
+
+/* Both sides call this at the same barrier: the timeline that follows is
+ * lockstep, and stays so for the rest of the session. */
+static void rb_leave(const char* who) {
+	if (rb_demoted) return;
+	rb_demoted = 1;
+	rb_host_leave_pending = 0;
+	shim_log("rollback ended by the %s; continuing in lockstep, delay %d "
+	         "(%u rollbacks, %u frames replayed, %u predicted)\n",
+	         who, input_delay, rb_total_rollbacks, rb_total_replayed, rb_total_predicted);
+	show_runtime_notice("Rollback off for this game.");
+}
+
+/* The guest found a mismatch on a confirmed frame. */
+static uint32_t rb_resync_frame(uint32_t frame) {
+	if (!rb_active) return frame;
+	if (++rb_desyncs < RB_DESYNC_LIMIT) return frame;
+	shim_log("rollback: second mismatch on a confirmed frame; asking to continue in lockstep\n");
+	rb_leave_requested = 1;
+	return frame | RB_RESYNC_LEAVE;
+}
+
+static void rb_request_leave(const char* why) {
+	if (!rb_active || rb_leave_requested || rb_host_leave_pending) return;
+	if (NetLink_getRole() == NETLINK_ROLE_HOST) {
+		rb_host_leave_pending = 1;
+	} else {
+		if (recovery_phase != RECOVERY_IDLE) return;
+		offer_state_basis();
+		if (!NetLink_requestResync(netplay_frame | RB_RESYNC_LEAVE)) return;
+		recovery_phase = RECOVERY_CLIENT_WAIT_BEGIN;
+		recovery_clock_start();
+	}
+	rb_leave_requested = 1;
+	shim_log("rollback: asking to continue in lockstep (%s)\n", why);
+}
+
+/* How many frames this device may run ahead of the peer's confirmed input:
+ * as many as it could replay, with this frame, inside the budgeted share of
+ * one frame's time. */
+static int rb_window(void) {
+	if (!rb_us_run) return rb_window_max < 2 ? rb_window_max : 2;
+	double fps = av_fps > 1.0 ? av_fps : 60.0;
+	long interval = (long)(1e6 / fps);
+	long canon = rb_canon ? (long)rb_us_load : 0;
+	long frame_cost = (long)rb_us_run + (long)rb_us_save + canon;
+	long replay_cost = (long)(rb_us_replay ? rb_us_replay : rb_us_run) + (long)rb_us_save + canon;
+	long left = interval * rb_budget_pct / 100 - frame_cost - (long)rb_us_load;
+	if (left <= 0 || replay_cost <= 0) return 0;
+	long w = left / replay_cost;
+	return w > rb_window_max ? rb_window_max : (int)w;
+}
+
+static bool rb_remote_input(uint32_t frame, uint32_t* out) {
+	if (frame - timeline_start_frame < (uint32_t)rb_delay_agreed) { *out = 0; return true; }
+	uint32_t v;
+	if (!NetLink_getRemoteInput(frame, &v)) return false;
+	int lead = (int8_t)(v >> 24);
+	v &= 0xffffu;
+	if (!rb_predicted_valid || (int32_t)(frame - rb_predicted_frame) >= 0) {
+		rb_peer_lead = lead;
+		rb_predicted = v;
+		rb_predicted_frame = frame;
+		rb_predicted_valid = 1;
+	}
+	*out = v;
+	return true;
+}
+
+static void rb_run(uint32_t frame, uint32_t theirs, bool replay) {
+	uint32_t mine = frame - timeline_start_frame < (uint32_t)rb_delay_agreed
+	              ? 0 : local_inputs[frame % 256];
+	int host = NetLink_getRole() == NETLINK_ROLE_HOST;
+	frame_buttons[0] = host ? mine : theirs;
+	frame_buttons[1] = host ? theirs : mine;
+	rb_used[frame % 256] = theirs;
+	ra_suppress_av = replay;
+	rb_replaying = replay;
+	rb_frontend_us = 0;
+	uint64_t t = rb_now_us();
+	NetLink_setCoreRunning(true);
+	core.run();
+	NetLink_setCoreRunning(false);
+	t = rb_now_us() - t;
+	ra_suppress_av = 0;
+	rb_replaying = 0;
+	rb_average(replay ? &rb_us_replay : &rb_us_run, t > rb_frontend_us ? t - rb_frontend_us : 0);
+}
+
+/* The peer's real input for `from` differs from what that frame ran on. */
+static bool rb_replay(uint32_t from) {
+	uint32_t depth = netplay_frame - from;
+	if (!rb_load(from)) return false;
+	for (uint32_t r = from; r != netplay_frame; r++) {
+		if (r != from) {
+			if (!rb_save(r)) return false;
+			if (rb_canon && !rb_load(r)) return false;
+		}
+		uint32_t theirs;
+		if (!rb_remote_input(r, &theirs)) theirs = rb_predicted_valid ? rb_predicted : 0;
+		rb_run(r, theirs, true);
+	}
+	rb_stat_rollbacks++;
+	rb_total_rollbacks++;
+	rb_stat_replayed += depth;
+	rb_total_replayed += depth;
+	if (depth > rb_stat_deepest) rb_stat_deepest = depth;
+	return true;
+}
+
+/* Report each checkpoint frame once everything before it is confirmed. Its
+ * hash was taken when the state before that frame was last saved, so
+ * comparing costs no extra serialize and both devices compare the same thing
+ * whatever either guessed along the way.
+ *
+ * What is hashed is the game's memory - system RAM and save RAM - where the
+ * core exposes it, and the saved state only where it does not. A state also
+ * carries the emulator's audio output path (fceumm's filter accumulators and
+ * DMC buffer, Supafaust's resampler), which a load does not always put back:
+ * Super Mario Bros. 3 and Super Mario Kart replay to the same game with a
+ * few different bytes there, and comparing states would call that a desync. */
+static void rb_check_hashes(void) {
+	while ((int32_t)(rb_confirmed - rb_next_hash) >= 0 && rb_next_hash != netplay_frame) {
+		uint32_t f = rb_next_hash;
+		rb_next_hash += HASH_INTERVAL;
+		if (f < hash_quiet_until) continue;
+		unsigned s = f % RB_RING;
+		if (!rb_slot_valid[s] || rb_slot_frame[s] != f) {
+			shim_log("rollback: no saved state for checkpoint frame %u\n", f);
+			continue;
+		}
+		uint32_t mine = rb_slot_hash[s];
+		if (NetLink_getRole() != NETLINK_ROLE_HOST) {
+			own_hashes[(f / HASH_INTERVAL) % HASH_HISTORY] = (StateHash){ f, mine, 1 };
+			continue;
+		}
+		if (f == 0) shim_log("state at frame 0: %08x\n", mine);
+		/* The checkpoint a relaunched host resumes from, in the same layout
+		 * capture_core_state writes. */
+		size_t total = sizeof(AuthoritativeHeader) + rb_slot_size;
+		uint8_t* buf = malloc(total);
+		if (buf) {
+			AuthoritativeHeader wire = {
+				.magic = htonl(AUTHORITATIVE_MAGIC),
+				.version = htonl(AUTHORITATIVE_VERSION),
+				.state_size = htonl((uint32_t)rb_state_size),
+				.sram_size = htonl(rb_sram_size),
+				.rtc_size = htonl(rb_rtc_size),
+			};
+			memcpy(buf, &wire, sizeof(wire));
+			memcpy(buf + sizeof(wire), rb_slot[s], rb_slot_size);
+			set_checkpoint_candidate(buf, total, f, mine);
+		}
+		NetLink_sendHash(f, mine);
+	}
+}
+
+/* The device whose clock runs ahead does all the guessing: its peer's input
+ * is always late for it, and its own is always early for the peer. Our newest
+ * input is for frame + delay and so is the peer's when it sends, so the
+ * difference between ours and the newest we hold of theirs is our lead on
+ * the peer plus the transit time. The peer measures the same thing the other
+ * way round and sends it with every input; half the difference between the
+ * two is the lead with the transit time gone, however uneven the link (GGPO's
+ * frame advantage). Averaged over a second; a full frame of it is given back
+ * by holding that many frames. Only one device can be ahead, so only one
+ * ever holds. */
+static bool rb_hold_for_peer(void) {
+	if (rb_hold_frames) { rb_hold_frames--; return true; }
+	uint32_t newest;
+	if (!NetLink_remoteInputNewest(&newest)) return false;
+	int lead = (int)(netplay_frame + (uint32_t)rb_delay_agreed) - (int)newest;
+	rb_lead_now = lead > 100 ? 100 : lead < -100 ? -100 : lead;
+	if (!rb_sync_ticks) rb_sync_sum = rb_sync_peer_sum = 0;
+	rb_sync_sum += rb_lead_now;
+	rb_sync_peer_sum += rb_peer_lead;
+	if (++rb_sync_ticks < RB_SYNC_WINDOW) return false;
+	rb_sync_ticks = 0;
+	long frames = (rb_sync_sum - rb_sync_peer_sum) / (2 * RB_SYNC_WINDOW);
+	if (frames < 1) return false;
+	rb_hold_frames = (unsigned)(frames > RB_HOLD_MAX ? RB_HOLD_MAX : frames) - 1;
+	return true;
+}
+
+static void rb_report(void) {
+	unsigned total = stat_frames + stat_stalls;
+	int window = rb_window();
+	shim_log("rollback: %u rollbacks, %u frames replayed (deepest %u), %u predicted, "
+	         "%u held, window %d, run %u replay %u save %u load %u us, worst tick %u us\n",
+	         rb_stat_rollbacks, rb_stat_replayed, rb_stat_deepest, rb_stat_predicted,
+	         rb_stat_holds, window, rb_us_run, rb_us_replay, rb_us_save, rb_us_load,
+	         rb_stat_tick_max);
+	bool waiting = total && stat_stalls * 100u / total >= RB_POOR_STALL_PCT;
+	if (window == 0 || waiting) {
+		if (++rb_poor_reports >= RB_POOR_REPORTS)
+			rb_request_leave(window == 0 ? "no time left in a frame to replay"
+			                             : "mostly waiting for the other player");
+	} else {
+		rb_poor_reports = 0;
+	}
+	rb_stat_rollbacks = rb_stat_replayed = rb_stat_deepest = rb_stat_predicted = 0;
+	rb_stat_holds = rb_stat_tick_max = 0;
+}
+
+/* One frontend frame of a rollback session, from input sampling to the core
+ * run. Everything before it in retro_run (connection, handshake, recovery,
+ * the peer's menu) is shared with lockstep. */
+static void rb_frame(void) {
+	uint64_t tick_started = rb_now_us();
+	uint64_t frontend_us = 0;
+
+	uint32_t target = netplay_frame + (uint32_t)rb_delay_agreed;
+	if (!input_scheduled || target > last_scheduled) {
+		uint32_t local = fe_input_state
+			? (uint32_t)fe_input_state(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_MASK)
+			: 0;
+		/* Sixteen buttons; the top byte tells the peer how far ahead of its
+		 * input we are running (rb_hold_for_peer). */
+		local &= 0xffffu;
+		local_inputs[target % 256] = local;
+		NetLink_sendInput(target, local | ((uint32_t)(uint8_t)(int8_t)rb_lead_now << 24));
+		last_scheduled = target;
+		input_scheduled = 1;
+	}
+
+	/* What has arrived since the last frame: the first frame that ran on a
+	 * wrong guess, if any, and how far the confirmed frames now reach. */
+	divergence_host_acks();
+	for (uint32_t f = rb_confirmed; f != netplay_frame; f++) {
+		uint32_t real;
+		if (!rb_remote_input(f, &real) || real == rb_used[f % 256]) continue;
+		if (!rb_replay(f)) {
+			shim_log("rollback: could not replay from frame %u\n", f);
+			rb_request_leave("a saved state would not load");
+		}
+		break;
+	}
+	while (rb_confirmed != netplay_frame) {
+		uint32_t real;
+		if (!rb_remote_input(rb_confirmed, &real) || real != rb_used[rb_confirmed % 256]) break;
+		rb_confirmed++;
+	}
+
+	rb_check_hashes();
+	if (divergence_client_compare()) {
+		if (fe_input_poll) fe_input_poll();
+		present_paused_frame(0, "Desync detected - resynchronizing...");
+		present_paused_audio();
+		return;
+	}
+
+	uint32_t theirs = 0;
+	bool known = rb_remote_input(netplay_frame, &theirs);
+	int ahead = (int)(netplay_frame - rb_confirmed) + (known ? 0 : 1);
+	if (ahead > rb_window()) {
+		/* The window is full: this is lockstep's stall, with the same limits. */
+		if (fe_input_poll) fe_input_poll();
+		if (!input_stall_since.tv_sec) {
+			gettimeofday(&input_stall_since, NULL);
+			NetLink_requestInput(rb_confirmed);
+		}
+		if (elapsed_ms(&input_stall_since) > peer_wait_timeout_ms()) {
+			recovery_fail(NetLink_isConnected()
+			              ? "Peer stopped sending input."
+			              : "Peer disconnected.");
+			failure_input_tick();
+			char failure_message[224];
+			failure_overlay_message(failure_message, sizeof(failure_message));
+			present_paused_frame(stall_run, failure_message);
+			present_paused_audio();
+			return;
+		}
+		bool explain = note_input_stall();
+		present_paused_frame(stall_run, (explain || !have_last_frame())
+		                         ? "Waiting for other player..." : NULL);
+		present_paused_audio();
+		return;
+	}
+	input_stall_since.tv_sec = input_stall_since.tv_usec = 0;
+	stall_run = 0;
+
+	if (rb_hold_for_peer()) {
+		rb_stat_holds++;
+		if (fe_input_poll) fe_input_poll();
+		present_paused_frame(0, NULL);
+		present_paused_audio();
+		return;
+	}
+
+	if (!rb_save(netplay_frame) || (rb_canon && !rb_load(netplay_frame))) {
+		shim_log("rollback: could not save frame %u\n", netplay_frame);
+		rb_request_leave("the core would not save");
+	}
+	if (!known) {
+		theirs = rb_predicted_valid ? rb_predicted : 0;
+		rb_stat_predicted++;
+		rb_total_predicted++;
+	}
+	rb_run(netplay_frame, theirs, false);
+	frontend_us = rb_frontend_us;
+	if (known && rb_confirmed == netplay_frame) rb_confirmed++;
+
+	netplay_frame++;
+	stat_frames++;
+	session_frames++;
+
+	uint64_t tick = rb_now_us() - tick_started;
+	tick = tick > frontend_us ? tick - frontend_us : 0;
+	if (tick > rb_stat_tick_max) rb_stat_tick_max = (uint32_t)tick;
+
+	netplay_reportPacing();
+	if (options_resync_pending) request_options_resync();
+}
+
 void retro_run(void) {
 	if (!core.handle) return;
 
@@ -5554,6 +6265,11 @@ void retro_run(void) {
 			static unsigned waiting;
 			present_paused_frame(waiting++, "Starting session...");
 			present_paused_audio();
+			return;
+		}
+
+		if (rb_active) {
+			rb_frame();
 			return;
 		}
 

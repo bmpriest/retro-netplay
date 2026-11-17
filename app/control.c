@@ -543,9 +543,9 @@ int NC_ctlMain(int argc, char* argv[]) {
 		printf("nickname=%s\nnickname_custom=%s\nhost_protocol=%s\n", shown, c->nickname,
 		       c->host_protocol == NS_PROTO_RETROARCH ? "retroarch" : "linkplay");
 		printf("hybrid_network=%d\ncompatibility_cores=%d\nforce_compatibility=%d\nverbose_logs=%d\n"
-		       "session_save_backups=%d\ndisable_powersave=%d\ninst_gambatte=%d\ninst_mgba=%d\n",
+		       "session_save_backups=%d\ndisable_powersave=%d\nrollback=%d\ninst_gambatte=%d\ninst_mgba=%d\n",
 		       c->hybrid_network, c->compatibility_cores, c->force_compatibility, c->verbose_logs,
-		       c->session_save_backups, c->disable_powersave,
+		       c->session_save_backups, c->disable_powersave, c->rollback,
 		       c->inst_core[0], c->inst_core[1]);
 		return 0;
 	}
@@ -897,7 +897,7 @@ int NC_ctlMain(int argc, char* argv[]) {
 		if (argc >= 3 && (!strcmp(arg, "force_compatibility") ||
 		                  !strcmp(arg, "hybrid_network") || !strcmp(arg, "verbose_logs") || !strcmp(arg, "session_save_backups") ||
 		                  !strcmp(arg, "inst_gambatte") || !strcmp(arg, "inst_mgba") ||
-		                  !strcmp(arg, "disable_powersave"))) {
+		                  !strcmp(arg, "disable_powersave") || !strcmp(arg, "rollback"))) {
 			bool on = atoi(argv[2]) != 0;
 			if (!strcmp(arg, "force_compatibility")) {
 				c->force_compatibility = on;
@@ -907,6 +907,7 @@ int NC_ctlMain(int argc, char* argv[]) {
 			else if (!strcmp(arg, "session_save_backups")) c->session_save_backups = on;
 			else if (!strcmp(arg, "inst_gambatte")) set_instanced(0, on);
 			else if (!strcmp(arg, "inst_mgba")) set_instanced(1, on);
+			else if (!strcmp(arg, "rollback")) c->rollback = on;
 			else {
 				c->disable_powersave = on;
 				if (on) NS_wifiPowerSaveDisable(); else NS_wifiPowerSaveRestore();

@@ -124,6 +124,23 @@ static int16_t fe_input_state(unsigned p, unsigned d, unsigned i, unsigned id) {
 	// tell whose input landed on which port.
 	static int buttons = -1;
 	if (buttons < 0) buttons = getenv("HARNESS_BUTTONS") ? atoi(getenv("HARNESS_BUTTONS")) : 42;
+	/* HARNESS_HELD_INPUT=seed: buttons held a few frames at a time, as a
+	 * player holds them - what rollback's guess is meant for. */
+	if (getenv("HARNESS_HELD_INPUT")) {
+		unsigned seed = (unsigned)atoi(getenv("HARNESS_HELD_INPUT"));
+		unsigned x = (unsigned)harness_frame / 64u + seed * 977u;
+		x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15;
+		unsigned slot = (unsigned)harness_frame / (4u + (x & 15u)) + seed * 131u;
+		slot ^= slot >> 16; slot *= 0x846ca68bu; slot ^= slot >> 15; slot *= 0x7feb352du; slot ^= slot >> 13;
+		unsigned b = 0;
+		if (slot & 1) b |= 1u << RETRO_DEVICE_ID_JOYPAD_A;
+		if (slot & 2) b |= 1u << RETRO_DEVICE_ID_JOYPAD_B;
+		if (slot & 4) b |= 1u << ((slot & 8) ? RETRO_DEVICE_ID_JOYPAD_LEFT : RETRO_DEVICE_ID_JOYPAD_RIGHT);
+		if (slot & 16) b |= 1u << ((slot & 32) ? RETRO_DEVICE_ID_JOYPAD_UP : RETRO_DEVICE_ID_JOYPAD_DOWN);
+		if (harness_frame % 300 < 4) b |= 1u << RETRO_DEVICE_ID_JOYPAD_START;
+		if (id == RETRO_DEVICE_ID_JOYPAD_MASK) return (int16_t)b;
+		return (int16_t)((b >> id) & 1);
+	}
 	if (getenv("HARNESS_VARY_INPUT")) {
 		static int tick = 0;
 		return (int16_t)(buttons + (++tick & 7));
@@ -280,6 +297,21 @@ int main(int argc, char** argv) {
 		}
 		run();
 		fflush(stdout);
+		/* HARNESS_FPS paces like a frontend on vsync: each frame is due at a
+		 * fixed time, however long the last one took. A sleep after the work
+		 * (frame_ms) makes the device with the cheaper frame run faster. */
+		if (getenv("HARNESS_FPS")) {
+			static struct timeval due;
+			long step = 1000000L / atoi(getenv("HARNESS_FPS"));
+			struct timeval now;
+			gettimeofday(&now, NULL);
+			if (!due.tv_sec) due = now;
+			due.tv_usec += step;
+			while (due.tv_usec >= 1000000L) { due.tv_usec -= 1000000L; due.tv_sec++; }
+			long wait = (due.tv_sec - now.tv_sec) * 1000000L + (due.tv_usec - now.tv_usec);
+			if (wait > 0) usleep((useconds_t)wait);
+			else if (wait < -3 * step) due = now;
+		} else
 		if (frame_ms) usleep(frame_ms * 1000);
 	}
 

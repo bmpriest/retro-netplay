@@ -125,6 +125,10 @@ bool NetLink_getRemoteInput(uint32_t frame, uint32_t* buttons);
  * TCP, to resend the input it still holds. The stall that follows is
  * one round trip instead of a dead session. */
 bool NetLink_requestInput(uint32_t frame);
+/* The highest frame the peer's input has arrived for on this timeline; false
+ * before the first. The peer sends its input for (its frame + delay), so this
+ * is also where the peer was when it last spoke - what rollback paces by. */
+bool NetLink_remoteInputNewest(uint32_t* frame);
 /* A new connection needs the full reset. Moving to a committed authoritative
  * timeline must retain ACK/COMMIT controls which may already be in flight. */
 void NetLink_resetSync(void);
@@ -225,6 +229,9 @@ bool NetLink_takeResyncRequest(uint32_t* frame);
 typedef enum {
 	NETLINK_RECOVERY_SYNC = 0,
 	NETLINK_RECOVERY_RESET = 1,
+	/* A resync that also ends rollback: both sides run the new timeline in
+	 * lockstep. Only sent between peers that agreed to rollback. */
+	NETLINK_RECOVERY_SYNC_LOCKSTEP = 2,
 } NetLinkRecoveryKind;
 bool NetLink_beginResync(uint32_t epoch, uint32_t resume_frame, NetLinkRecoveryKind kind);
 bool NetLink_takeResyncBegin(uint32_t* epoch, uint32_t* resume_frame, NetLinkRecoveryKind* kind);

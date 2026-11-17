@@ -855,6 +855,7 @@ void NS_settingsLoad(void) {
 		else if (!strcmp(k, "add_gameswitcher")) ns_set.add_gameswitcher = v != 0;
 		else if (!strcmp(k, "disable_powersave")) ns_set.disable_powersave = v != 0;
 		else if (!strcmp(k, "adhoc_switch")) ns_set.adhoc_switch = v != 0;
+		else if (!strcmp(k, "rollback")) ns_set.rollback = v != 0;
 		else if (!strcmp(k, "dsperate")) ns_set.dsperate = v != 0;
 		else if (!strcmp(k, "drastic")) ns_set.drastic = v != 0;
 		else if (!strcmp(k, "status_icon"))
@@ -902,6 +903,7 @@ void NS_settingsSave(void) {
 	fprintf(f, "simple_client=%d\n", ns_set.simple_client ? 1 : 0);
 	fprintf(f, "add_gameswitcher=%d\n", ns_set.add_gameswitcher ? 1 : 0);
 	fprintf(f, "disable_powersave=%d\n", ns_set.disable_powersave ? 1 : 0);
+	fprintf(f, "rollback=%d\n", ns_set.rollback ? 1 : 0);
 	fprintf(f, "adhoc_switch=%d\n", ns_set.adhoc_switch ? 1 : 0);
 	fprintf(f, "dsperate=%d\n", ns_set.dsperate ? 1 : 0);
 	fprintf(f, "drastic=%d\n", ns_set.drastic ? 1 : 0);
@@ -3239,6 +3241,15 @@ bool NS_arm(NS_Role role, const char* peer_ip, char* err, int errlen) {
 	fprintf(f, "input_delay=%d\n", cable ? NS_INPUT_DELAY_CABLE
 	                             : adhoc ? NS_INPUT_DELAY_ADHOC : NS_INPUT_DELAY_WIFI);
 	fprintf(f, "input_delay_auto=1\n");
+	/* Experimental and off unless set (--ctl set rollback 1). The shim offers
+	 * it to the peer only for cores that can afford a save every frame, uses
+	 * it only when the peer offers it too, and falls back to the delay above
+	 * in lockstep. A peer on a build before rollback refuses the session, so
+	 * both devices need this build while it is on. */
+	if (NS_settings()->rollback) {
+		fprintf(f, "rollback=1\n");
+		fprintf(f, "rollback_delay=%d\n", adhoc ? 1 : 2);
+	}
 
 	/* Kept in the session format while peer executable sharing is frozen. */
 	fprintf(f, "share_cores=%d\n", NS_settings()->share_cores ? 1 : 0);

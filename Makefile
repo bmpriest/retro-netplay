@@ -1,5 +1,5 @@
 .PHONY: corecmp cores-gearsystem cores-dsp-spruce app-spruce dist-spruce udhcpd check-udhcpd cores-dsp check-dsp cores-nds check-nds drastic-radio dist dist-base dist-compatibility dist-full shim cores core-sources compatibility compatibility-sources compatibility-armv7 compatibility-aarch64 compatibility-spruce32 compatibility-spruce32-sources check-compatibility check-netplay-cores cores-gambatte cores-gambatte-dual cores-gpsp cores-mgba cores-mgba-dual mgba-pak gblc-pak app test test-gambatte-dual clean help nds-pak nds-wifi-hooks nds-wifi-paks nds-wifi-a30-pak varnish check-varnish
-.PHONY: dist-complete
+.PHONY: dist-complete rollback-sources rollback-cores
 
 PAK        := Netplay.pak
 BASE_ARCHIVE   := dist/Netplay.pak.zip
@@ -174,6 +174,21 @@ $(eval $(call compat_source,$(SPRUCE32_SRC)/fceumm,$(FCEUMM_REPO),$(FCEUMM_REV_S
 $(eval $(call compat_source,$(SPRUCE32_SRC)/mednafen_supafaust,$(SUPAFAUST_REPO),$(SUPAFAUST_REV_SPRUCE32)))
 $(eval $(call compat_source,$(SPRUCE32_SRC)/picodrive,https://github.com/libretro/picodrive.git,$(PICODRIVE_REV_SPRUCE32),$(PICODRIVE_PATCH),--recursive))
 $(eval $(call compat_source,$(SPRUCE32_SRC)/pcsx_rearmed,$(PCSX_REPO),$(PCSX_REV_SPRUCE32),$(PCSX_PATCH),frontend/libpicofe))
+
+# The same pins with cores/patches/rollback applied: builds whose save and
+# load round-trip exactly, for rollback (docs/analysis/rollback.md). Kept apart
+# from the compatibility set, which must stay what spruce's RetroArch runs: a
+# patch that adds a field to a state changes its size.
+ROLLBACK_SRC := $(CORE_SRC_ROOT)/rollback
+SUPAFAUST_ROLLBACK_PATCH := cores/patches/rollback/supafaust-001-dsp-timestamp-state.patch \
+                            cores/patches/rollback/supafaust-002-skip-undisplayed-frames.patch
+$(eval $(call compat_source,$(ROLLBACK_SRC)/mednafen_supafaust,$(SUPAFAUST_REPO),$(SUPAFAUST_REV),$(SUPAFAUST_ROLLBACK_PATCH)))
+
+rollback-sources: $(ROLLBACK_SRC)/mednafen_supafaust/.compat-pinned-$(SUPAFAUST_REV)
+
+rollback-cores: rollback-sources
+	@$(MAKE) -s -C "$(BUILDER)" build PLATFORM=tg5040 PROJECT="$$PWD" \
+		CMD='sh cores/build-compat.sh aarch64 rollback'
 
 $(GAMBATTE_STAMP):
 	@rm -rf "$(GAMBATTE_SRC)"
@@ -748,6 +763,7 @@ test:
 	@./shim/test/link.sh
 	@./shim/test/dual.sh
 	@./shim/test/retroarch.sh
+	@./shim/test/rollback.sh
 	@./shim/test/romscan.sh
 	@./cores/tests/run.sh
 	@./cores/tests/mgbalockstep.sh

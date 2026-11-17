@@ -1,0 +1,48 @@
+diff --git a/mednafen/snes_faust/cart/dsp1.cpp b/mednafen/snes_faust/cart/dsp1.cpp
+index fa4c108..889a8bd 100644
+--- a/mednafen/snes_faust/cart/dsp1.cpp
++++ b/mednafen/snes_faust/cart/dsp1.cpp
+@@ -107,9 +107,19 @@ static MDFN_COLD void Reset(bool powering_up)
+ 
+ static void StateAction(StateMem* sm, const unsigned load, const bool data_only)
+ {
++ //
++ // last_master_timestamp is what Update() measures elapsed time from, and
++ // nothing rebases it at the end of a frame (AdjustTS is empty), so it is
++ // live state that carries from one frame into the next. Left out of the
++ // save state, a load kept whatever the frames before the load had put
++ // there, and the chip then ran a different number of cycles on its next
++ // access: run_count_mod differed from then on. Saving it makes a load
++ // put back exactly what was saved.
++ //
+  SFORMAT StateRegs[] =
+  {
+   SFVAR(run_count_mod),
++  SFVAR(last_master_timestamp),
+   SFEND
+  };
+ 
+diff --git a/mednafen/snes_faust/cart/dsp2.cpp b/mednafen/snes_faust/cart/dsp2.cpp
+index 87958cd..11628eb 100644
+--- a/mednafen/snes_faust/cart/dsp2.cpp
++++ b/mednafen/snes_faust/cart/dsp2.cpp
+@@ -105,9 +105,19 @@ static MDFN_COLD void Reset(bool powering_up)
+ 
+ static void StateAction(StateMem* sm, const unsigned load, const bool data_only)
+ {
++ //
++ // last_master_timestamp is what Update() measures elapsed time from, and
++ // nothing rebases it at the end of a frame (AdjustTS is empty), so it is
++ // live state that carries from one frame into the next. Left out of the
++ // save state, a load kept whatever the frames before the load had put
++ // there, and the chip then ran a different number of cycles on its next
++ // access: run_count_mod differed from then on. Saving it makes a load
++ // put back exactly what was saved.
++ //
+  SFORMAT StateRegs[] =
+  {
+   SFVAR(run_count_mod),
++  SFVAR(last_master_timestamp),
+   SFEND
+  };
+ 
