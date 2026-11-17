@@ -3467,8 +3467,18 @@ static void link_report_pacing(void) {
  * cartridge RAM - instead of the whole state. The state itself still crosses
  * whole whenever the guest needs it. */
 static int state_check_by_memory = -1;
+static int rb_hash_memory;   /* rollback's checks compare game memory */
 
 static bool check_by_memory(void) {
+	/* A session that agreed rollback with game-memory checks keeps them in
+	 * lockstep too. Those are the cores whose loads leave state outside the
+	 * save behind (fceumm's and picodrive's sound filters): after replays it
+	 * differs between the devices, feeds the saved state's sound fields, and
+	 * no resync can carry it. Comparing whole states after rollback ended
+	 * mismatched at every check (River City Ransom, Streets of Rage 2 over a
+	 * 165 ms link, 2026-11-17). Both devices agree rollback and run the same
+	 * core, so both switch. */
+	if (rb_agreed && rb_hash_memory) return true;
 	if (state_check_by_memory < 0) {
 		struct retro_system_info info;
 		memset(&info, 0, sizeof(info));
@@ -5678,7 +5688,6 @@ static uint8_t* rb_slot[RB_RING];       /* state | save RAM | RTC, before that f
 static uint32_t rb_slot_frame[RB_RING];
 static uint8_t  rb_slot_valid[RB_RING];
 static uint32_t rb_slot_hash[RB_RING];  /* checkpoint frames only */
-static int      rb_hash_memory;
 static size_t   rb_state_size, rb_slot_size;
 static uint32_t rb_sram_size, rb_rtc_size;
 static uint32_t rb_confirmed;           /* every frame below ran on the peer's real input */
