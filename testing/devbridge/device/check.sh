@@ -197,6 +197,29 @@ grep "$pat" "$log" | sed -n 's/.* \([0-9]*\) \(paired \)\{0,1\}frames in \([0-9]
 	awk '
 		{ f += $1; s += $3; if ($4 > l) l = $4; w = $1 * 1000 / $2; if (!n++ || w < low) low = w }
 		END { if (n) printf "stalls: %d of %d frames (%.1f%%), longest %d frames, slowest window %.1f fps\n", s, f, s * 100 / f, l, low }'
+# The input delay the session actually played, which fps and stalls cannot
+# show: the shim raises the delay to cover the measured link, so a session
+# armed at 5 can play at 15 (250 ms) and still score 60 fps with no stalls
+# (lockstep over a 165 ms link, 2026-11-17). Each pacing window ends
+# "delay N"; frames are weighted per delay, and the delays rollback ran at
+# are marked. Milliseconds at 60 frames a second; the frontend's own
+# latency comes on top. INPUT_DELAY_MAX_MS fails a session above it.
+rb_delays=$(sed -n 's/.*rollback on from frame [0-9]*: delay \([0-9]*\).*/\1/p' "$log" | sort -u | tr '\n' ' ')
+grep "$pat" "$log" | sed -n 's/.* \([0-9]*\) \(paired \)\{0,1\}frames in [0-9]*ms.*, delay \([0-9]*\)$/\1 \3/p' |
+	awk -v rb=" $rb_delays" -v max="${INPUT_DELAY_MAX_MS:-}" '
+		{ f[$2] += $1; total += $1; sum += $1 * $2; if (!($2 in seen)) { seen[$2] = 1; order[n++] = $2 } }
+		END {
+			if (!total) exit 0
+			line = ""
+			for (i = 0; i < n; i++) {
+				d = order[i]
+				tag = index(rb " ", " " d " ") ? " rollback" : ""
+				line = line sprintf("%s%d frames (%d ms)%s for %.0f%%", i ? ", " : "", d, d * 1000 / 60 + 0.5, tag, f[d] * 100 / total)
+			}
+			avg = sum / total
+			printf "input delay: %s; average %.1f frames (%d ms)\n", line, avg, avg * 1000 / 60 + 0.5
+			if (max != "" && avg * 1000 / 60 > max) { printf "FAIL: input delay averaged over %s ms\n", max; exit 1 }
+		}' || exit 1
 # How many times the player saw "Waiting for other player": waits are input
 # stalls long enough to put it up (STALL_OVERLAY_FRAMES), pauses are the other
 # device's menu or a frontend hold over 250 ms ("(menu open)"). Each counted

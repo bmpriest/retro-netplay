@@ -33,6 +33,14 @@ frontend holding a frame for over 250 ms). A low stall share can still be many
 of these. `check.sh MODE ROM MIN_FPS MAX_WAITS` fails above a count of input
 waits; no test sets one yet.
 
+Frame rate and stalls cannot show input lag: the shim raises the input delay
+to cover the link it measures, so a session armed at 5 can play at 15 frames
+(250 ms) and still score 60 fps with no stalls. `check.sh` prints the delay
+each stretch of the session actually played, weighted by frames and marking
+rollback's, e.g. `input delay: 2 frames (33 ms) rollback for 44%, 11 frames
+(183 ms) for 56%; average 7.0 frames (117 ms)`. With `INPUT_DELAY_MAX_MS` set
+on the device it fails a session whose average is higher.
+
 ## Before running
 
 - Both devices have Netplay armed together: the host hosting (over WiFi or an
