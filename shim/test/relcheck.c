@@ -287,7 +287,13 @@ int enet_socket_receive(ENetSocket s, ENetAddress* a, ENetBuffer* b, size_t coun
 		ENetBuffer rb = { raw, sizeof(raw) };
 		int r = enet_socket_receive_plain(s, a, &rb, 1);
 		if (r <= 0) return r;
-		int m = np_recv(&pipe_, raw, (size_t)r, plain, sizeof(plain), NULL, NULL);
+		uint8_t reply[NP_HANDSHAKE_MAX];
+		size_t rn = 0;
+		int m = np_recv(&pipe_, raw, (size_t)r, plain, sizeof(plain), reply, &rn);
+		if (rn) {   /* a late handshake retransmit: answer it */
+			ENetBuffer ob = { reply, rn };
+			enet_socket_send_plain(s, a, &ob, 1);
+		}
 		if (m <= 0) continue;
 		if (plain[0] == TAG_INPUT) { inputs_rx++; continue; }
 		if (plain[0] != TAG_ENET || count < 1 || (size_t)(m - 1) > b[0].dataLength) continue;

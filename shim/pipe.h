@@ -94,7 +94,9 @@ size_t np_start(NP_Pipe* p, uint8_t out[NP_HANDSHAKE_MAX]);
 /* Take one received datagram. DATA that opens is written to plain (cap
  * bytes) and its length returned. A handshake message returns 0 and may set
  * *reply_len to a message for the peer (reply must hold NP_HANDSHAKE_MAX).
- * Negative: dropped, NP_E_*. Nothing from a dropped datagram changes state. */
+ * reply and reply_len may be NULL; a reply is then dropped and the peer's
+ * retransmit recovers it. Negative: dropped, NP_E_*. Nothing from a dropped
+ * datagram changes state. */
 int np_recv(NP_Pipe* p, const uint8_t* in, size_t n, uint8_t* plain, size_t cap,
             uint8_t* reply, size_t* reply_len);
 

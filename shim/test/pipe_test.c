@@ -173,6 +173,10 @@ int main(void) {
 	np_recv(&g, rep, rn, NULL, 0, conf, &cn);
 	np_recv(&g, rep2, rn2, NULL, 0, conf2, &cn2);
 	CHECK(cn && cn == cn2 && !memcmp(conf, conf2, cn), "a repeated REPLY gets the same CONFIRM");
+	/* ...also when the caller has nowhere to send it (a NULL reply crashed
+	 * relcheck's ENet guest on a 165 ms link). */
+	CHECK(np_recv(&g, rep2, rn2, plain, sizeof(plain), NULL, NULL) == 0,
+	      "a repeated REPLY with no reply buffer is absorbed, not written to NULL");
 
 	/* CONFIRM lost: the guest's first DATA confirms instead. */
 	CHECK(h.state == NP_REPLIED, "host still waiting (CONFIRM not delivered)");

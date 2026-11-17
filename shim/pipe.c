@@ -313,8 +313,14 @@ static int guest_reply(NP_Pipe* p, const uint8_t* in, uint8_t* reply, size_t* re
 
 int np_recv(NP_Pipe* p, const uint8_t* in, size_t n, uint8_t* plain, size_t cap,
             uint8_t* reply, size_t* reply_len) {
+	/* A caller with nowhere to send a reply passes NULL: any reply is then
+	 * dropped, and the peer's retransmit timer recovers. A guest that is
+	 * already paired answers a repeated REPLY, so this happens - a late
+	 * HELLO retransmit on a 165 ms link crashed relcheck's guest when the
+	 * reply went to NULL (2026-11-17). */
 	size_t dummy;
-	if (!reply_len) reply_len = &dummy;
+	uint8_t scratch[NP_HANDSHAKE_MAX];
+	if (!reply || !reply_len) { reply = scratch; reply_len = &dummy; }
 	*reply_len = 0;
 	if (n < 1) return NP_E_SHORT;
 	switch (in[0]) {

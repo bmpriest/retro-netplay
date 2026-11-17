@@ -16,9 +16,13 @@ $CC -O2 -c -o "$OUT/monocypher.o" ../vendor/monocypher/monocypher.c
 SAN="-fsanitize=address,undefined"
 $CC -O1 -g -Wall -Wextra -Wno-unused-parameter -std=gnu99 $SAN -o "$OUT/pipe_test" pipe_test.c ../pipe.c "$OUT/monocypher.o"
 $CC -O1 -g -Wall -Wextra -Wno-unused-parameter -std=gnu99 $SAN -o "$OUT/pipecheck" pipecheck.c ../pipe.c "$OUT/monocypher.o"
-"$OUT/pipe_test" | sed '1d;$d'
+# Its own exit status matters: piped straight into sed, a crash read as a pass.
+set +e
+"$OUT/pipe_test" > "$OUT/unit.log" 2>&1; unit=$?
+set -e
+sed '1d;$d' "$OUT/unit.log"
+[ $unit -eq 0 ] || { echo "  FAIL unit test exited $unit"; fail=1; }
 
-fail=0
 say() { if [ "$1" -eq 0 ]; then echo "  ok   $2"; else echo "  FAIL $2"; fail=1; fi; }
 PORT=$((47000 + $$ % 1000))
 
