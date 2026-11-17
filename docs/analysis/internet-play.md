@@ -1,0 +1,337 @@
+# Internet play
+
+Netplay today is a LAN protocol: a guest finds the host by broadcast, connects
+straight to its address, and trusts whatever arrives on five ports. Playing
+over the internet needs three things it does not have: a way for two devices
+behind home routers to reach each other, a way to know the other device is the
+one the player meant, and a transport that copes with a link ten times slower
+and far less steady than house WiFi. This is the plan for those, the decisions
+taken so far, what a first measurement showed, and the test plumbing that will
+tune it.
+
+Status: design. Branch `feat/internet-play` (v1.1.0 + `feat/rollback`) carries
+the measurement tools - `testing/rollback/delaylink.c` and the input-delay
+report in `testing/devbridge/device/check.sh` - and the rollback fix the
+measurements found. Nothing below the "Measured" section is built yet.
+
+## Measured: is it viable?
+
+Yes. On 2026-11-17 two TrimUI Bricks on NextUI and Netplay v1.1.0 played over
+Tailscale, one on house WiFi and one on a phone's cellular hotspot (public
+addresses 158.120.x and 172.56.x, so every packet crossed the internet).
+Tailscale is only the smoke test: it supplied the NAT traversal so the existing
+protocol could be measured unchanged. It is not the plan.
+
+**The path.** Tailscale punched straight through on the first try, no relay:
+neither side's NAT varies its mapping by destination, and the house router
+offers UPnP and NAT-PMP. Round trip 103-109 ms at best, 160-175 ms on average,
+spikes to 400 ms, no loss - once WiFi power save was off on both devices.
+With it on: 110-980 ms and 5% loss. `iw dev wlan0 set power_save off` works on
+the Brick (unlike the H700's 8821cs, see the H700 notes); internet play must
+turn it off.
+
+**Every game played in sync**, with the shim's existing lockstep and paired
+cores, but at an input delay nobody would accept:
+
+| Game | Engine | fps | stalls | input delay played |
+|---|---|---|---|---|
+| River City Ransom | FCEUmm, shared screen | 58.2 | 3.4% | 13 frames, 217 ms |
+| Street Fighter II | Snes9x, shared screen | ~54 | 12% | 12 frames, 200 ms |
+| Streets of Rage 2 | PicoDrive, shared screen | 57.0 | 5.6% | 11 frames, 183 ms |
+| Tetris | paired Gambatte | 59.1 | 2.0% | 20 frames, 333 ms |
+| Super Mario Bros. Deluxe | paired Gambatte | 57.9 | 4.0% | 14 frames, 233 ms |
+| Mario Kart: Super Circuit | paired mGBA | 59.4 | 1.5% | 14 frames, 233 ms |
+
+The session was armed at delay 5. The shim measures the link at the handshake
+and raises the delay to cover it ("measured link raises input delay to 13"),
+which is why fps and stalls look like a LAN's: the lag went into the delay,
+where those numbers cannot see it. The harness now reports the delay played
+(see [Test plumbing](#test-plumbing)).
+
+**Rollback** (`feat/rollback`, merged here) did not hold on this link. At the
+app's delay 2 for WiFi it predicted 3-4 frames ahead with room to replay only
+1-3 (River City Ransom: a frame costs 5.1-5.9 ms on the NextUI Brick, against
+2.1 ms measured on spruce's), stalled 41% of frames, and handed over to
+lockstep within 30 s. At delay 5 it stalled 7-9% and still handed over within
+a minute. Handing over exposed a real bug: fceumm and picodrive sessions then
+desynced at every check, resyncs included, because those cores' loads leave
+sound state outside the save, rollback's replays make it differ between the
+devices, and lockstep went back to comparing whole states. Fixed on this
+branch (`f76d1fa`): a session that agreed rollback with game-memory checks
+keeps them.
+
+**A link to test against without a phone.** The Bricks' kernels have TUN but
+no netem, so `testing/rollback/delaylink.c` is a small TUN-over-UDP tunnel that
+holds each packet for a base delay plus exponential jitter and never lets one
+overtake another. Run on both devices on house WiFi, its defaults measured 115
+/ 168 / 380 ms against the cellular 105 / 165 / 400. Its spikes are smoother
+than the real link's (lockstep Street Fighter II stalled 0.6% on it against 12%
+on cellular), so it flatters lockstep; jitter bursts are a planned addition.
+
+On that simulated link, with the rollback fix:
+
+| | delay played | fps | stalls | in sync |
+|---|---|---|---|---|
+| Lockstep | 15 frames, 250 ms | 60 | < 1% | yes |
+| Rollback at delay 5 | 5 (83 ms) for 30-60 s, then lockstep at 13-15 | 55-56 | 7-9% | yes |
+| Rollback at delay 2 | 2 (33 ms) for < 30 s, then lockstep at 15 | 48-51 | up to 43% while on | fceumm/picodrive desynced before the fix |
+
+## The player's view
+
+Two new entries, beside the existing ones:
+
+- **Host over Internet.** The device registers a room with the rendezvous
+  server and shows its code: a four-digit room number and an eight-button
+  passkey, both made up on the device. It waits for a guest, then behaves as an
+  armed host does today.
+- **Join over Internet.** The player enters the room number with the D-pad,
+  then the passkey with the buttons, as the host's friend read them out. The
+  device finds the room, proves it knows the passkey, connects, and is an armed
+  guest.
+
+Everything after arming - game launch, invitations, the quick menu, session end
+- is unchanged for the player.
+
+## Pairing: room number and passkey
+
+**Decision (2026-11-17):** a 4-digit room number to find the session and an
+8-symbol passkey to secure it, both generated on the host, never chosen by a
+player. Left to themselves players would pick 1111 and press A eight times.
+
+**Room number: 4 digits, public.** It only tells the rendezvous server which two
+devices to introduce, and the server sees it, so it carries no secrecy. 10,000
+numbers are plenty for rooms that live minutes: the host picks one at random,
+the server refuses one already in use, the host draws again. A room expires 10
+minutes after it is made if nobody joins, and when the session ends.
+
+Why separate from the passkey: if the room were derived from the passkey, the
+server (or anyone who saw a room number go by) could try all 16.7 million
+passkeys offline against it. Keeping the public part public and the secret part
+secret is what lets the secret be short.
+
+**Passkey: 8 presses from 8 symbols, 24 bits.** Up, Down, Left, Right, A, B, X,
+Y. Not L/R, which the entry screen needs for delete and confirm; not Start and
+Select, which the menus already own; no chords or diagonals. Three bits a
+press, 16.7 million passkeys. The host shows them as button icons so they can
+be read aloud ("up, up, A, left, B, ...").
+
+**Is 24 bits enough?** Only because of how it is used. The passkey goes through
+a password-authenticated key exchange (below), so an attacker cannot test
+guesses offline - not from a captured handshake, not as the server. Each guess
+costs a live attempt against the host, and the host allows 5 before it closes
+the room and draws a new code. That is a 1 in 3.3 million chance per room,
+for a session that lasts minutes. Used directly as an encryption password,
+24 bits would fall to a laptop in seconds; the key exchange is what makes it
+short enough to type.
+
+If later evidence calls for more margin, a 10th press adds 6 bits; the room
+number never needs to change.
+
+## Security
+
+**What needs protecting.** Not the game - inputs and save states are worth
+nothing to anyone. The devices: Netplay runs as root, and the shim and broker
+accept save states, core manifests and game invitations (which start a game,
+running a launcher script) from whoever is connected. On a LAN that is the
+household; on the internet it must be exactly the paired device, and nothing
+from anyone else may reach a parser.
+
+**Key exchange: CPace over X25519.** Both devices turn the passkey into a
+shared session key. CPace is the balanced PAKE the IRTF's CFRG recommends (an
+Internet-Draft): hash the passkey and the
+room's session id onto the curve (Elligator 2), exchange one ephemeral point
+each, and derive the key from the shared point and the transcript. A wrong
+passkey gives a different key, which shows as a failed first message; no
+information about the passkey leaks either way. Monocypher (one C file,
+CC0 / BSD-2, small enough to vendor beside the shim) has X25519,
+Elligator 2, BLAKE2b and ChaCha20-Poly1305; CPace on it is about 100 lines.
+SPAKE2 would do as well; CPace needs no fixed extra points.
+
+**Every datagram sealed.** ChaCha20-Poly1305 with per-direction keys from the
+exchange, the nonce a 64-bit packet counter carried in clear, and a 16-byte
+tag: 24 bytes a packet. A packet that fails its tag, or repeats or falls behind
+a 64-packet replay window, is dropped before any Netplay code sees it. Cost on
+a Cortex-A53: a few microseconds for an input packet.
+
+**Verification** is knowing the passkey. There are no accounts. An optional
+extra: both screens show two symbols derived from the session key, which match
+unless something sits in the middle.
+
+**What the rendezvous server sees:** room numbers, the devices' public
+addresses, and the key-exchange messages, which reveal nothing about the
+passkey. It cannot join a session or read one. It can refuse service, which
+nothing can prevent.
+
+**Lockout.** The host counts failed exchanges per room: 5, then the room is
+closed and a new code drawn. The server also caps join attempts per room, so a
+flood cannot exhaust the host's count for the real guest.
+
+## Reaching the other device
+
+**Rendezvous (signaling) server: required.** The one piece of infrastructure
+Netplay must run. A small HTTPS or WebSocket service: the host opens a room,
+the guest asks for it, and the server relays a handful of opaque messages
+between them (key exchange, address candidates) until they connect directly.
+It holds no state beyond live rooms. This replaces the LAN broadcast (55438)
+for internet sessions; LAN play keeps broadcast.
+
+**STUN: required, can be public.** Each device asks a STUN server what address
+the internet sees it as. Public servers exist; the rendezvous host can run one
+too (coturn).
+
+**Hole punching via ICE.** Each device gathers candidates - LAN address,
+STUN-learned public address, relay address - the two exchange them through the
+rendezvous server, test pairs, and keep the best that answers. libjuice (plain
+C, MPL-2.0, no GLib) does this and ships a minimal STUN/TURN server. The
+smoke test's two networks punched directly; carrier-grade NAT on some mobile
+networks will not.
+
+**TURN relay: the fallback.** For pairs that cannot punch, both send through a
+relay. Gameplay costs it almost nothing - inputs are ~60 packets a second of a
+few dozen bytes - but state transfers (a PlayStation state is 4.4 MB) are what
+would cost bandwidth. Optional for a first version; required before it can be
+called reliable.
+
+**Keepalives.** A NAT forgets an idle UDP mapping in about 30 s. Menus, pauses
+and long transfers must keep a packet going every few seconds (ICE's consent
+checks do this).
+
+**IPv6.** Many home connections have it, often with no NAT at all, which makes
+direct connection nearly certain. Every socket in Netplay is `AF_INET`; ICE
+gathers v6 candidates if the transport accepts them. Later, not first.
+
+## Transport: one encrypted UDP flow
+
+Hole punching yields one UDP address pair. Netplay today uses TCP and UDP on
+55437, TCP on 55439, and UDP on 55440 and 55441, and TCP does not punch
+reliably. So an internet session carries everything in one flow:
+
+```
+shim / broker / app
+  |-- inputs and hashes: unreliable, 3-entry redundancy (today's UDP path, unchanged)
+  `-- states, control, manifests, invitations, session end: reliable channel
+        |-- ENet  or  KCP   (chosen per session: the comparison below)
+encrypted datagram pipe (CPace key, ChaCha20-Poly1305, replay window)
+one hole-punched UDP flow (ICE, STUN, TURN fallback)
+```
+
+**The reliable channel is where ENet and KCP compete.** Inputs already have
+their own loss handling (each datagram carries the last three) and stay as raw
+datagrams under either.
+
+- **ENet** (vendored in `cores/drastic-wifi/src/radio/enet/`, used today by the
+  DS radio): channels, reliable and unreliable sequencing, fragmentation,
+  bandwidth throttling. It owns its socket, so it reaches the pipe either
+  through a small patch to the vendored `unix.c` send/receive, or over a local
+  socketpair.
+- **KCP**: an ARQ protocol and nothing else - the application supplies an
+  output callback and feeds received datagrams in - so it sits on the pipe
+  directly. Tuned for latency over bandwidth (`nodelay`, short intervals, fast
+  resend), at some cost in retransmitted bytes.
+
+**Session setting `transport=lan|enet|kcp`.** `lan` is today's TCP+UDP and
+stays the LAN default. The other two run the same shim over the pipe, so the
+harness can run identical games through each.
+
+**What has to change in the existing code** (found reading `shim/netlink.c`,
+`app/netsetup.c` and `app/broker.c`):
+
+- `netlink.c` connects TCP to the host and opens UDP beside it. Both become
+  channels of the one flow.
+- `drain_udp()` accepts a datagram only from the TCP peer's address and its
+  advertised port. Through NAT the port is rewritten, through TURN the address
+  is the relay's. The peer becomes "whoever holds the session key", which the
+  pipe has already checked.
+- The broker's manifest and compatibility exchange (55439), session end
+  (55440) and invitations (55441) move onto the reliable channel.
+- State transfers must be cut to the path MTU (~1200 bytes safe), and
+  compressed; uploads from home connections are slow, and a desync recovery
+  will take longer than on a LAN.
+- `NS_localIP()` takes the first IPv4 address in `ip addr` order. With
+  Tailscale running that is `tailscale0`, so status lines name the Tailscale
+  address and the invitation same-subnet check compares against the wrong
+  network. Internet sessions do not use it; the LAN path should prefer the
+  interface on the default route.
+- WiFi power save off for the whole session, on every device that allows it.
+
+## Rollback over the internet
+
+What the measurements say rollback needs before it can be the internet default:
+
+- **A starting delay from the link, not a constant.** The app writes
+  `rollback_delay=2` for WiFi; the shim already measures the round trip at
+  the handshake and should derive rollback's delay from it - about a one-way
+  trip in frames, 5 on the cellular link - leaving prediction to cover the
+  jitter rather than the whole trip.
+- **More replay room.** The run-ahead window is what fits in 80% of a frame:
+  1 for fceumm, 2 for Snes9x, 3 for PicoDrive on the NextUI Brick. fceumm's
+  frame costs 2.5 times what it did on spruce's Brick; finding out why (CPU
+  governor during sessions, the frontend's share of the tick) is worth more
+  than any rollback tuning.
+- **A test for leaving on stalls.** `shim/test/rollback.sh` leaves rollback
+  only on a second mismatch. The internet's way out - both devices finding
+  they mostly wait, at the same pacing report - was the untested one that
+  broke.
+
+## Test plumbing
+
+**A repeatable link.** `delaylink` on both devices (see its header for build
+and use), so every configuration meets the same latency. To add: burst
+jitter (a spike holding several packets, as cellular does), loss, and a seed
+in the session log so a run can be replayed.
+
+**The input delay played.** `check.sh` now prints it from the pacing windows,
+per stretch and on average, marking rollback's, e.g. `input delay: 2 frames
+(33 ms) rollback for 44%, 11 frames (183 ms) for 37%, 13 frames (217 ms) for
+16%, 14 frames (233 ms) for 3%; average 7.5 frames (124 ms)`, and
+`INPUT_DELAY_MAX_MS` fails a session over a limit. This is the number to
+minimise; fps and stalls are the constraints. The frontend's own latency
+(input poll to display) comes on top and is the same in every configuration.
+
+**The comparison matrix.** The unattended `matrix.py` already arms, plays and
+judges cells. Internet cells add, per run:
+
+- transport: `enet`, `kcp` (and `lan` through the tunnel as the baseline)
+- link profile: delaylink settings, from house-WiFi-like to bad cellular
+- sync: lockstep, rollback at a fixed delay, rollback at a link-derived delay
+- games: the shared-screen set (River City Ransom, Street Fighter II, Streets
+  of Rage 2) and the link set (Tetris, Mario Kart: Super Circuit)
+
+Each cell reports delay played, fps, stalls, waits, rollbacks and replay depth,
+retransmitted bytes, and time to complete a state transfer, from both devices.
+
+**Settings these runs will tune:**
+
+- KCP: `nodelay`, `interval`, `resend`, `nc`, send and receive windows
+- ENet: packet throttle, reliable resend timing, channel layout
+- input redundancy (3 today; more is cheap on a lossy link)
+- state transfer chunk size and compression
+- rollback: starting delay, window cap, replay budget, the stall threshold for
+  giving up
+- the lockstep delay the handshake picks from a measured round trip
+
+## Open questions
+
+- Who hosts the rendezvous, STUN and TURN services, and on what budget.
+- Whether a first version ships without TURN (and says so when a pair cannot
+  connect), or waits for it.
+- How the passkey and room entry screens draw on each firmware (NextUI's
+  minui-list, spruce's PyUI, the A30 and Mini).
+- Cross-firmware sessions: everything above is in the shim and app, so spruce
+  and NextUI should pair, but the RetroArch-protocol path (`raproto.c`) is a
+  different transport and stays LAN-only.
+- Whether the DS radio (melonDS LAN protocol on 7063/7064) rides the same pipe
+  or stays local-only.
+
+## Plan
+
+1. Datagram pipe with CPace and AEAD, and a loopback test pairing two
+   processes with right and wrong passkeys.
+2. Transport interface in `netlink.c` (`lan` as today), then KCP and ENet
+   behind it, run through `delaylink`.
+3. Broker, session end and invitations onto the reliable channel.
+4. Rendezvous server (rooms, relay of opaque messages, caps), STUN, and ICE via
+   libjuice. First across two real networks.
+5. Host over Internet / Join over Internet entries, room and passkey screens.
+6. The matrix runs; tune; pick the default transport.
+7. TURN fallback; link-derived rollback delay; IPv6.
