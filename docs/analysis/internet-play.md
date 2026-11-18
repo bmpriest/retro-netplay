@@ -411,17 +411,41 @@ higher proposal. The guest's three were 135, 135 and 314 ms, so one spike
 set 333 ms of lag for the whole session. Its low stall share is that lag,
 not a better link. The other two measured 110-149 ms at most and chose 8-10.
 
+**The delay rule, and fewer requests (same day, `b4525f5`).** Internet
+sessions now wait for 12 round trips at the handshake and size the delay
+from their 90th percentile. During play the host re-judges it every ten
+seconds from ~6 s of round trips and, when two reports in a row agree it
+should fall by 2 or rise by 3, changes it at a resync barrier: the new delay
+travels just ahead of the resync on the same stream and both sides switch at
+its resume frame - at most every 20 s, never below the app's floor. Missing
+inputs are asked for once ~4 frames late, not on the first.
+
+Changing the delay mid-session surfaced false desyncs on FCEUmm and
+PicoDrive: forcing one change in River City Ransom and dumping both sides'
+checked states showed every mismatch confined to FAC1/FAC2, FCEUmm's
+sound-filter accumulators, which drift apart after a load while the game is
+identical. Internet sessions on those cores compare game memory, as Genesis
+Plus GX and Gearsystem already do; LAN keeps whole states (the same false
+desync could follow a rare LAN resync - a decision for later).
+
+Over cellular, each game crossing a forced change and 2-3 natural ones:
+
+| game | delay played (average) | fps | stalls host / guest | requests a side |
+|---|---|---|---|---|
+| Street Fighter II | 10-14, 11.5 frames | 55.7 | 8.2% / 7.4% | 26 / 32 |
+| Streets of Rage 2 | 10-18, 11.7 frames | 54.5 | 10.9% / 8.0% | 58 / 54 |
+| River City Ransom | 10-14, 12.0 frames | 55.0 | 9.2% / 7.7% | 35 / 41 |
+
+No desync; the delay settled back at 10-12 after each forced rise (the
+forced 14 and one natural 18 inflate the averages). Stalls were 10-14%
+the run before; requests 72-205 a side before the change.
+
 Next, in order:
-1. The delay rule, for internet sessions: more round trips (10-20 over a
-   second or two) and a high percentile rather than the maximum, and a way
-   for the delay to come down during play once the link shows it can - a
-   single spike must not cost a session 300 ms of lag.
-2. What stalls at delay 9-10 is cellular jitter beyond the delay. The shim
-   asks for an input on the first frame it is late, so most of the ~100-200
-   requests a session were for inputs still in flight; asking a few frames
-   later would cut them. Rollback is the real answer to the rest.
-3. The broker's exchange (55439) over the same path, so arming needs no
+1. The broker's exchange (55439) over the same path, so arming needs no
    Tailscale; then a real rendezvous server.
+2. Rollback with a delay derived from the link, now that the link is
+   measured continuously - what stalls at 10 frames is jitter.
+3. Whether LAN sessions should compare game memory on FCEUmm and PicoDrive.
 A second carrier and a second house network remain owed: one pair of
 networks is one data point.
 
