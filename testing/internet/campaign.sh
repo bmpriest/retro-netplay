@@ -1,10 +1,13 @@
 #!/bin/sh
 #
-# The internet test campaign: every system over transport=enet, two devices on
-# USB ADB, armed through the rendezvous server the way the app does it
+# The internet test campaign: every system over transport=enet, two devices
+# (NextUI or spruce) on USB ADB or SSH, armed through the rendezvous server the way the app does it
 # (ctl host internet / join internet), several passes for comparison.
 #
-#   campaign.sh HOST_SERIAL GUEST_SERIAL OUT_DIR [PASSES]
+#   campaign.sh HOST GUEST OUT_DIR [PASSES]
+#
+# HOST and GUEST as run.sh takes them: adb:SERIAL for USB ADB, an address for
+# root SSH by key. A bare ADB serial still works.
 #
 # Each pass, re-arming between phases:
 #   lockstep   FC, SFC, MD, GB/GBC (Gambatte dual), PS, NDS (DSperate)
@@ -14,14 +17,17 @@
 #              armGBA core is hidden while this phase arms and runs
 # PHASES picks some of them ("lockstep rollback mgba armgba" by default), TESTS
 # narrows a phase to the named tests, RECORD=1 runs run.sh --record.
-# Before each test: both devices on their own networks (logged), no game left
-# running from the last one (quit, then killed). Everything run.sh prints goes
+# Before each test: both devices on their own networks (logged), Wi-Fi power
+# save off where iw can turn it off (spruce turns it back on when a game
+# exits), no game left running from the last one (quit, then killed). Everything run.sh prints goes
 # to OUT_DIR/campaign.log; OUT_DIR/summary.txt has one line per test.
 #
 # Run from the repository root. DEVBRIDGE must point at DevBridge.pak when
 # run from a worktree.
 set -u
-H=$1 G=$2 OUT=$3 PASSES=${4:-2}
+# A bare serial (no dot, no colon) is ADB.
+dev() { case $1 in *:*|*.*) echo "$1" ;; *) echo "adb:$1" ;; esac; }
+H=$(dev "$1") G=$(dev "$2") OUT=$3 PASSES=${4:-2}
 : "${PHASES:=lockstep rollback mgba armgba}" "${TESTS:=}" "${RECORD:=0}"
 ARMGBA_PAK=/mnt/SDCARD/Emus/tg5040/armGBA.pak
 mkdir -p "$OUT"
@@ -31,22 +37,43 @@ T=testing/devbridge
 export DEVBRIDGE
 
 say() { echo "[$(date '+%F %T')] $*" | tee -a "$LOG"; }
-ctl() { adb -s "$1" shell "sh /tmp/netplay-devbridge/ctl.sh $2" </dev/null | tr -d '\r'; }
-on() { adb -s "$1" shell "$2" </dev/null | tr -d '\r'; }
+: "${IDENTITY:=$HOME/.ssh/id_ed25519}"
+on() {
+	case $1 in
+	adb:*) adb -s "${1#adb:}" shell "$2" </dev/null | tr -d '\r' ;;
+	*) ssh -i "$IDENTITY" -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new \
+		"root@$1" "$2" </dev/null ;;
+	esac
+}
+ctl() { on "$1" "sh /tmp/netplay-devbridge/ctl.sh $2"; }
+# ctl.sh before run.sh has ever pushed it (/tmp empties on reboot).
+push_helpers() {
+	for d in "$H" "$G"; do
+		case $d in
+		adb:*) on "$d" "mkdir -p /tmp/netplay-devbridge"
+		       for f in "$T"/device/*; do adb -s "${d#adb:}" push "$f" /tmp/netplay-devbridge/ >/dev/null; done ;;
+		*) tar -C "$T/device" -cf - . | ssh -i "$IDENTITY" -o BatchMode=yes "root@$d" \
+			"mkdir -p /tmp/netplay-devbridge && tar -C /tmp/netplay-devbridge -xf -" ;;
+		esac
+	done
+}
 
 networks() {
 	for d in "$H" "$G"; do
-		ssid=$(on "$d" 'iw dev wlan0 link 2>/dev/null | sed -n "s/.*SSID: //p"')
+		# The H700 has no iw: wpa_cli there, and its driver's own power save.
+		ssid=$(on "$d" '{ iw dev wlan0 link 2>/dev/null | sed -n "s/.*SSID: //p"; wpa_cli -i wlan0 status 2>/dev/null | sed -n "s/^ssid=//p"; } | head -1')
 		ip=$(on "$d" 'ip -4 addr show wlan0 | sed -n "s/.*inet \([0-9.]*\).*/\1/p"')
-		say "  $d on ${ssid:-?} ${ip:-no address}"
+		ps=$(on "$d" 'iw dev wlan0 set power_save off 2>/dev/null; iw dev wlan0 get power_save 2>/dev/null | sed "s/.*: //"; sed -n "s/.*LPS mode: //p" /proc/net/rtl8821cs/wlan0/ps_info 2>/dev/null' | head -1)
+		say "  $d on ${ssid:-?} ${ip:-no address}, power save ${ps:-?}"
 	done
 }
 
 no_game() {
 	for d in "$H" "$G"; do
-		if [ -n "$(on "$d" 'pidof minarch.elf')" ]; then
+		# MinArch on NextUI, RetroArch (ra64.*) on spruce; quit.sh knows both.
+		if [ -n "$(on "$d" 'pidof minarch.elf; pgrep "ra[36][24]\." 2>/dev/null')" ]; then
 			say "  $d: a game is still running; quitting it"
-			on "$d" 'sh /tmp/netplay-devbridge/quit.sh minarch >/dev/null 2>&1; sleep 2; pidof minarch.elf >/dev/null && kill -9 $(pidof minarch.elf); true'
+			on "$d" 'sh /tmp/netplay-devbridge/quit.sh minarch >/dev/null 2>&1; sleep 2; for p in $(pidof minarch.elf) $(pgrep "ra[36][24]\." 2>/dev/null); do kill -9 $p; done; true'
 		fi
 		on "$d" 'pidof netplay.elf >/dev/null && kill -9 $(pidof netplay.elf); rm -f /tmp/netplay-inet-relay-only /tmp/netplay-test-delay-change /tmp/netplay-dump-checks; true'
 	done
@@ -79,7 +106,7 @@ run() {
 	start=$(date +%s)
 	tmp=$(mktemp)
 	rec=; [ "$RECORD" = 1 ] && rec=--record
-	sh "$T/run.sh" $rec --keep-going "adb:$H" "adb:$G" "$3" > "$tmp" 2>&1
+	sh "$T/run.sh" $rec --keep-going --identity "$IDENTITY" "$H" "$G" "$3" > "$tmp" 2>&1
 	cat "$tmp" >> "$LOG"
 	result=$(sed -n "s/^== $name: \([A-Z]*\).*/\1/p" "$tmp" | tail -1)
 	fps=$(sed -n 's/^pacing: .*, \([0-9.]* fps\) average/\1/p' "$tmp" | tr '\n' ' ')
@@ -105,7 +132,8 @@ phase() {
 	else printf '%s\t%s\tnot armed\n' "$ph_pass" "$ph_name" >> "$SUM"; fi
 }
 
-# The whole pak, with the session off: arming stages and mounts Netplay's
+# NextUI only (spruce has no armGBA.pak, and nothing to hide). The whole pak,
+# with the session off: arming stages and mounts Netplay's
 # wrapper over it, so hiding only the core file does not hold.
 hide_armgba() {
 	ctl "$G" off >/dev/null
@@ -117,6 +145,7 @@ show_armgba() {
 }
 trap show_armgba EXIT INT TERM
 
+push_helpers
 say "campaign: host $H, guest $G, $PASSES pass(es), phases: $PHASES${TESTS:+, tests: $TESTS}$([ "$RECORD" = 1 ] && echo ", recording")"
 for pass in $(seq 1 "$PASSES"); do
 	phase "$pass" lockstep 0 separate rcr sf2 sor2 tetris mariodx ctr dsp-mkds

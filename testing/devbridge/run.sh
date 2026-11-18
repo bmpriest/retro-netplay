@@ -170,9 +170,19 @@ sync_guard() {
 # refs/<platform>/with-<partner platform>/NAME.png, used in place of
 # refs/<platform>/NAME.png when it exists. Not while recording: a recorded
 # screen lands at refs/<platform>/NAME.png, to be moved by hand.
+#
+# A platform without a reference of that name borrows another platform's:
+# the same game screen is the same 4:3 picture on every device and firmware
+# (DevBridge compares 64x48 grayscale, so resolution drops out; NextUI against
+# spruce scored 0-4 on matching screens, against a threshold of 10). Same
+# firmware first (spruce-*, or not), then any; a comment in the rendered
+# script says which.
 pair_refs() {
-	awk -v refs="$HERE/refs" -v hp="$host_platform" -v gp="$guest_platform" '
+	platforms=$(cd "$HERE/refs" && for d in */; do printf '%s ' "${d%/}"; done)
+	awk -v refs="$HERE/refs" -v hp="$host_platform" -v gp="$guest_platform" -v platforms="$platforms" '
 		function exists(f,   line) { if ((getline line < f) > 0) { close(f); return 1 } return 0 }
+		function family(p) { return p ~ /^spruce-/ ? "spruce" : "nextui" }
+		BEGIN { np = split(platforms, plist, " ") }
 		{
 			out = ""; rest = $0
 			while (match(rest, /\/refs\/[^\/ ]+\/[^\/ ]+\.png/)) {
@@ -181,6 +191,19 @@ pair_refs() {
 				partner = (plat == hp) ? gp : hp
 				alt = refs "/" plat "/with-" partner "/" name
 				if (exists(alt)) tok = "/refs/" plat "/with-" partner "/" name
+				else if (!exists(refs "/" plat "/" name)) {
+					found = ""
+					for (pass = 1; pass <= 2 && found == ""; pass++)
+						for (i = 1; i <= np && found == ""; i++) {
+							o = plist[i]
+							if (o == plat || (pass == 1 && family(o) != family(plat))) continue
+							if (exists(refs "/" o "/" name)) found = o
+						}
+					if (found != "") {
+						tok = "/refs/" found "/" name
+						printf "# %s has no %s: borrowed from %s\n", plat, name, found
+					}
+				}
 				out = out substr(rest, 1, RSTART - 1) tok
 				rest = substr(rest, RSTART + RLENGTH)
 			}
