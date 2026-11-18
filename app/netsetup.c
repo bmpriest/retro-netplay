@@ -3352,6 +3352,13 @@ bool NS_arm(NS_Role role, const char* peer_ip, char* err, int errlen) {
 		fprintf(f, "transport=enet\ninet_room=%s\ninet_passkey=%s\ninet_purpose=game\n",
 		        inet_arm.room, inet_arm.passkey);
 		fprintf(f, "inet_rendezvous=%s\n", NS_settings()->rendezvous);
+		/* One host token for the whole armed session: a game started after
+		 * one that died takes the room back at once ("replaced") instead of
+		 * meeting the dead process's registration ("taken") for up to a
+		 * minute. Another device still cannot take it. */
+		fputs("inet_token=", f);
+		for (size_t i = 0; i < 8; i++) fprintf(f, "%02x", nonce[i]);
+		fputc('\n', f);
 		fprintf(f, "inet_stun=%s\n", NS_settings()->stun[0] ? NS_settings()->stun : "stun.cloudflare.com:3478");
 	}
 
