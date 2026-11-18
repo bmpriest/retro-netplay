@@ -16,6 +16,7 @@
 #include <unistd.h>
 #include <zlib.h>
 
+#include "inet.h"
 #include "sha256.h"
 
 #define NETLINK_MAGIC    0x4E504C4BU /* 'NPLK' */
@@ -162,6 +163,9 @@ static struct {
 	char        peer[64];
 	bool        configured;
 	bool        hybrid_network;
+	/* transport=enet (inet.c): the stream below is a socketpair bridged
+	 * over ENet, and the datagrams go through inet instead of udp_fd. */
+	bool        inet;
 
 	int  listen_fd;
 	int  fd;
@@ -458,6 +462,13 @@ static uint32_t make_udp_token(void) {
  * CMD_UDP_ENDPOINT. Failure is not fatal: sends fall back to TCP. */
 static void setup_udp(void) {
 	if (nl.udp_fd >= 0) return;
+	if (nl.inet) {
+		/* inet carries the datagrams on its own socket. The port is never
+		 * dialled; it only has to be nonzero for CMD_UDP_ENDPOINT, which
+		 * still delivers this connection's token. */
+		nl.udp_port = nl.hybrid_network ? 1 : 0;
+		return;
+	}
 	if (!nl.hybrid_network) {
 		nl_log("hybrid network traffic disabled - input/hash staying on TCP\n");
 		return;
@@ -491,6 +502,32 @@ static void setup_udp(void) {
 	nl.udp_port = ntohs(addr.sin_port);
 }
 
+/* One datagram's payload, once its source is known to be the session peer:
+ * drain_udp() checks address and port; over inet the encrypted pipe has
+ * already proven it. The magic and this connection's token are checked here
+ * either way, so a datagram from a dead connection cannot fill the rings. */
+static void handle_udp_payload(const uint8_t* buf, size_t n) {
+	if (!nl.my_udp_token || n < UDP_HEADER || n > UDP_MAX_PACKET) return;
+	uint32_t magic, token;
+	memcpy(&magic, buf, 4);
+	memcpy(&token, buf + 4, 4);
+	if (ntohl(magic) != UDP_MAGIC || ntohl(token) != nl.my_udp_token)
+		return;
+	uint8_t cmd = buf[8];
+	unsigned count = buf[9];
+	if ((cmd != CMD_INPUT && cmd != CMD_HASH) ||
+	    count < 1 || count > UDP_REDUNDANCY ||
+	    n != (size_t)(UDP_HEADER + count * 8))
+		return;
+	for (unsigned i = 0; i < count; i++) {
+		uint32_t frame, value;
+		memcpy(&frame, buf + UDP_HEADER + i * 8, 4);
+		memcpy(&value, buf + UDP_HEADER + i * 8 + 4, 4);
+		if (cmd == CMD_INPUT) store_peer_input(ntohl(frame), ntohl(value));
+		else                  store_peer_hash(ntohl(frame), ntohl(value));
+	}
+}
+
 /* Drain every waiting datagram. Runs on the worker thread; each datagram
  * must come from the TCP peer's address and advertised UDP port and
  * carry this connection's token, so only the session peer can fill the
@@ -507,25 +544,7 @@ static void drain_udp(void) {
 		if (!nl.my_udp_token || src.sin_addr.s_addr != nl.peer_ip ||
 		    !nl.peer_udp_port || src.sin_port != htons(nl.peer_udp_port))
 			continue;
-		if (n < UDP_HEADER) continue;
-		uint32_t magic, token;
-		memcpy(&magic, buf, 4);
-		memcpy(&token, buf + 4, 4);
-		if (ntohl(magic) != UDP_MAGIC || ntohl(token) != nl.my_udp_token)
-			continue;
-		uint8_t cmd = buf[8];
-		unsigned count = buf[9];
-		if ((cmd != CMD_INPUT && cmd != CMD_HASH) ||
-		    count < 1 || count > UDP_REDUNDANCY ||
-		    n != (ssize_t)(UDP_HEADER + count * 8))
-			continue;
-		for (unsigned i = 0; i < count; i++) {
-			uint32_t frame, value;
-			memcpy(&frame, buf + UDP_HEADER + i * 8, 4);
-			memcpy(&value, buf + UDP_HEADER + i * 8 + 4, 4);
-			if (cmd == CMD_INPUT) store_peer_input(ntohl(frame), ntohl(value));
-			else                  store_peer_hash(ntohl(frame), ntohl(value));
-		}
+		handle_udp_payload(buf, (size_t)n);
 	}
 }
 
@@ -555,7 +574,7 @@ static bool send_expiring(uint8_t cmd, uint32_t frame, uint32_t value) {
 	}
 
 	bool sent = false;
-	if (nl.udp_fd >= 0 && nl.peer_udp_port && nl.peer_ip) {
+	if ((nl.udp_fd >= 0 || nl.inet) && nl.peer_udp_port && nl.peer_ip) {
 		if (nl.udp_test_drop) {
 			nl.udp_test_drop--;
 			nl_log("test hook: dropping a UDP input/hash datagram\n");
@@ -592,8 +611,11 @@ static bool send_expiring(uint8_t cmd, uint32_t frame, uint32_t value) {
 		dst.sin_addr.s_addr = nl.peer_ip;
 		dst.sin_port = htons(nl.peer_udp_port);
 		size_t len = UDP_HEADER + count * 8;
-		sent = sendto(nl.udp_fd, pkt, len, 0,
-		              (struct sockaddr*)&dst, sizeof(dst)) == (ssize_t)len;
+		if (nl.inet)
+			sent = Inet_sendDatagram(pkt, len);
+		else
+			sent = sendto(nl.udp_fd, pkt, len, 0,
+			              (struct sockaddr*)&dst, sizeof(dst)) == (ssize_t)len;
 	}
 	if (!sent) {
 		uint32_t payload[2] = { htonl(frame), htonl(value) };
@@ -629,6 +651,7 @@ bool NetLink_configure(const char* session_path) {
 	}
 
 	char line[256];
+	bool want_inet = false;
 	while (fgets(line, sizeof(line), f)) {
 		char* nlch = strpbrk(line, "\r\n");
 		if (nlch) *nlch = '\0';
@@ -650,6 +673,8 @@ bool NetLink_configure(const char* session_path) {
 			if (p > 0 && p < 65536) nl.port = (uint16_t)p;
 		} else if (!strcmp(key, "peer")) {
 			snprintf(nl.peer, sizeof(nl.peer), "%s", val);
+		} else if (Inet_configure(key, val)) {
+			if (!strcmp(key, "transport")) want_inet = !strcmp(val, "enet");
 		}
 	}
 	fclose(f);
@@ -658,15 +683,23 @@ bool NetLink_configure(const char* session_path) {
 		nl_log("session has no usable role\n");
 		return false;
 	}
-	if (nl.role == NETLINK_ROLE_CLIENT && !nl.peer[0]) {
+	/* An internet session that cannot be set up must not quietly become a
+	 * LAN one: it would wait for a peer that can never reach it. */
+	nl.inet = want_inet && Inet_enabled();
+	if (want_inet && !nl.inet) {
+		nl_log("transport=enet asked for but not usable\n");
+		return false;
+	}
+	if (nl.role == NETLINK_ROLE_CLIENT && !nl.peer[0] && !nl.inet) {
 		nl_log("client session has no peer address\n");
 		return false;
 	}
 
 	nl.configured = true;
-	nl_log("session: role=%s port=%u%s%s\n",
+	nl_log("session: role=%s port=%u%s%s%s\n",
 	       nl.role == NETLINK_ROLE_HOST ? "host" : "client",
-	       nl.port, nl.peer[0] ? " peer=" : "", nl.peer[0] ? nl.peer : "");
+	       nl.port, nl.peer[0] ? " peer=" : "", nl.peer[0] ? nl.peer : "",
+	       nl.inet ? " transport=enet" : "");
 	return true;
 }
 
@@ -909,7 +942,20 @@ static void* worker(void* arg) {
 	while (nl.running) {
 		/* --- not connected: keep trying --- */
 		if (!nl.connected) {
-			int fd = (nl.role == NETLINK_ROLE_HOST) ? do_listen_accept() : do_connect();
+			int fd;
+			/* Whatever dropped the last connection - here or on the emulator
+			 * thread - closed the stream and the bridge ended on it; inet's
+			 * teardown and setup both stay on this thread. */
+			if (nl.inet) Inet_disconnect();
+			if (nl.inet) {
+				/* Paired and connected over ENet; fd is netlink's end of the
+				 * bridged stream. The pipe has proven the peer, so peer_ip
+				 * only needs to say there is one. */
+				fd = Inet_connect(nl.role == NETLINK_ROLE_HOST, nl.port, handle_udp_payload, &nl.running);
+				if (fd >= 0) nl.peer_ip = 1;
+			} else {
+				fd = (nl.role == NETLINK_ROLE_HOST) ? do_listen_accept() : do_connect();
+			}
 			if (fd < 0) {
 				usleep(ACCEPT_POLL_MS * 1000);
 				continue;
@@ -954,7 +1000,7 @@ static void* worker(void* arg) {
 			if (have_options) send_command(CMD_SESSION_OPTIONS, options, options_len);
 			/* Advertise the UDP side over TCP: the peer sends inputs and
 			 * hashes there, stamped with our per-connection token. */
-			if (nl.udp_fd >= 0 && nl.udp_port) {
+			if ((nl.udp_fd >= 0 || nl.inet) && nl.udp_port) {
 				uint32_t wire[2] = { htonl(nl.udp_port), htonl(nl.my_udp_token) };
 				send_command(CMD_UDP_ENDPOINT, wire, sizeof(wire));
 			}
@@ -1388,6 +1434,7 @@ void NetLink_stop(void) {
 	if (nl.listen_fd >= 0) { close(nl.listen_fd); nl.listen_fd = -1; }
 	if (nl.fd >= 0)        { close(nl.fd);        nl.fd = -1; }
 	if (nl.udp_fd >= 0)    { close(nl.udp_fd);    nl.udp_fd = -1; }
+	if (nl.inet) Inet_shutdown();   /* the worker has joined; nothing else uses inet */
 	nl.connected = false;
 
 	if (nl.dropped) nl_log("%u packet(s) were dropped this session\n", nl.dropped);

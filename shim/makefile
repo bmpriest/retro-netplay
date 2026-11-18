@@ -13,7 +13,12 @@ SUPPORTED_PLATFORMS = tg5040 tg5050 my282 my355 h700
 
 TARGET  = netplay_shim.so
 SOURCES = shim.c netlink.c raproto.c overlay.c sha256.c romscan.c
-INCDIR  = -Iinclude
+# Internet sessions (transport=enet): inet.c over ENet, sealed by pipe.c.
+# enet_unix.c is ENet's unix.c with its socket send/receive renamed.
+SOURCES += inet.c pipe.c enet_unix.c vendor/monocypher/monocypher.c \
+	vendor/enet/callbacks.c vendor/enet/compress.c vendor/enet/host.c \
+	vendor/enet/list.c vendor/enet/packet.c vendor/enet/peer.c vendor/enet/protocol.c
+INCDIR  = -Iinclude -Ivendor/enet/include
 WARN    = -Wall -Wextra -Wno-unused-parameter
 
 # The device build is the point of this makefile; `native` is only ever asked

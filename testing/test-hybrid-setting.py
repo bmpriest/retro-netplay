@@ -17,7 +17,12 @@ class HybridSettingTests(unittest.TestCase):
         main=cls.folder/'main.c'
         main.write_text('#include "netlink.h"\n#include <stdio.h>\n#include <unistd.h>\nint main(int argc,char **argv){ if(!NetLink_configure(argv[1])||!NetLink_start()) return 1; puts("READY");fflush(stdout);usleep(600000);NetLink_stop();return 0;}\n')
         cls.binary=cls.folder/'test'
-        subprocess.run(['cc','-O1','-I'+str(ROOT/'shim'),str(main),str(ROOT/'shim/netlink.c'),str(ROOT/'shim/sha256.c'),'-lpthread','-lz','-o',str(cls.binary)],check=True)
+        # netlink.c carries the internet transport (inet.c over ENet, sealed by pipe.c).
+        shim=ROOT/'shim'
+        inet=[shim/'inet.c',shim/'pipe.c',shim/'enet_unix.c',shim/'vendor/monocypher/monocypher.c']+\
+            [shim/'vendor/enet'/f for f in ('callbacks.c','compress.c','host.c','list.c','packet.c','peer.c','protocol.c')]
+        subprocess.run(['cc','-O1','-I'+str(shim),'-I'+str(shim/'vendor/enet/include'),str(main),str(shim/'netlink.c'),str(shim/'sha256.c')]+
+                       [str(f) for f in inet]+['-lpthread','-lz','-o',str(cls.binary)],check=True)
 
     @classmethod
     def tearDownClass(cls):cls.temp.cleanup()

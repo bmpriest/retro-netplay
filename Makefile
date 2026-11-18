@@ -766,6 +766,7 @@ test:
 	@./shim/test/rollback.sh
 	@./shim/test/romscan.sh
 	@./shim/test/pipe.sh
+	@./shim/test/inet.sh
 	@./cores/tests/run.sh
 	@./cores/tests/mgbalockstep.sh
 	@./cores/tests/mgbadual.sh

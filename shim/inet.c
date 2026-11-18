@@ -1,0 +1,463 @@
+/*
+ * inet - netlink's transport for internet sessions. See inet.h.
+ *
+ * Plaintext inside every sealed datagram starts with a tag:
+ *   'E'  an ENet datagram (netlink's stream, reliable, in order)
+ *   'D'  one of netlink's own datagrams (inputs and hashes, redundant)
+ * ENet runs unmodified; enet_unix.c renames its socket send and receive and
+ * the versions here seal and open around them.
+ *
+ * Threads: Inet_connect runs on netlink's worker; the bridge thread then owns
+ * ENet; Inet_sendDatagram comes from the emulator thread. The pipe is shared
+ * by all three, so sealing and opening hold pipe_lock.
+ */
+#define _GNU_SOURCE
+#include "inet.h"
+#include "pipe.h"
+
+#include <arpa/inet.h>
+#include <enet/enet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <netdb.h>
+#include <poll.h>
+#include <pthread.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+
+#define INET_MTU    1200                       /* sealed UDP payload: safe on any path */
+#define ENET_MTU    (INET_MTU - NP_OVERHEAD - 1)
+#define TAG_ENET    'E'
+#define TAG_DGRAM   'D'
+#define PAIR_MS     30000
+#define CONNECT_MS  10000
+#define RESEND_MS   250
+#define KNOCK_MS    200
+
+static struct {
+	bool requested, enet_ready;
+	char passkey[NP_PASSKEY_LEN + 1];
+	char room[16];
+	char peer_spec[64], peer_file[256], stun[128];
+	int  port;
+
+	ENetHost* host;
+	ENetPeer* peer;
+	NP_Pipe   pipe;
+	pthread_mutex_t pipe_lock;
+	bool      paired;
+	struct sockaddr_in peer_addr;
+	struct sockaddr_in stun_addr;
+
+	int stream;                    /* the bridge's end of netlink's stream */
+	pthread_t bridge;
+	volatile bool bridge_run;
+	bool bridge_started;
+	void (*on_datagram)(const uint8_t*, size_t);
+	unsigned long dgram_tx, dgram_rx, enet_tx, enet_rx, dropped;
+} in = { .room = "0000", .stream = -1, .pipe_lock = PTHREAD_MUTEX_INITIALIZER };
+
+static void inet_log(const char* fmt, ...) {
+	va_list ap;
+	va_start(ap, fmt);
+	fprintf(stderr, "[inet] ");
+	vfprintf(stderr, fmt, ap);
+	va_end(ap);
+	fflush(stderr);
+}
+
+static double now_ms(void) {
+	struct timeval t;
+	gettimeofday(&t, NULL);
+	return t.tv_sec * 1e3 + t.tv_usec / 1e3;
+}
+
+//////////////////////////////////////////////////////////////////////////////
+// configuration
+//////////////////////////////////////////////////////////////////////////////
+
+bool Inet_configure(const char* key, const char* value) {
+	if (!strcmp(key, "transport")) { in.requested = !strcmp(value, "enet"); return true; }
+	if (!strcmp(key, "inet_passkey")) { snprintf(in.passkey, sizeof(in.passkey), "%s", value); return true; }
+	if (!strcmp(key, "inet_room")) { snprintf(in.room, sizeof(in.room), "%s", value); return true; }
+	if (!strcmp(key, "inet_peer")) { snprintf(in.peer_spec, sizeof(in.peer_spec), "%s", value); return true; }
+	if (!strcmp(key, "inet_peer_file")) { snprintf(in.peer_file, sizeof(in.peer_file), "%s", value); return true; }
+	if (!strcmp(key, "inet_stun")) { snprintf(in.stun, sizeof(in.stun), "%s", value); return true; }
+	if (!strcmp(key, "inet_port")) { in.port = atoi(value); return true; }
+	return false;
+}
+
+bool Inet_enabled(void) {
+	if (!in.requested) return false;
+	if (strlen(in.passkey) != NP_PASSKEY_LEN || strspn(in.passkey, NP_PASSKEY_SYMBOLS) != NP_PASSKEY_LEN) {
+		inet_log("transport=enet needs inet_passkey: %d of %s\n", NP_PASSKEY_LEN, NP_PASSKEY_SYMBOLS);
+		return false;
+	}
+	return true;
+}
+
+static bool parse_addr(const char* text, struct sockaddr_in* out) {
+	char host[64];
+	snprintf(host, sizeof(host), "%s", text);
+	char* sep = strrchr(host, ':');
+	if (!sep) sep = strrchr(host, ' ');
+	if (!sep) return false;
+	*sep = '\0';
+	int port = atoi(sep + 1);
+	memset(out, 0, sizeof(*out));
+	out->sin_family = AF_INET;
+	out->sin_port = htons((uint16_t)port);
+	return port > 0 && port < 65536 && inet_pton(AF_INET, host, &out->sin_addr) == 1;
+}
+
+//////////////////////////////////////////////////////////////////////////////
+// sealed datagrams: ENet's socket functions, and netlink's datagrams
+//////////////////////////////////////////////////////////////////////////////
+
+int enet_socket_send_plain(ENetSocket, const ENetAddress*, const ENetBuffer*, size_t);
+int enet_socket_receive_plain(ENetSocket, ENetAddress*, ENetBuffer*, size_t);
+
+static int seal_and_send(int fd, const struct sockaddr_in* to, uint8_t tag,
+                         const ENetBuffer* parts, size_t count) {
+	uint8_t plain[INET_MTU], out[INET_MTU + 64];
+	size_t len = 1;
+	plain[0] = tag;
+	for (size_t i = 0; i < count; i++) {
+		if (len + parts[i].dataLength > sizeof(plain)) return -1;
+		memcpy(plain + len, parts[i].data, parts[i].dataLength);
+		len += parts[i].dataLength;
+	}
+	pthread_mutex_lock(&in.pipe_lock);
+	int m = np_seal(&in.pipe, plain, len, out, sizeof(out));
+	pthread_mutex_unlock(&in.pipe_lock);
+	if (m < 0) return -1;
+	ssize_t r = sendto(fd, out, (size_t)m, MSG_NOSIGNAL, (const struct sockaddr*)to, sizeof(*to));
+	if (r < 0) return (errno == EAGAIN || errno == EWOULDBLOCK) ? 0 : -1;
+	return (int)(len - 1);
+}
+
+int enet_socket_send(ENetSocket s, const ENetAddress* a, const ENetBuffer* b, size_t count) {
+	struct sockaddr_in to = { .sin_family = AF_INET, .sin_port = htons(a->port) };
+	to.sin_addr.s_addr = a->host;
+	int r = seal_and_send(s, &to, TAG_ENET, b, count);
+	if (r > 0) in.enet_tx++;
+	return r;
+}
+
+int enet_socket_receive(ENetSocket s, ENetAddress* a, ENetBuffer* b, size_t count) {
+	for (;;) {
+		uint8_t raw[INET_MTU + 128], plain[INET_MTU + 128], reply[NP_HANDSHAKE_MAX];
+		ENetBuffer rb = { raw, sizeof(raw) };
+		int r = enet_socket_receive_plain(s, a, &rb, 1);
+		if (r <= 0) return r;
+		if (a->host == in.stun_addr.sin_addr.s_addr && htons(a->port) == in.stun_addr.sin_port) continue;
+		size_t rn = 0;
+		pthread_mutex_lock(&in.pipe_lock);
+		int m = np_recv(&in.pipe, raw, (size_t)r, plain, sizeof(plain), reply, &rn);
+		pthread_mutex_unlock(&in.pipe_lock);
+		if (rn) {   /* a late handshake retransmit: answer it */
+			ENetBuffer ob = { reply, rn };
+			enet_socket_send_plain(s, a, &ob, 1);
+		}
+		if (m <= 0) { if (m < 0) in.dropped++; continue; }
+		if (plain[0] == TAG_DGRAM) {
+			in.dgram_rx++;
+			if (in.on_datagram) in.on_datagram(plain + 1, (size_t)(m - 1));
+			continue;
+		}
+		if (plain[0] != TAG_ENET || count < 1 || (size_t)(m - 1) > b[0].dataLength) continue;
+		memcpy(b[0].data, plain + 1, (size_t)(m - 1));
+		in.enet_rx++;
+		return m - 1;
+	}
+}
+
+bool Inet_sendDatagram(const void* data, size_t len) {
+	if (!in.paired || !in.host) return false;
+	ENetBuffer part = { (void*)data, len };
+	int r = seal_and_send(in.host->socket, &in.peer_addr, TAG_DGRAM, &part, 1);
+	if (r > 0) in.dgram_tx++;
+	return r > 0;
+}
+
+//////////////////////////////////////////////////////////////////////////////
+// connecting: STUN, rendezvous stand-in, pipe pairing, ENet
+//////////////////////////////////////////////////////////////////////////////
+
+/* RFC 5389 Binding request from our socket; logs what the internet sees. */
+static void stun_probe(int fd) {
+	char host[128];
+	const char* port = "3478";
+	snprintf(host, sizeof(host), "%s", in.stun);
+	char* colon = strrchr(host, ':');
+	if (colon) { *colon = '\0'; port = colon + 1; }
+	struct addrinfo hints = { .ai_family = AF_INET, .ai_socktype = SOCK_DGRAM }, *res;
+	if (getaddrinfo(host, port, &hints, &res)) { inet_log("stun: cannot resolve %s\n", in.stun); return; }
+	memcpy(&in.stun_addr, res->ai_addr, sizeof(in.stun_addr));
+	freeaddrinfo(res);
+	uint8_t req[20] = { 0x00, 0x01, 0x00, 0x00, 0x21, 0x12, 0xA4, 0x42 };
+	np_random(req + 8, 12);
+	for (int attempt = 0; attempt < 6; attempt++) {
+		sendto(fd, req, sizeof(req), 0, (struct sockaddr*)&in.stun_addr, sizeof(in.stun_addr));
+		double end = now_ms() + 500;
+		while (now_ms() < end) {
+			struct pollfd pf = { fd, POLLIN, 0 };
+			if (poll(&pf, 1, 50) <= 0) continue;
+			uint8_t b[512];
+			ssize_t n = recv(fd, b, sizeof(b), 0);
+			if (n < 32 || b[0] != 0x01 || b[1] != 0x01 || memcmp(b + 8, req + 8, 12)) continue;
+			size_t len = (size_t)(b[2] << 8 | b[3]), off = 20;
+			while (off + 12 <= 20 + len && off + 12 <= (size_t)n) {
+				unsigned type = b[off] << 8 | b[off + 1], alen = b[off + 2] << 8 | b[off + 3];
+				if (type == 0x0020 && alen >= 8 && b[off + 5] == 0x01) {
+					unsigned p = (unsigned)(b[off + 6] << 8 | b[off + 7]) ^ 0x2112;
+					uint32_t a = ((uint32_t)b[off + 8] << 24 | (uint32_t)b[off + 9] << 16 |
+					              (uint32_t)b[off + 10] << 8 | b[off + 11]) ^ 0x2112A442u;
+					inet_log("stun: mapped %u.%u.%u.%u %u\n", a >> 24, (a >> 16) & 255, (a >> 8) & 255, a & 255, p);
+					return;
+				}
+				off += 4 + ((alen + 3) & ~3u);
+			}
+		}
+	}
+	inet_log("stun: no answer from %s\n", in.stun);
+}
+
+/* Where to send: inet_peer, or the rendezvous stand-in's file. */
+static bool find_peer(struct sockaddr_in* out, volatile bool* running) {
+	if (in.peer_spec[0]) {
+		if (parse_addr(in.peer_spec, out)) return true;
+		inet_log("bad inet_peer '%s'\n", in.peer_spec);
+		return false;
+	}
+	if (!in.peer_file[0]) return false;
+	double end = now_ms() + PAIR_MS;
+	while (*running && now_ms() < end) {
+		FILE* f = fopen(in.peer_file, "r");
+		if (f) {
+			char line[96] = "";
+			bool got = fgets(line, sizeof(line), f) != NULL;
+			fclose(f);
+			char* nl = strpbrk(line, "\r\n");
+			if (nl) *nl = '\0';
+			if (got && parse_addr(line, out)) return true;
+		}
+		usleep(100000);
+	}
+	return false;
+}
+
+static void forget_session(void) {
+	pthread_mutex_lock(&in.pipe_lock);
+	np_wipe(&in.pipe);
+	in.paired = false;
+	pthread_mutex_unlock(&in.pipe_lock);
+	/* Every slot, not just a connected peer: a connect that timed out
+	 * still holds the host's one slot, and the next would get none. */
+	if (in.host)
+		for (size_t i = 0; i < in.host->peerCount; i++)
+			if (in.host->peers[i].state != ENET_PEER_STATE_DISCONNECTED) enet_peer_reset(&in.host->peers[i]);
+	in.peer = NULL;
+}
+
+static bool pair(bool host, volatile bool* running) {
+	int fd = in.host->socket;
+	uint8_t sid[NP_SID_MAX];
+	size_t sid_len = (size_t)snprintf((char*)sid, sizeof(sid), "room %s", in.room);
+	pthread_mutex_lock(&in.pipe_lock);
+	np_init(&in.pipe, host ? NP_HOST : NP_GUEST, in.passkey, sid, sid_len, 0);
+	pthread_mutex_unlock(&in.pipe_lock);
+
+	struct sockaddr_in target;
+	memset(&target, 0, sizeof(target));
+	bool have_target = find_peer(&target, running);
+	if (!host && !have_target) { inet_log("no peer address to reach\n"); return false; }
+	if (have_target) {
+		char a[INET_ADDRSTRLEN];
+		inet_ntop(AF_INET, &target.sin_addr, a, sizeof(a));
+		inet_log("%s %s:%u\n", host ? "knocking on" : "pairing with", a, ntohs(target.sin_port));
+	}
+	in.peer_addr = target;
+
+	uint8_t msg[NP_HANDSHAKE_MAX], buf[INET_MTU + 128], plain[INET_MTU + 128];
+	if (!host) np_start(&in.pipe, msg);
+	double end = now_ms() + PAIR_MS, resend = 0, knock = 0;
+	while (*running && now_ms() < end) {
+		if (in.pipe.state == NP_ESTABLISHED || (host && in.pipe.state == NP_REPLIED)) break;
+		if (!host && now_ms() >= resend) {
+			size_t mn = np_resend(&in.pipe, msg);
+			if (mn) sendto(fd, msg, mn, 0, (struct sockaddr*)&in.peer_addr, sizeof(in.peer_addr));
+			resend = now_ms() + RESEND_MS;
+		}
+		if (host && have_target && in.pipe.state == NP_WAITING && now_ms() >= knock) {
+			static const uint8_t knock_byte = 0xEE;   /* not a pipe message; it opens our NAT */
+			sendto(fd, &knock_byte, 1, 0, (struct sockaddr*)&target, sizeof(target));
+			knock = now_ms() + KNOCK_MS;
+		}
+		struct pollfd pf = { fd, POLLIN, 0 };
+		if (poll(&pf, 1, 50) <= 0) continue;
+		struct sockaddr_in from;
+		socklen_t fl = sizeof(from);
+		ssize_t r = recvfrom(fd, buf, sizeof(buf), 0, (struct sockaddr*)&from, &fl);
+		if (r <= 0) continue;
+		if (from.sin_addr.s_addr == in.stun_addr.sin_addr.s_addr && from.sin_port == in.stun_addr.sin_port) continue;
+		size_t rn = 0;
+		int m = np_recv(&in.pipe, buf, (size_t)r, plain, sizeof(plain), msg, &rn);
+		if (host && rn) in.peer_addr = from;   /* the guest is wherever its HELLO came from */
+		if (rn) sendto(fd, msg, rn, 0, (struct sockaddr*)&in.peer_addr, sizeof(in.peer_addr));
+		if (m == NP_E_PASSKEY) { inet_log("passkey refused by the host\n"); return false; }
+		if (m == NP_E_LOCKED) { inet_log("too many wrong passkeys: this room is locked\n"); return false; }
+	}
+	bool ok = in.pipe.state == NP_ESTABLISHED || (host && in.pipe.state == NP_REPLIED);
+	if (ok) {
+		char a[INET_ADDRSTRLEN];
+		inet_ntop(AF_INET, &in.peer_addr.sin_addr, a, sizeof(a));
+		if (host) inet_log("paired with %s:%u (attempt %d of %d)\n", a, ntohs(in.peer_addr.sin_port), in.pipe.attempts, in.pipe.max_attempts);
+		else inet_log("paired with %s:%u\n", a, ntohs(in.peer_addr.sin_port));
+		in.paired = true;
+	}
+	return ok;
+}
+
+static bool enet_connect(bool host, volatile bool* running) {
+	if (!host) {
+		ENetAddress a = { .host = in.peer_addr.sin_addr.s_addr, .port = ntohs(in.peer_addr.sin_port) };
+		if (!enet_host_connect(in.host, &a, 1, 0)) return false;
+	}
+	double end = now_ms() + CONNECT_MS;
+	while (*running && now_ms() < end) {
+		ENetEvent ev;
+		int r = enet_host_service(in.host, &ev, 50);
+		if (r > 0 && ev.type == ENET_EVENT_TYPE_CONNECT) {
+			in.peer = ev.peer;
+			char fp[3];
+			np_fingerprint(&in.pipe, fp);
+			inet_log("connected over ENet, fingerprint %s\n", fp);
+			return true;
+		}
+		if (r > 0 && ev.type == ENET_EVENT_TYPE_RECEIVE) enet_packet_destroy(ev.packet);
+	}
+	inet_log("ENet did not connect\n");
+	return false;
+}
+
+static bool write_stream(const uint8_t* p, size_t n) {
+	double end = now_ms() + 5000;
+	while (n) {
+		ssize_t w = send(in.stream, p, n, MSG_NOSIGNAL);
+		if (w > 0) { p += w; n -= (size_t)w; continue; }
+		if (w < 0 && errno == EINTR) continue;
+		if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) && now_ms() < end) {
+			struct pollfd pf = { in.stream, POLLOUT, 0 };
+			poll(&pf, 1, 10);
+			continue;
+		}
+		return false;
+	}
+	return true;
+}
+
+/* netlink's stream <-> ENet's reliable channel, until either side ends. */
+static void* bridge(void* arg) {
+	(void)arg;
+	const char* why = "stopped";
+	while (in.bridge_run) {
+		struct pollfd pf[2] = { { in.stream, POLLIN, 0 }, { in.host->socket, POLLIN, 0 } };
+		poll(pf, 2, 10);
+		if (pf[0].revents & (POLLIN | POLLHUP | POLLERR)) {
+			uint8_t buf[16384];
+			ssize_t n = recv(in.stream, buf, sizeof(buf), MSG_DONTWAIT);
+			if (n > 0) {
+				enet_peer_send(in.peer, 0, enet_packet_create(buf, (size_t)n, ENET_PACKET_FLAG_RELIABLE));
+			} else if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
+				why = "netlink closed the stream";
+				break;
+			}
+		}
+		ENetEvent ev;
+		int r;
+		bool gone = false;
+		while ((r = enet_host_service(in.host, &ev, 0)) > 0) {
+			if (ev.type == ENET_EVENT_TYPE_RECEIVE) {
+				bool ok = write_stream(ev.packet->data, ev.packet->dataLength);
+				enet_packet_destroy(ev.packet);
+				if (!ok) { why = "netlink stopped reading"; gone = true; break; }
+			} else if (ev.type == ENET_EVENT_TYPE_DISCONNECT) {
+				why = "the peer disconnected (or ENet timed it out)";
+				in.peer = NULL;
+				gone = true;
+				break;
+			}
+		}
+		if (r < 0) { why = "ENet service failed"; gone = true; }
+		if (gone) break;
+		enet_host_flush(in.host);
+	}
+	if (in.peer) {
+		enet_peer_disconnect_now(in.peer, 0);
+		in.peer = NULL;
+	}
+	inet_log("bridge ends: %s (ENet %lu out, %lu in; datagrams %lu out, %lu in; %lu refused)\n",
+	         why, in.enet_tx, in.enet_rx, in.dgram_tx, in.dgram_rx, in.dropped);
+	shutdown(in.stream, SHUT_RDWR);   /* netlink reads end-of-stream and drops */
+	in.bridge_run = false;
+	return NULL;
+}
+
+int Inet_connect(bool host, uint16_t default_port,
+                 void (*on_datagram)(const uint8_t*, size_t), volatile bool* running) {
+	if (!in.enet_ready) {
+		if (enet_initialize()) { inet_log("enet_initialize failed\n"); return -1; }
+		in.enet_ready = true;
+	}
+	if (!in.host) {
+		ENetAddress me = { .host = ENET_HOST_ANY,
+		                   .port = (enet_uint16)(in.port ? in.port : host ? default_port : 0) };
+		in.host = enet_host_create(&me, 1, 1, 0, 0);
+		if (!in.host) { inet_log("cannot open UDP port %u\n", me.port); return -1; }
+		in.host->mtu = ENET_MTU;
+		struct sockaddr_in a;
+		socklen_t al = sizeof(a);
+		getsockname(in.host->socket, (struct sockaddr*)&a, &al);
+		inet_log("%s on UDP port %u, room %s\n", host ? "hosting" : "joining", ntohs(a.sin_port), in.room);
+	}
+	in.on_datagram = on_datagram;
+	if (in.stun[0]) stun_probe(in.host->socket);
+	if (!pair(host, running) || !enet_connect(host, running)) { forget_session(); return -1; }
+
+	int sv[2];
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) < 0) { forget_session(); return -1; }
+	fcntl(sv[1], F_SETFL, fcntl(sv[1], F_GETFL, 0) | O_NONBLOCK);
+	in.stream = sv[1];
+	in.enet_tx = in.enet_rx = in.dgram_tx = in.dgram_rx = in.dropped = 0;
+	in.bridge_run = true;
+	if (pthread_create(&in.bridge, NULL, bridge, NULL) != 0) {
+		close(sv[0]); close(sv[1]); in.stream = -1;
+		in.bridge_run = false;
+		forget_session();
+		return -1;
+	}
+	in.bridge_started = true;
+	return sv[0];
+}
+
+void Inet_disconnect(void) {
+	if (in.bridge_started) {
+		in.bridge_run = false;
+		pthread_join(in.bridge, NULL);
+		in.bridge_started = false;
+	}
+	if (in.stream >= 0) { close(in.stream); in.stream = -1; }
+	forget_session();
+}
+
+void Inet_shutdown(void) {
+	Inet_disconnect();
+	if (in.host) { enet_host_destroy(in.host); in.host = NULL; }
+	if (in.enet_ready) { enet_deinitialize(); in.enet_ready = false; }
+}
