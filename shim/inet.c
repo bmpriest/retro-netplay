@@ -1011,10 +1011,36 @@ static bool flush_toward_netlink(void) {
 	return true;
 }
 
+/* This side is done: what netlink wrote last still reaches the peer. ENet's
+ * disconnect_now drops every queued and unacknowledged reliable packet, and
+ * the last thing a stream carries is often the one the other side waits for -
+ * the host's core manifest answer, sent just before it closes. Over cellular
+ * (100+ ms round trips) that answer was lost on half the joins ("manifest
+ * exchange failed"). So forward what is left in the stream, then
+ * disconnect_later, which goes once everything is acknowledged, and serve
+ * ENet until the peer confirms or 2 s pass. */
+static void end_gracefully(void) {
+	uint8_t buf[16384];
+	ssize_t n;
+	while ((n = recv(in.stream, buf, sizeof(buf), MSG_DONTWAIT)) > 0)
+		enet_peer_send(in.peer, 0, enet_packet_create(buf, (size_t)n, ENET_PACKET_FLAG_RELIABLE));
+	enet_peer_disconnect_later(in.peer, 0);
+	enet_uint32 until = enet_time_get() + 2000;
+	while (in.peer && (int32_t)(until - enet_time_get()) > 0) {
+		ENetEvent ev;
+		int r = enet_host_service(in.host, &ev, 20);
+		if (r < 0) break;
+		if (r > 0 && ev.type == ENET_EVENT_TYPE_RECEIVE) enet_packet_destroy(ev.packet);
+		else if (r > 0 && ev.type == ENET_EVENT_TYPE_DISCONNECT) in.peer = NULL;
+		turn_tick(in.host->socket);
+	}
+}
+
 /* netlink's stream <-> ENet's reliable channel, until either side ends. */
 static void* bridge(void* arg) {
 	(void)arg;
 	const char* why = "stopped";
+	bool drain = true;   /* this side ended it: deliver what is queued first */
 	toward_netlink.len = 0;
 	while (in.bridge_run) {
 		struct pollfd pf[2] = {
@@ -1049,17 +1075,25 @@ static void* bridge(void* arg) {
 			}
 		}
 		if (r < 0) { why = "ENet service failed"; gone = true; }
-		if (gone) break;
+		if (gone) { drain = false; break; }
 		if (toward_netlink.len && !flush_toward_netlink()) { why = "netlink's end of the stream failed"; break; }
 		turn_tick(in.host->socket);
 		enet_host_flush(in.host);
 	}
+	if (in.peer && drain) end_gracefully();
 	if (in.peer) {
 		enet_peer_disconnect_now(in.peer, 0);
 		in.peer = NULL;
 	}
 	inet_log("bridge ends: %s (ENet %lu out, %lu in; datagrams %lu out, %lu in; %lu refused)\n",
 	         why, in.enet_tx, in.enet_rx, in.dgram_tx, in.dgram_rx, in.dropped);
+	/* What the peer sent before it left - often in the same service pass as
+	 * its disconnect - goes to netlink before the end-of-stream does. */
+	for (int waited = 0; toward_netlink.len && waited < 1000; waited += 10) {
+		struct pollfd pf = { in.stream, POLLOUT, 0 };
+		poll(&pf, 1, 10);
+		if (!flush_toward_netlink()) break;
+	}
 	shutdown(in.stream, SHUT_RDWR);   /* netlink reads end-of-stream and drops */
 	in.bridge_run = false;
 	return NULL;
