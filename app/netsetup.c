@@ -800,6 +800,7 @@ static const char* compatibility_arch(void) {
 
 NS_Settings* NS_settings(void) {
 	if (!ns_set_loaded) NS_settingsLoad();
+	if (!ns_set.rendezvous[0]) snprintf(ns_set.rendezvous, sizeof(ns_set.rendezvous), "%s", NS_RENDEZVOUS_DEFAULT);
 	return &ns_set;
 }
 

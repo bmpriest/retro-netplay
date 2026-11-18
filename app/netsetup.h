@@ -266,6 +266,10 @@ typedef struct {
 	char        stun[128];
 } NS_Settings;
 
+/* Where Host/Join over Internet meet when the rendezvous setting is empty:
+ * the Cloudflare Worker in tools/rendezvous/worker. */
+#define NS_RENDEZVOUS_DEFAULT "http://netplay.priesthaus.com"
+
 NS_Settings* NS_settings(void);   /* live, mutable; call NS_settingsSave after */
 bool NS_varnishInstalled(void);   /* the overlay the status icon is drawn by */
 bool NS_varnishBundled(void);     /* Netplay carries a Varnish for this platform */

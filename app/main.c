@@ -30,6 +30,7 @@
 #include "chordcap.h"
 #include "control.h"
 #include "hints.h"
+#include "internet.h"
 #include "netsetup.h"
 #include "onboarding.h"
 #include "qoi.h"
@@ -56,7 +57,13 @@ typedef enum {
 	SCREEN_VARNISH_REBOOT,
 	SCREEN_CHECKS,
 	SCREEN_JOINING,
+	SCREEN_INET_JOIN,       /* Join over Internet: room and password entry */
 } Screen;
+
+/* Join over Internet: the 4-digit room, then the 8 button presses of the
+ * password, one cursor across all twelve; 0 is an empty slot. */
+#define IJ_ROOM 4
+#define IJ_LEN  (IJ_ROOM + 8)
 
 static int quit = 0;
 static bool quick_mode = false;
@@ -189,6 +196,93 @@ static int text_w(TTF_Font* f, const char* text) {
 	int w = 0;
 	if (text[0]) TTF_SizeUTF8(f, text, &w, NULL);
 	return w;
+}
+
+/* One password symbol as the button it is, in a BUTTON_SIZE square at x,y:
+ * A/B/X/Y on NextUI's round button, a D-pad direction as a cross with that
+ * arm lit - so a password reads as presses, not as letters like "UUDLR". */
+static void draw_symbol(SDL_Surface* s, char sym, int x, int y) {
+	int b = SCALE1(BUTTON_SIZE);
+	if (sym == 'A' || sym == 'B' || sym == 'X' || sym == 'Y') {
+		GFX_blitAssetColor(ASSET_BUTTON, NULL, s, &(SDL_Rect){x, y, b, b}, THEME_COLOR1);
+		char l[2] = { sym, 0 };
+		SDL_Surface* t = TTF_RenderUTF8_Blended(font.medium, l, ALT_BUTTON_TEXT_COLOR);
+		if (t) {
+			SDL_BlitSurface(t, NULL, s, &(SDL_Rect){x + (b - t->w) / 2, y + (b - t->h) / 2, 0, 0});
+			SDL_FreeSurface(t);
+		}
+		return;
+	}
+	/* The same round button, a light cross on it, the pressed arm dark. */
+	GFX_blitAssetColor(ASSET_BUTTON, NULL, s, &(SDL_Rect){x, y, b, b}, THEME_COLOR1);
+	int c = b * 3 / 4, t = c / 3;
+	int cx = x + (b - c) / 2, cy = y + (b - c) / 2;
+	uint32_t dim = SDL_MapRGB(s->format, 0xb8, 0xb8, 0xb8);
+	uint32_t lit = SDL_MapRGB(s->format, ALT_BUTTON_TEXT_COLOR.r, ALT_BUTTON_TEXT_COLOR.g, ALT_BUTTON_TEXT_COLOR.b);
+	SDL_FillRect(s, &(SDL_Rect){cx, cy + t, c, t}, dim);
+	SDL_FillRect(s, &(SDL_Rect){cx + t, cy, t, c}, dim);
+	SDL_Rect arm = sym == 'U' ? (SDL_Rect){cx + t, cy, t, t + t / 2}
+	             : sym == 'D' ? (SDL_Rect){cx + t, cy + c - t - t / 2, t, t + t / 2}
+	             : sym == 'L' ? (SDL_Rect){cx, cy + t, t + t / 2, t}
+	             : (SDL_Rect){cx + c - t - t / 2, cy + t, t + t / 2, t};
+	SDL_FillRect(s, &arm, lit);
+}
+
+/* "ROOM | PASSWORD" over the 4 digits and the 8 symbols, one line, centred
+ * at y. code holds IJ_LEN slots (0 empty); cursor is the slot being entered,
+ * or -1 for a code only shown. Returns the y below it. */
+static int draw_code(SDL_Surface* s, const char* code, int cursor, int y) {
+	int b = SCALE1(BUTTON_SIZE), gap = SCALE1(4), sep = SCALE1(14);
+	int digit_w = text_w(font.large, "0") + SCALE1(4);
+	if (digit_w < b / 2) digit_w = b / 2;
+	int room_w = IJ_ROOM * digit_w + (IJ_ROOM - 1) * gap;
+	int pass_w = 8 * b + 7 * gap;
+	int x0 = (s->w - (room_w + 2 * sep + pass_w)) / 2;
+	int xp = x0 + room_w + 2 * sep;
+
+	int label_h = TTF_FontHeight(font.small);
+	blit_text(s, font.small, "ROOM", x0 + (room_w - text_w(font.small, "ROOM")) / 2, y + label_h / 2, COLOR_GRAY);
+	blit_text(s, font.small, "PASSWORD", xp + (pass_w - text_w(font.small, "PASSWORD")) / 2, y + label_h / 2, COLOR_GRAY);
+	y += label_h + SCALE1(6);
+
+	uint32_t under = SDL_MapRGB(s->format, 0x70, 0x70, 0x70), here = SDL_MapRGB(s->format, 0xff, 0xff, 0xff);
+	int line_h = SCALE1(2);
+	for (int i = 0; i < IJ_LEN; i++) {
+		bool room = i < IJ_ROOM;
+		int x = room ? x0 + i * (digit_w + gap) : xp + (i - IJ_ROOM) * (b + gap);
+		int w = room ? digit_w : b;
+		if (code[i]) {
+			if (room) {
+				char d[2] = { code[i], 0 };
+				blit_text(s, font.large, d, x + (w - text_w(font.large, d)) / 2, y + b / 2, COLOR_WHITE);
+			} else {
+				draw_symbol(s, code[i], x, y);
+			}
+		}
+		/* Slots being entered are underlined; the cursor's in white. */
+		if (cursor >= 0)
+			SDL_FillRect(s, &(SDL_Rect){x, y + b + SCALE1(3), w, i == cursor ? line_h * 2 : line_h},
+			             i == cursor ? here : under);
+	}
+	/* The bar between room and password. */
+	SDL_FillRect(s, &(SDL_Rect){x0 + room_w + sep - SCALE1(1), y - SCALE1(2), SCALE1(2), b + SCALE1(4)}, here);
+	return y + b + SCALE1(12);
+}
+
+/* The armed session's internet room and password, if it is one. */
+static bool session_inet_code(char* room, char* pass) {
+	char path[512], line[160];
+	snprintf(path, sizeof(path), "%s/session", NS_statePath());
+	FILE* f = fopen(path, "r");
+	if (!f) return false;
+	room[0] = pass[0] = '\0';
+	while (fgets(line, sizeof(line), f)) {
+		line[strcspn(line, "\r\n")] = '\0';
+		if (!strncmp(line, "inet_room=", 10)) snprintf(room, 5, "%.4s", line + 10);
+		else if (!strncmp(line, "inet_passkey=", 13)) snprintf(pass, 9, "%.8s", line + 13);
+	}
+	fclose(f);
+	return room[0] != '\0';
 }
 
 /* Small text wrapped to the screen width, at most max_lines lines. With
@@ -404,8 +498,8 @@ static int draw_footer(SDL_Surface* s, int sel, int y);
  * you need to tell an ad hoc session from a failed one. Submenus keep the top
  * level short enough that the status line is always visible. */
 enum { MENU_HOST, MENU_JOIN, MENU_CONFIG, MENU_COUNT };
-enum { HOST_ADHOC, HOST_WIFI, HOST_CABLE, HOST_COUNT };
-enum { JOIN_FIND, JOIN_CABLE, JOIN_COUNT };
+enum { HOST_ADHOC, HOST_WIFI, HOST_CABLE, HOST_INTERNET, HOST_COUNT };
+enum { JOIN_FIND, JOIN_CABLE, JOIN_INTERNET, JOIN_COUNT };
 enum { CONF_NICKNAME, CONF_CORES, CONF_SETTINGS, CONF_DEBUG, CONF_OFF };
 /* "Use simple client" (NS_Settings.simple_client) stays hidden: it was planned
  * but never implemented. The setting is still read and written. */
@@ -424,6 +518,15 @@ static int host_items(int out[HOST_COUNT]) {
 	if (NS_canHostAdhoc()) out[n++] = HOST_ADHOC;
 	out[n++] = HOST_WIFI;
 	if (can_cable) out[n++] = HOST_CABLE;
+	out[n++] = HOST_INTERNET;
+	return n;
+}
+
+static int join_items(int out[JOIN_COUNT]) {
+	int n = 0;
+	out[n++] = JOIN_FIND;
+	if (can_cable) out[n++] = JOIN_CABLE;
+	out[n++] = JOIN_INTERNET;
 	return n;
 }
 
@@ -432,13 +535,17 @@ static const char* host_label(int item) {
 	case HOST_ADHOC: return "Create ad hoc network";
 	case HOST_WIFI:  return "Host over WiFi";
 	case HOST_CABLE: return "Host over USB cable";
+	case HOST_INTERNET: return "Host over Internet";
 	}
 	return "";
 }
 
 static const char* join_label(int item) {
-	return item == JOIN_CABLE ? "Join over USB cable" : "Find hosts";
+	return item == JOIN_CABLE ? "Join over USB cable" : item == JOIN_INTERNET ? "Join over Internet" : "Find hosts";
 }
+
+static char ij_code[IJ_LEN];
+static int  ij_cursor;
 
 static int config_sel = 0, config_top = 0;
 static char nickname_edit[NS_NICK_LEN];
@@ -1196,7 +1303,21 @@ static void render(SDL_Surface* s) {
 			char line[128];
 			const char* network = session.network[0] ? session.network
 			                    : wifi_up ? wifi_ssid : "WiFi";
-			if (session.role == NS_ROLE_HOST) {
+			char inet_room[8], inet_pass[16];
+			bool inet = session_inet_code(inet_room, inet_pass);
+			if (inet && session.role == NS_ROLE_HOST) {
+				y = draw_line(s, "Hosting over the Internet", y, COLOR_WHITE, false);
+				y = draw_line(s, "On the other device: Join over Internet, then enter", y, COLOR_GRAY, true);
+				char code[IJ_LEN];
+				for (int i = 0; i < IJ_LEN; i++)
+					code[i] = i < IJ_ROOM ? inet_room[i] : inet_pass[i - IJ_ROOM];
+				y = draw_code(s, code, -1, y + SCALE1(6));
+				if (!session.broker_running)
+					y = draw_line(s, "Host broker is not running.", y, COLOR_GRAY, true);
+			} else if (inet) {
+				snprintf(line, sizeof(line), "Joined room %s over the Internet", inet_room);
+				y = draw_line(s, line, y, COLOR_WHITE, false);
+			} else if (session.role == NS_ROLE_HOST) {
 				snprintf(line, sizeof(line), "Hosting: %s", network);
 				y = draw_line(s, line, y, COLOR_WHITE, false);
 				y = draw_line(s, "Connected guests:", y + SCALE1(4), COLOR_GRAY, true);
@@ -1259,9 +1380,10 @@ static void render(SDL_Surface* s) {
 	case SCREEN_JOIN_MENU: {
 		draw_title(s, "Join");
 		int y = SCALE1(PADDING + 44);
-		for (int i = 0; i < JOIN_COUNT; i++) {
+		int jitems[JOIN_COUNT], jn = join_items(jitems);
+		for (int i = 0; i < jn; i++) {
 			Row r = { .kind = ROW_ACTION };
-			snprintf(r.label, sizeof(r.label), "%s", join_label(i));
+			snprintf(r.label, sizeof(r.label), "%s", join_label(jitems[i]));
 			y = draw_two_col(s, &r, y, i == sub_sel);
 		}
 		if (can_cable) {
@@ -1314,6 +1436,19 @@ static void render(SDL_Surface* s) {
 		bool lr = values && *sel < row_count && rows[*sel].kind == ROW_VALUE;
 		GFX_blitButtonGroup(lr ? (char*[]){"B", "BACK", "A", "CHANGE", NULL}
 		                       : (char*[]){"B", "BACK", "A", "SELECT", NULL}, 1, s, 1);
+		break;
+	}
+	case SCREEN_INET_JOIN: {
+		draw_title(s, "Join over Internet");
+		int y = SCALE1(PADDING + 44);
+		y = draw_wrapped(s, "Enter the room and password shown on the host's screen.", y, COLOR_WHITE, 2);
+		y = draw_wrapped(s, ij_cursor < IJ_ROOM
+		                    ? "Room: UP/DOWN chooses each digit, A goes to the next."
+		                    : "Password: press each button as it is shown.", y + SCALE1(4), COLOR_GRAY, 2);
+		y = draw_code(s, ij_code, ij_cursor, y + SCALE1(16));
+		if (status[0]) draw_wrapped(s, status, y, COLOR_GRAY, 2);
+		GFX_blitButtonGroup((char*[]){"L", "DELETE", "R", "NEXT", NULL}, 0, s, 0);
+		GFX_blitButtonGroup((char*[]){"START+SELECT", "CANCEL", NULL}, 1, s, 1);
 		break;
 	}
 	case SCREEN_NICKNAME: {
@@ -1952,7 +2087,8 @@ int main(int argc, char* argv[]) {
 		/* X ends the session from any screen. It is the thing most often
 		 * wanted and it used to be buried in the list. Not while X might be
 		 * one of the quick menu's buttons being held. */
-		if (PAD_justPressed(BTN_X) && NS_isArmed() && screen != SCREEN_CHORD && screen != SCREEN_NICKNAME) {
+		if (PAD_justPressed(BTN_X) && NS_isArmed() && screen != SCREEN_CHORD && screen != SCREEN_NICKNAME &&
+		    screen != SCREEN_INET_JOIN) {
 			// NS_endSession stops the AP and restores wifi itself; calling
 			// NS_hotspotStop again here ran the teardown twice and logged a
 			// spurious "nothing recorded to restore wifi with".
@@ -2017,8 +2153,8 @@ int main(int argc, char* argv[]) {
 				case MENU_HOST:   screen = SCREEN_HOST_MENU; break;
 				case MENU_CONFIG: config_sel = 0; screen = SCREEN_CONFIG; break;
 				case MENU_JOIN:
-					if (can_cable) screen = SCREEN_JOIN_MENU;
-					else open_join(s, false);
+					sub_sel = 0;
+					screen = SCREEN_JOIN_MENU;
 					break;
 				}
 				dirty = 1;
@@ -2026,12 +2162,81 @@ int main(int argc, char* argv[]) {
 			break;
 
 		case SCREEN_JOIN_MENU: {
-			if (PAD_justPressed(BTN_UP))   { sub_sel = (sub_sel + JOIN_COUNT - 1) % JOIN_COUNT; dirty = 1; }
-			if (PAD_justPressed(BTN_DOWN)) { sub_sel = (sub_sel + 1) % JOIN_COUNT; dirty = 1; }
+			int jitems[JOIN_COUNT], jn = join_items(jitems);
+			if (sub_sel >= jn) sub_sel = 0;
+			if (PAD_justPressed(BTN_UP))   { sub_sel = (sub_sel + jn - 1) % jn; dirty = 1; }
+			if (PAD_justPressed(BTN_DOWN)) { sub_sel = (sub_sel + 1) % jn; dirty = 1; }
 			if (PAD_justPressed(BTN_B))    { status[0] = '\0'; screen = SCREEN_MENU; dirty = 1; }
 			if (PAD_justPressed(BTN_A)) {
 				status[0] = '\0';
-				open_join(s, sub_sel == JOIN_CABLE);
+				if (jitems[sub_sel] == JOIN_INTERNET) {
+					memset(ij_code, 0, sizeof(ij_code));
+					ij_cursor = 0;
+					screen = SCREEN_INET_JOIN;
+				} else {
+					open_join(s, jitems[sub_sel] == JOIN_CABLE);
+				}
+				dirty = 1;
+			}
+			break;
+		}
+
+		case SCREEN_INET_JOIN: {
+			/* B, X and the D-pad are password symbols here, so leaving takes
+			 * START+SELECT together; L and R move the cursor. */
+			if ((PAD_justPressed(BTN_START) && PAD_isPressed(BTN_SELECT)) ||
+			    (PAD_justPressed(BTN_SELECT) && PAD_isPressed(BTN_START))) {
+				status[0] = '\0';
+				screen = SCREEN_JOIN_MENU;
+				dirty = 1;
+				break;
+			}
+			if (PAD_justPressed(BTN_L1)) {          /* delete the slot before the cursor */
+				if (ij_cursor > 0 && !(ij_cursor == IJ_LEN - 1 && ij_code[ij_cursor])) ij_cursor--;
+				ij_code[ij_cursor] = 0;
+				dirty = 1;
+			}
+			if (PAD_justPressed(BTN_R1) && ij_cursor < IJ_LEN - 1 && ij_code[ij_cursor]) { ij_cursor++; dirty = 1; }
+			bool complete = false;
+			if (ij_cursor < IJ_ROOM) {
+				char* d = &ij_code[ij_cursor];
+				if (PAD_justPressed(BTN_UP))   { *d = !*d ? '0' : *d == '9' ? '0' : *d + 1; dirty = 1; }
+				if (PAD_justPressed(BTN_DOWN)) { *d = !*d ? '9' : *d == '0' ? '9' : *d - 1; dirty = 1; }
+				if (PAD_justPressed(BTN_A))    { if (!*d) *d = '0'; ij_cursor++; dirty = 1; }
+			} else {
+				static const struct { int btn; char sym; } keys[] = {
+					{ BTN_UP, 'U' }, { BTN_DOWN, 'D' }, { BTN_LEFT, 'L' }, { BTN_RIGHT, 'R' },
+					{ BTN_A, 'A' }, { BTN_B, 'B' }, { BTN_X, 'X' }, { BTN_Y, 'Y' },
+				};
+				for (size_t k = 0; k < sizeof(keys) / sizeof(keys[0]); k++) {
+					if (!PAD_justPressed(keys[k].btn)) continue;
+					ij_code[ij_cursor] = keys[k].sym;
+					if (ij_cursor < IJ_LEN - 1) ij_cursor++;
+					else complete = true;
+					status[0] = '\0';
+					dirty = 1;
+					break;
+				}
+			}
+			if (complete) {
+				char room[IJ_ROOM + 1], pass[9];
+				memcpy(room, ij_code, IJ_ROOM); room[IJ_ROOM] = '\0';
+				memcpy(pass, ij_code + IJ_ROOM, 8); pass[8] = '\0';
+				bool filled = strlen(room) == IJ_ROOM && strlen(pass) == 8;
+				if (!filled) { snprintf(status, sizeof(status), "Fill every slot first."); break; }
+				snprintf(status, sizeof(status), "Joining room %s...", room);
+				render(s);
+				NS_setInternet(room, pass);
+				do_arm(NS_ROLE_CLIENT, NULL);
+				NS_setInternet(NULL, NULL);
+				if (NS_isArmed()) status[0] = '\0';   /* the main screen says it */
+				if (!NS_isArmed() && screen == SCREEN_MENU) {
+					/* Stay to correct it: the reason is in status. The
+					 * password is cleared, the room kept. */
+					memset(ij_code + IJ_ROOM, 0, 8);
+					ij_cursor = IJ_ROOM;
+					screen = SCREEN_INET_JOIN;
+				}
 				dirty = 1;
 			}
 			break;
@@ -2045,6 +2250,32 @@ int main(int argc, char* argv[]) {
 			if (PAD_justPressed(BTN_A)) {
 				int choice = items[sub_sel < n ? sub_sel : 0];
 				status[0] = '\0';
+
+				if (choice == HOST_INTERNET) {
+					/* Made here, never chosen: shown on the main screen once
+					 * armed, for the other player to enter. */
+					char room[5], pass[9];
+					if (!NI_generate(room, pass)) {
+						snprintf(status, sizeof(status), "Could not make a room and password.");
+						dirty = 1;
+						break;
+					}
+					hosting_hotspot = 0;
+					NS_hotspotStop();
+					NS_announceHotspot(NULL, NULL);
+					NS_cableStop();
+					snprintf(status, sizeof(status), "Opening room %s...", room);
+					render(s);
+					status[0] = '\0';
+					NS_setInternet(room, pass);
+					do_arm(NS_ROLE_HOST, NULL);
+					NS_setInternet(NULL, NULL);
+					/* The main screen shows the code as buttons; the arming
+					 * message would repeat it as letters. */
+					if (NS_isArmed()) status[0] = '\0';
+					dirty = 1;
+					break;
+				}
 
 				if (choice == HOST_ADHOC) {
 					NS_hotspotCredentials(hs_ssid, sizeof(hs_ssid), hs_psk, sizeof(hs_psk));
