@@ -28,6 +28,18 @@ both devices, whatever either frontend says (`builtin_firmware_options`):
 | PCSX ReARMed | `pcsx_rearmed_bios` | `HLE` |
 | FCEUmm | `fceumm_game_genie` | `disabled` |
 
+**Rollback runs fceumm's sound quality Low** (decided 2026-11-18). NextUI's
+FC.pak and FDS.pak set `fceumm_sndquality = High`; on a Brick a frame of
+fceumm costs 2.4 ms at Low, 5.2 ms at High and 7.5 ms at Very High (rbprobe,
+headless), so High leaves rollback room for about one replayed frame where Low
+leaves five. A host whose session asks for rollback forces Low for the session
+whatever its own setting, and the guest takes it as the host-decided value.
+Without rollback the host's value stands, as before. Only the session changes:
+the player's FC.pak setting is untouched. (`shim/shim.c`, after
+`rb_read_session`; `shim/test/link.sh` "rollback runs fceumm's sound quality
+Low".) This is the one place a session overrides an option for speed; every
+other override is for agreement or for firmware.
+
 The paired mGBA core (`mgba_dual`) has no options; it never gives mGBA a BIOS
 path, so it runs the built-in BIOS already.
 

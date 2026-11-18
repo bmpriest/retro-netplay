@@ -170,6 +170,11 @@ cost it (the frontend's time inside its video and audio callbacks excluded):
 as many replays as fit, with the shown frame, in 80% of a frame's time, up to
 6. A window of 0 is lockstep. The two devices' windows need not match.
 
+fceumm's own sound quality setting moves its frame cost more than anything
+else measured: 2.4 ms at Low, 5.2 at High (NextUI's FC.pak default), 7.5 at
+Very High. A session with rollback runs Low (decided 2026-11-18; see
+[core-options.md](core-options.md)).
+
 A device offers rollback only if one save takes under 2.5 ms and the state is
 under 2 MB, measured once at the handshake.
 

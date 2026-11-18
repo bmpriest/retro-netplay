@@ -387,6 +387,7 @@ static void rb_leave(const char* who);
 static uint32_t rb_resync_frame(uint32_t frame);
 static void rb_report(void);
 static void rb_read_session(const char* path);
+static const char* current_option_value(const char* key);
 static void rb_frame(void);
 static uint64_t rb_now_us(void);
 
@@ -1037,6 +1038,13 @@ static int core_is_mgba(void) {
 	return info.library_name && contains_ci(info.library_name, "mgba");
 }
 
+static int core_is_fceumm(void) {
+	struct retro_system_info info;
+	memset(&info, 0, sizeof(info));
+	core.get_system_info(&info);
+	return info.library_name && contains_ci(info.library_name, "fceumm");
+}
+
 static int core_is_armgba(void) {
 	struct retro_system_info info;
 	memset(&info, 0, sizeof(info));
@@ -1640,6 +1648,16 @@ static void ensure_loaded(void) {
 
 		input_delay = session_input_delay(session);
 		rb_read_session(session);
+		/* fceumm's High and Very High sound take 5.2 and 7.5 ms a frame on a
+		 * Brick against Low's 2.4 (NextUI's FC.pak sets High), which leaves
+		 * rollback no room to replay. Host-decided, so the guest follows. */
+		if (rb_requested && netplay_mode && !ra_mode && core_is_fceumm()) {
+			const char* q = current_option_value("fceumm_sndquality");
+			if (!q || strcmp(q, "Low")) {
+				set_option_override("fceumm_sndquality", "Low");
+				shim_log("rollback: fceumm sound quality Low for the session (was %s)\n", q ? q : "not known yet");
+			}
+		}
 		/* NETPLAY_DUAL_DISABLE is set by the launcher when a previous process of
 		 * this game demoted itself: the paired core is not even staged, so this
 		 * is belt and braces against relaunching into the same negotiation. */
