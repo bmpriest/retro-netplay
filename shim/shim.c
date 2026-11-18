@@ -327,6 +327,11 @@ static retro_input_state_t        fe_input_state;
 // from link play, where the cores exchange their own serial/RFU traffic.
 static int      netplay_mode = 0;
 static int      input_delay = INPUT_DELAY_DEFAULT;
+static int      delay_change_pending;      /* host, internet: the next resync's delay */
+/* Internet sessions ask for a missing input once it is this late. */
+#define INPUT_REQUEST_LATE_MS 67
+static uint32_t input_requested_frame;      /* the stalled frame already asked for */
+static struct timeval delay_changed_at;    /* when it last changed, or play began */
 static int      netplay_synced = 0;
 static uint32_t netplay_frame = 0;
 static uint32_t timeline_start_frame = 0;
@@ -1300,6 +1305,9 @@ static bool relaxed_identity(void) {
 	return relaxed_core_identity;
 }
 
+/* The session's own delay when auto: the app's floor for the transport. */
+static int input_delay_floor;
+
 static int session_input_delay(const char* path) {
 	FILE* f = fopen(path, "r");
 	if (!f) return INPUT_DELAY_DEFAULT;
@@ -1318,6 +1326,7 @@ static int session_input_delay(const char* path) {
 		}
 	}
 	fclose(f);
+	input_delay_floor = v;
 	return v;
 }
 
@@ -1335,10 +1344,30 @@ static int session_input_delay(const char* path) {
  * Sizing from the median would have proposed 2 and 4 for those same links, and
  * the 3-over-AP case is already recorded there as 33-47fps with 63-74% of
  * frames stalled. Returns 0 when nothing has been measured yet. */
+/* Internet sessions size from the 90th percentile of at least a dozen round
+ * trips instead: cellular spikes are rarer and far larger than Wi-Fi's, and
+ * from the maximum of three, one 314 ms spike among 135 ms ones set 20 frames
+ * (333 ms) for a whole River City Ransom session (2026-11-17). */
+static int delay_for_rtt(uint32_t us) {
+	long delay = ((long)us + 16700 - 1) / 16700 + 1;
+	if (delay < 2) delay = 2;
+	if (delay > 20) delay = 20;
+	return (int)delay;
+}
+
 static int rtt_proposed_delay(void) {
 	uint32_t max_us = 0, median_us = 0;
 	unsigned samples = 0;
 	if (!NetLink_rttStats(&median_us, &max_us, &samples)) return 0;
+	if (NetLink_isInternet()) {
+		uint32_t p90 = 0;
+		NetLink_rttPercentile(90, &p90, NULL);
+		int d = delay_for_rtt(p90);
+		shim_log("link rtt over %u samples: median %u.%ums, p90 %u.%ums, max %u.%ums -> delay %d (internet: from p90)\n",
+		         samples, median_us / 1000, (median_us % 1000) / 100, p90 / 1000, (p90 % 1000) / 100,
+		         max_us / 1000, (max_us % 1000) / 100, d);
+		return d;
+	}
 	long frames = ((long)max_us + 16700 - 1) / 16700;
 	long delay = frames + 1;
 	if (delay < 2) delay = 2;
@@ -1357,9 +1386,15 @@ static int rtt_proposed_delay(void) {
  * than one sample to mean anything; three keeps startup well under a second. */
 #define RTT_MIN_SAMPLES 3
 
+/* Internet sessions wait for a percentile's worth: about 1.5 s of probes. */
+#define RTT_MIN_SAMPLES_INET 12
+#define RTT_SETTLE_MS_INET   3000
+
 static bool rtt_settled(const struct timeval* since) {
 	unsigned samples = 0;
 	NetLink_rttStats(NULL, NULL, &samples);
+	if (NetLink_isInternet())
+		return samples >= RTT_MIN_SAMPLES_INET || elapsed_ms(since) >= RTT_SETTLE_MS_INET;
 	return samples >= RTT_MIN_SAMPLES || elapsed_ms(since) >= RTT_SETTLE_MS;
 }
 
@@ -3227,7 +3262,8 @@ static bool netplay_recovery_tick(void) {
 		uint32_t mismatch_frame = netplay_frame;
 		if (recovery_phase == RECOVERY_IDLE &&
 		    (NetLink_takeResyncRequest(&mismatch_frame) ||
-		     (rb_host_leave_pending && netplay_synced))) {
+		     (rb_host_leave_pending && netplay_synced) ||
+		     (delay_change_pending && netplay_synced))) {
 			/* Either side may end rollback, and it ends at a barrier like
 			 * any other change of timeline: the guest by flagging its
 			 * request, the host by starting one unasked. */
@@ -3248,6 +3284,12 @@ static bool netplay_recovery_tick(void) {
 			recovery_clock_start();
 
 			recovery_kind = leave ? NETLINK_RECOVERY_SYNC_LOCKSTEP : NETLINK_RECOVERY_SYNC;
+			/* An input delay change rides this barrier: sent first on the same
+			 * ordered stream, so the guest holds it when the begin arrives, and
+			 * both switch at the resume frame. */
+			int new_delay = delay_change_pending;
+			delay_change_pending = 0;
+			if (new_delay && !NetLink_sendDelayChange(recovery_epoch, (uint32_t)new_delay)) new_delay = 0;
 			bool sent = NetLink_beginResync(recovery_epoch, recovery_resume_frame,
 			                                recovery_kind) &&
 			            NetLink_sendState(NETLINK_STATE_AUTHORITATIVE, buf, sz);
@@ -3258,6 +3300,12 @@ static bool netplay_recovery_tick(void) {
 			if (!sent || !adopted) {
 				recovery_fail("Host could not send or adopt recovery state.");
 				return true;
+			}
+			if (new_delay) {
+				shim_log("input delay %d -> %d from resync %u (resume frame %u)\n",
+				         input_delay, new_delay, recovery_epoch, recovery_resume_frame);
+				input_delay = new_delay;
+				gettimeofday(&delay_changed_at, NULL);
 			}
 
 			reset_netplay_timeline(recovery_resume_frame);
@@ -3311,6 +3359,12 @@ static bool netplay_recovery_tick(void) {
 			recovery_resume_frame = frame;
 			recovery_kind = kind;
 			if (kind == NETLINK_RECOVERY_SYNC_LOCKSTEP) rb_leave("guest");
+			uint32_t de, dv;
+			if (NetLink_takeDelayChange(&de, &dv) && de == epoch && dv >= 1 && dv <= 20) {
+				shim_log("input delay %d -> %u from resync %u (resume frame %u)\n",
+				         input_delay, dv, epoch, frame);
+				input_delay = (int)dv;
+			}
 			recovery_phase = RECOVERY_CLIENT_WAIT_STATE;
 			shim_log("authoritative %s %u beginning; resume frame %u\n",
 			         kind == NETLINK_RECOVERY_RESET ? "reset" : "resync", epoch, frame);
@@ -3361,6 +3415,54 @@ static bool netplay_recovery_tick(void) {
 // fps well under the core's own rate means this device cannot keep up, while a
 // high stall share with healthy fps means we are waiting on the peer. Both feel
 // like "lag" and the fixes are opposite.
+/* Internet sessions: the host re-judges the delay during play and changes it
+ * at a resync barrier when the link has moved by enough to be worth the
+ * hitch a resync costs - down 2 frames or more, or up 3 - at most every
+ * DELAY_ADAPT_MIN_MS, from the 90th percentile of ~6 s of round trips. */
+#define DELAY_ADAPT_MIN_MS  20000
+#define DELAY_ADAPT_SAMPLES 30
+static void consider_delay_change(void) {
+	if (!NetLink_isInternet() || input_delay_pinned || rb_active || !netplay_synced ||
+	    NetLink_getRole() != NETLINK_ROLE_HOST || recovery_phase != RECOVERY_IDLE || delay_change_pending)
+		return;
+	/* Test hook: /tmp/netplay-test-delay-change holding a delay forces one
+	 * change through the same barrier, then is removed. */
+	FILE* tf = fopen("/tmp/netplay-test-delay-change", "r");
+	if (tf) {
+		int d = 0;
+		bool ok = fscanf(tf, "%d", &d) == 1 && d >= 1 && d <= 20 && d != input_delay;
+		fclose(tf);
+		remove("/tmp/netplay-test-delay-change");
+		if (ok) {
+			shim_log("test hook: changing input delay from %d to %d at the next resync\n", input_delay, d);
+			delay_change_pending = d;
+			return;
+		}
+	}
+	static long min_ms = -1;   /* NETPLAY_DELAY_ADAPT_MS: tests shorten it */
+	if (min_ms < 0) {
+		const char* e = getenv("NETPLAY_DELAY_ADAPT_MS");
+		min_ms = e && *e ? atol(e) : DELAY_ADAPT_MIN_MS;
+	}
+	if (!delay_changed_at.tv_sec) { gettimeofday(&delay_changed_at, NULL); return; }
+	if (elapsed_ms(&delay_changed_at) < min_ms) return;
+	uint32_t p90 = 0;
+	unsigned n = 0;
+	if (!NetLink_rttPercentile(90, &p90, &n) || n < DELAY_ADAPT_SAMPLES) return;
+	int proposed = delay_for_rtt(p90);
+	if (proposed < input_delay_floor) proposed = input_delay_floor;   /* as at the handshake */
+	/* Two reports in a row (~20 s of evidence) must agree on the direction:
+	 * one alone flipped Street Fighter II 12 -> 10 -> 13 -> 10 on cellular,
+	 * each change a resync's hitch. */
+	static int leaning;   /* -1 lower, +1 higher, over consecutive reports */
+	int dir = proposed <= input_delay - 2 ? -1 : proposed >= input_delay + 3 ? 1 : 0;
+	if (!dir || dir != leaning) { leaning = dir; return; }
+	leaning = 0;
+	shim_log("link p90 %u.%ums over %u round trips -> delay %d; changing from %d at the next resync\n",
+	         p90 / 1000, (p90 % 1000) / 100, n, proposed, input_delay);
+	delay_change_pending = proposed;
+}
+
 static void netplay_reportPacing(void) {
 	if (!stat_since.tv_sec) { gettimeofday(&stat_since, NULL); return; }
 	if (netplay_frame % PACING_INTERVAL) return;
@@ -3382,6 +3484,7 @@ static void netplay_reportPacing(void) {
 	         stat_stalls, stall_pct, stat_stall_max, stat_waits, stat_pauses,
 	         rb_active ? rb_delay_agreed : input_delay);
 	if (rb_active) rb_report();
+	consider_delay_change();
 
 	stat_frames = stat_stalls = stat_stall_max = stat_waits = stat_pauses = 0;
 	stat_since = now;
@@ -3486,6 +3589,16 @@ static bool check_by_memory(void) {
 		state_check_by_memory = info.library_name &&
 		                        (contains_ci(info.library_name, "genesis plus gx") ||
 		                         contains_ci(info.library_name, "gearsystem"));
+		/* Internet sessions resync mid-play (input delay changes,
+		 * reconnects), and after a load FCEUmm's and PicoDrive's sound-filter
+		 * accumulators drift apart between the devices while the game stays
+		 * identical: River City Ransom's check dumps differed in FAC1/FAC2
+		 * and nothing else, at every check after a delay change
+		 * (2026-11-17). Both devices see the same core and transport, so
+		 * both switch. LAN sessions keep whole-state checks. */
+		if (!state_check_by_memory && info.library_name && NetLink_isInternet() &&
+		    (contains_ci(info.library_name, "fceumm") || contains_ci(info.library_name, "picodrive")))
+			state_check_by_memory = 1;
 		if (state_check_by_memory)
 			shim_log("%s: state checks compare system and cartridge RAM\n", info.library_name);
 	}
@@ -6312,10 +6425,18 @@ void retro_run(void) {
 			if (fe_input_poll) fe_input_poll();
 			if (!input_stall_since.tv_sec) {
 				gettimeofday(&input_stall_since, NULL);
-				// First tick of this stall: if every redundant copy
-				// was lost, ask for one retransmit instead of
-				// waiting the frame out to the 30 s failure.
+				input_requested_frame = netplay_frame - 1;
+			}
+			// If every redundant copy was lost, ask for one retransmit
+			// instead of waiting the frame out to the 30 s failure. On a LAN
+			// at once. Over the internet only once the input is ~4 frames
+			// late: most first-frame requests on cellular were for inputs
+			// still in flight, delayed by jitter rather than lost
+			// (2026-11-17: 100-200 a session, almost all answered in vain).
+			if (input_requested_frame != netplay_frame &&
+			    elapsed_ms(&input_stall_since) >= (NetLink_isInternet() ? INPUT_REQUEST_LATE_MS : 0)) {
 				NetLink_requestInput(netplay_frame);
+				input_requested_frame = netplay_frame;
 			}
 			if (elapsed_ms(&input_stall_since) > peer_wait_timeout_ms()) {
 				recovery_fail(NetLink_isConnected()

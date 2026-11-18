@@ -96,6 +96,15 @@ void NetLink_setCoreRunning(bool running);
  * what the link usually does, and it is the spikes that a lockstep timeline
  * actually has to survive. */
 bool NetLink_rttStats(uint32_t* median_us, uint32_t* max_us, unsigned* samples);
+/* The pct-th percentile (nearest rank) of the recent round trips. */
+bool NetLink_rttPercentile(unsigned pct, uint32_t* us, unsigned* samples);
+/* This session runs over the internet transport (transport=enet). */
+bool NetLink_isInternet(void);
+/* Internet sessions change their input delay at a resync barrier: the host
+ * sends the new delay for an epoch just before that resync begins (same
+ * ordered stream, so it is there first), and both switch at its resume frame. */
+bool NetLink_sendDelayChange(uint32_t epoch, uint32_t delay);
+bool NetLink_takeDelayChange(uint32_t* epoch, uint32_t* delay);
 
 /* Why we are asking the peer to hold. Only a frontend that has stopped calling
  * retro_run counts: a core blocked *inside* retro_run is working, not absent,

@@ -136,6 +136,8 @@ enum {
 	CMD_SESSION_OPTIONS = 0x12, /* "key=value\n"... - host-decided core options */
 	CMD_UDP_ENDPOINT   = 0x13, /* {udp port, per-connection token} - over TCP */
 	CMD_INPUT_REQUEST  = 0x14, /* {frame} - resend this input over TCP */
+	CMD_INPUT_DELAY    = 0x15, /* {epoch, delay} - internet: the resync with this
+	                            * epoch switches both sides to this input delay */
 };
 
 /* Round-trip probes, for sizing input delay from what the link actually does
@@ -147,7 +149,9 @@ enum {
  * it in any case. Probes are cheap - 5 header bytes and 4 payload, a few times
  * a second - and are what the delay negotiation is derived from. */
 #define RTT_PROBE_MS   100
-#define RTT_SAMPLES    16
+/* 64 at one probe per 100 ms is ~6 s of history: long enough for an internet
+ * session to judge its delay during play, not just at the handshake. */
+#define RTT_SAMPLES    64
 
 typedef struct __attribute__((packed)) {
 	uint8_t  cmd;
@@ -264,6 +268,8 @@ static struct {
 	bool     resync_ack_ready;
 	uint32_t resync_commit_epoch;
 	bool     resync_commit_ready;
+	uint32_t delay_change_epoch, delay_change_value;
+	bool     delay_change_ready;
 
 	/* Recent round trips. Kept as a small ring so the median can describe the
 	 * normal link while the maximum sizes the jitter-tolerance window. */
@@ -1009,6 +1015,7 @@ static void drop_connection(const char* reason) {
 		nl.link_verdict_ready = false;
 		nl.resync_request_ready = nl.resync_begin_ready = false;
 		nl.resync_ack_ready = nl.resync_commit_ready = false;
+		nl.delay_change_ready = false;
 		nl_log("peer lost: %s (rx %ldms ago, tx %ldms ago, %u pkts in, %u dropped)\n",
 		       reason, ms_since(&nl.last_rx), ms_since(&nl.last_tx),
 		       nl.rx_count, nl.dropped);
@@ -1438,6 +1445,14 @@ static void* worker(void* arg) {
 			nl.resync_ack_epoch = ntohl(*(uint32_t*)buf);
 			nl.resync_ack_loaded = ntohl(*(uint32_t*)(buf + 4)) != 0;
 			nl.resync_ack_ready = true;
+			pthread_mutex_unlock(&nl.lock);
+		}
+
+		if (hdr.cmd == CMD_INPUT_DELAY && size == 8) {
+			pthread_mutex_lock(&nl.lock);
+			nl.delay_change_epoch = ntohl(*(uint32_t*)buf);
+			nl.delay_change_value = ntohl(*(uint32_t*)(buf + 4));
+			nl.delay_change_ready = true;
 			pthread_mutex_unlock(&nl.lock);
 		}
 
@@ -1934,6 +1949,28 @@ bool NetLink_rttStats(uint32_t* median_us, uint32_t* max_us, unsigned* samples) 
 	return true;
 }
 
+bool NetLink_rttPercentile(unsigned pct, uint32_t* us, unsigned* samples) {
+	uint32_t sorted[RTT_SAMPLES];
+	unsigned n;
+	pthread_mutex_lock(&nl.lock);
+	n = nl.rtt_count;
+	memcpy(sorted, nl.rtt_us, sizeof(sorted));
+	pthread_mutex_unlock(&nl.lock);
+	if (samples) *samples = n;
+	if (!n) return false;
+	for (unsigned i = 1; i < n; i++) {
+		uint32_t v = sorted[i];
+		unsigned j = i;
+		while (j && sorted[j - 1] > v) { sorted[j] = sorted[j - 1]; j--; }
+		sorted[j] = v;
+	}
+	unsigned rank = (pct * n + 99) / 100;   /* nearest rank */
+	if (rank < 1) rank = 1;
+	if (rank > n) rank = n;
+	if (us) *us = sorted[rank - 1];
+	return true;
+}
+
 bool NetLink_sendLinkVerdict(bool can_pair, uint32_t reason) {
 	uint32_t wire[2] = { htonl(can_pair ? 1u : 0u), htonl(reason) };
 	return send_command(CMD_LINK_VERDICT, wire, sizeof(wire));
@@ -2147,6 +2184,21 @@ bool NetLink_takeResyncAck(uint32_t* epoch, bool* loaded) {
 		*loaded = nl.resync_ack_loaded;
 		nl.resync_ack_ready = false;
 	}
+	pthread_mutex_unlock(&nl.lock);
+	return ok;
+}
+
+bool NetLink_isInternet(void) { return nl.inet; }
+
+bool NetLink_sendDelayChange(uint32_t epoch, uint32_t delay) {
+	uint32_t wire[2] = { htonl(epoch), htonl(delay) };
+	return send_command(CMD_INPUT_DELAY, wire, sizeof(wire));
+}
+
+bool NetLink_takeDelayChange(uint32_t* epoch, uint32_t* delay) {
+	pthread_mutex_lock(&nl.lock);
+	bool ok = nl.delay_change_ready;
+	if (ok) { *epoch = nl.delay_change_epoch; *delay = nl.delay_change_value; nl.delay_change_ready = false; }
 	pthread_mutex_unlock(&nl.lock);
 	return ok;
 }
