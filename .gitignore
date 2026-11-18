@@ -48,3 +48,4 @@ testing/internet/stunprobe-aarch64
 shim/test/relcheck
 shim/test/relcheck-aarch64
 testing/results/internet/
+tools/rendezvous/rendezvous

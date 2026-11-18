@@ -19,6 +19,7 @@
 #include <enet/enet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <ifaddrs.h>
 #include <netdb.h>
 #include <poll.h>
 #include <pthread.h>
@@ -44,6 +45,7 @@ static struct {
 	char passkey[NP_PASSKEY_LEN + 1];
 	char room[16];
 	char peer_spec[64], peer_file[256], stun[128];
+	char rendezvous[128], purpose[16], token[24];
 	int  port;
 
 	ENetHost* host;
@@ -60,7 +62,7 @@ static struct {
 	bool bridge_started;
 	void (*on_datagram)(const uint8_t*, size_t);
 	unsigned long dgram_tx, dgram_rx, enet_tx, enet_rx, dropped;
-} in = { .room = "0000", .stream = -1, .pipe_lock = PTHREAD_MUTEX_INITIALIZER };
+} in = { .room = "0000", .purpose = "game", .stream = -1, .pipe_lock = PTHREAD_MUTEX_INITIALIZER };
 
 static void inet_log(const char* fmt, ...) {
 	va_list ap;
@@ -89,6 +91,9 @@ bool Inet_configure(const char* key, const char* value) {
 	if (!strcmp(key, "inet_peer_file")) { snprintf(in.peer_file, sizeof(in.peer_file), "%s", value); return true; }
 	if (!strcmp(key, "inet_stun")) { snprintf(in.stun, sizeof(in.stun), "%s", value); return true; }
 	if (!strcmp(key, "inet_port")) { in.port = atoi(value); return true; }
+	if (!strcmp(key, "inet_rendezvous")) { snprintf(in.rendezvous, sizeof(in.rendezvous), "%s", value); return true; }
+	if (!strcmp(key, "inet_purpose")) { snprintf(in.purpose, sizeof(in.purpose), "%.15s", value); return true; }
+	if (!strcmp(key, "inet_token")) { snprintf(in.token, sizeof(in.token), "%.23s", value); return true; }
 	return false;
 }
 
@@ -189,15 +194,16 @@ bool Inet_sendDatagram(const void* data, size_t len) {
 // connecting: STUN, rendezvous stand-in, pipe pairing, ENet
 //////////////////////////////////////////////////////////////////////////////
 
-/* RFC 5389 Binding request from our socket; logs what the internet sees. */
-static void stun_probe(int fd) {
+/* RFC 5389 Binding request from our socket: what the internet sees it as.
+ * Logged, and kept as this device's public candidate. */
+static bool stun_probe(int fd, struct sockaddr_in* mapped) {
 	char host[128];
 	const char* port = "3478";
 	snprintf(host, sizeof(host), "%s", in.stun);
 	char* colon = strrchr(host, ':');
 	if (colon) { *colon = '\0'; port = colon + 1; }
 	struct addrinfo hints = { .ai_family = AF_INET, .ai_socktype = SOCK_DGRAM }, *res;
-	if (getaddrinfo(host, port, &hints, &res)) { inet_log("stun: cannot resolve %s\n", in.stun); return; }
+	if (getaddrinfo(host, port, &hints, &res)) { inet_log("stun: cannot resolve %s\n", in.stun); return false; }
 	memcpy(&in.stun_addr, res->ai_addr, sizeof(in.stun_addr));
 	freeaddrinfo(res);
 	uint8_t req[20] = { 0x00, 0x01, 0x00, 0x00, 0x21, 0x12, 0xA4, 0x42 };
@@ -219,23 +225,132 @@ static void stun_probe(int fd) {
 					uint32_t a = ((uint32_t)b[off + 8] << 24 | (uint32_t)b[off + 9] << 16 |
 					              (uint32_t)b[off + 10] << 8 | b[off + 11]) ^ 0x2112A442u;
 					inet_log("stun: mapped %u.%u.%u.%u %u\n", a >> 24, (a >> 16) & 255, (a >> 8) & 255, a & 255, p);
-					return;
+					memset(mapped, 0, sizeof(*mapped));
+					mapped->sin_family = AF_INET;
+					mapped->sin_addr.s_addr = htonl(a);
+					mapped->sin_port = htons((uint16_t)p);
+					return true;
 				}
 				off += 4 + ((alen + 3) & ~3u);
 			}
 		}
 	}
 	inet_log("stun: no answer from %s\n", in.stun);
+	return false;
 }
 
-/* Where to send: inet_peer, or the rendezvous stand-in's file. */
-static bool find_peer(struct sockaddr_in* out, volatile bool* running) {
-	if (in.peer_spec[0]) {
-		if (parse_addr(in.peer_spec, out)) return true;
-		inet_log("bad inet_peer '%s'\n", in.peer_spec);
-		return false;
+/* This device's own candidates: the STUN mapping first, then each interface
+ * address with our UDP port - the one that works when both devices sit
+ * behind the same router, which will not loop UDP back to itself. */
+static int own_candidates(int fd, struct sockaddr_in* out, int max) {
+	int n = 0;
+	struct sockaddr_in me;
+	socklen_t ml = sizeof(me);
+	getsockname(fd, (struct sockaddr*)&me, &ml);
+	if (in.stun[0] && n < max && stun_probe(fd, &out[n])) n++;
+	struct ifaddrs* ifs = NULL;
+	if (getifaddrs(&ifs) == 0) {
+		for (struct ifaddrs* i = ifs; i && n < max; i = i->ifa_next) {
+			if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET) continue;
+			struct sockaddr_in* sa = (struct sockaddr_in*)i->ifa_addr;
+			if ((ntohl(sa->sin_addr.s_addr) >> 24) == 127) continue;
+			out[n] = *sa;
+			out[n].sin_port = me.sin_port;
+			n++;
+		}
+		freeifaddrs(ifs);
 	}
-	if (!in.peer_file[0]) return false;
+	return n;
+}
+
+static bool read_line(int fd, char* line, size_t cap, double deadline, volatile bool* running) {
+	size_t n = 0;
+	while (*running && now_ms() < deadline) {
+		struct pollfd pf = { fd, POLLIN, 0 };
+		if (poll(&pf, 1, 100) <= 0) continue;
+		char c;
+		ssize_t r = recv(fd, &c, 1, 0);
+		if (r <= 0) return false;
+		if (c == '\n') { line[n] = '\0'; return true; }
+		if (n + 1 < cap) line[n++] = c;
+	}
+	return false;
+}
+
+/* Ask the rendezvous server for the peer's candidates (tools/rendezvous). A
+ * host holds its room until a guest arrives or the pairing window ends.
+ * Returns how many candidates came back; -1 nothing, -2 the room is taken. */
+static int rendezvous(bool host, int fd, struct sockaddr_in* peers, int max, volatile bool* running) {
+	char server[128];
+	const char* port = "55440";
+	snprintf(server, sizeof(server), "%s", in.rendezvous);
+	char* colon = strrchr(server, ':');
+	if (colon) { *colon = '\0'; port = colon + 1; }
+	struct addrinfo hints = { .ai_family = AF_INET, .ai_socktype = SOCK_STREAM }, *res;
+	if (getaddrinfo(server, port, &hints, &res)) { inet_log("rendezvous: cannot resolve %s\n", in.rendezvous); return -1; }
+	int s = socket(AF_INET, SOCK_STREAM, 0);
+	struct timeval tv = { 5, 0 };
+	setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+	if (s < 0 || connect(s, res->ai_addr, res->ai_addrlen) != 0) {
+		inet_log("rendezvous: cannot reach %s\n", in.rendezvous);
+		freeaddrinfo(res);
+		if (s >= 0) close(s);
+		return -1;
+	}
+	freeaddrinfo(res);
+
+	struct sockaddr_in mine[4];
+	int nm = own_candidates(fd, mine, 4);
+	char msg[512];
+	int len = host ? snprintf(msg, sizeof(msg), "NETPLAY-RDV 1\nHOST %s %s %s\n", in.room, in.purpose, in.token)
+	               : snprintf(msg, sizeof(msg), "NETPLAY-RDV 1\nJOIN %s %s\n", in.room, in.purpose);
+	for (int i = 0; i < nm; i++) {
+		char a[INET_ADDRSTRLEN];
+		inet_ntop(AF_INET, &mine[i].sin_addr, a, sizeof(a));
+		len += snprintf(msg + len, sizeof(msg) - (size_t)len, "CAND %s %u\n", a, ntohs(mine[i].sin_port));
+	}
+	len += snprintf(msg + len, sizeof(msg) - (size_t)len, "END\n");
+	if (send(s, msg, (size_t)len, MSG_NOSIGNAL) != len) { close(s); return -1; }
+
+	int n = 0;
+	char line[160];
+	double deadline = now_ms() + (host ? PAIR_MS : 10000);
+	while (read_line(s, line, sizeof(line), deadline, running)) {
+		char ip[64];
+		unsigned p;
+		if (!strncmp(line, "OK", 2)) { inet_log("rendezvous: room %s/%s held, %d candidate(s) offered\n", in.room, in.purpose, nm); continue; }
+		if (!strncmp(line, "ERR", 3)) {
+			inet_log("rendezvous: %s (room %s/%s)\n", line, in.room, in.purpose);
+			close(s);
+			return strstr(line, "taken") ? -2 : -1;
+		}
+		if (sscanf(line, "PEER %63s %u", ip, &p) == 2 && n < max && p && p < 65536) {
+			memset(&peers[n], 0, sizeof(peers[n]));
+			peers[n].sin_family = AF_INET;
+			peers[n].sin_port = htons((uint16_t)p);
+			if (inet_pton(AF_INET, ip, &peers[n].sin_addr) == 1) n++;
+			continue;
+		}
+		if (!strcmp(line, "END")) break;
+	}
+	close(s);
+	return n;
+}
+
+/* Where to send: the rendezvous server's candidates, a fixed inet_peer, or
+ * the stand-in's file (tests). Fills targets; returns how many. */
+static int find_peers(bool host, struct sockaddr_in* targets, int max, volatile bool* running) {
+	if (in.rendezvous[0]) {
+		int n = rendezvous(host, in.host->socket, targets, max, running);
+		return n < 0 ? 0 : n;
+	}
+	if (in.stun[0]) { struct sockaddr_in m; stun_probe(in.host->socket, &m); }
+	if (in.peer_spec[0]) {
+		if (parse_addr(in.peer_spec, &targets[0])) return 1;
+		inet_log("bad inet_peer '%s'\n", in.peer_spec);
+		return 0;
+	}
+	if (!in.peer_file[0]) return 0;
 	double end = now_ms() + PAIR_MS;
 	while (*running && now_ms() < end) {
 		FILE* f = fopen(in.peer_file, "r");
@@ -245,11 +360,11 @@ static bool find_peer(struct sockaddr_in* out, volatile bool* running) {
 			fclose(f);
 			char* nl = strpbrk(line, "\r\n");
 			if (nl) *nl = '\0';
-			if (got && parse_addr(line, out)) return true;
+			if (got && parse_addr(line, &targets[0])) return 1;
 		}
 		usleep(100000);
 	}
-	return false;
+	return 0;
 }
 
 static void forget_session(void) {
@@ -273,30 +388,33 @@ static bool pair(bool host, volatile bool* running) {
 	np_init(&in.pipe, host ? NP_HOST : NP_GUEST, in.passkey, sid, sid_len, 0);
 	pthread_mutex_unlock(&in.pipe_lock);
 
-	struct sockaddr_in target;
-	memset(&target, 0, sizeof(target));
-	bool have_target = find_peer(&target, running);
-	if (!host && !have_target) { inet_log("no peer address to reach\n"); return false; }
-	if (have_target) {
+	/* Every candidate at once: the guest sends its HELLO to each, the host
+	 * knocks on each, and whichever path answers is the one kept. */
+	struct sockaddr_in targets[4];
+	int nt = find_peers(host, targets, 4, running);
+	if (!host && !nt) { inet_log("no peer address to reach\n"); return false; }
+	for (int i = 0; i < nt; i++) {
 		char a[INET_ADDRSTRLEN];
-		inet_ntop(AF_INET, &target.sin_addr, a, sizeof(a));
-		inet_log("%s %s:%u\n", host ? "knocking on" : "pairing with", a, ntohs(target.sin_port));
+		inet_ntop(AF_INET, &targets[i].sin_addr, a, sizeof(a));
+		inet_log("%s %s:%u\n", host ? "knocking on" : "pairing with", a, ntohs(targets[i].sin_port));
 	}
-	in.peer_addr = target;
+	memset(&in.peer_addr, 0, sizeof(in.peer_addr));
 
 	uint8_t msg[NP_HANDSHAKE_MAX], buf[INET_MTU + 128], plain[INET_MTU + 128];
 	if (!host) np_start(&in.pipe, msg);
 	double end = now_ms() + PAIR_MS, resend = 0, knock = 0;
 	while (*running && now_ms() < end) {
 		if (in.pipe.state == NP_ESTABLISHED || (host && in.pipe.state == NP_REPLIED)) break;
-		if (!host && now_ms() >= resend) {
+		if (!host && in.pipe.state == NP_HELLO_SENT && now_ms() >= resend) {
 			size_t mn = np_resend(&in.pipe, msg);
-			if (mn) sendto(fd, msg, mn, 0, (struct sockaddr*)&in.peer_addr, sizeof(in.peer_addr));
+			for (int i = 0; mn && i < nt; i++)
+				sendto(fd, msg, mn, 0, (struct sockaddr*)&targets[i], sizeof(targets[i]));
 			resend = now_ms() + RESEND_MS;
 		}
-		if (host && have_target && in.pipe.state == NP_WAITING && now_ms() >= knock) {
+		if (host && nt && in.pipe.state == NP_WAITING && now_ms() >= knock) {
 			static const uint8_t knock_byte = 0xEE;   /* not a pipe message; it opens our NAT */
-			sendto(fd, &knock_byte, 1, 0, (struct sockaddr*)&target, sizeof(target));
+			for (int i = 0; i < nt; i++)
+				sendto(fd, &knock_byte, 1, 0, (struct sockaddr*)&targets[i], sizeof(targets[i]));
 			knock = now_ms() + KNOCK_MS;
 		}
 		struct pollfd pf = { fd, POLLIN, 0 };
@@ -307,9 +425,12 @@ static bool pair(bool host, volatile bool* running) {
 		if (r <= 0) continue;
 		if (from.sin_addr.s_addr == in.stun_addr.sin_addr.s_addr && from.sin_port == in.stun_addr.sin_port) continue;
 		size_t rn = 0;
+		NP_State before = in.pipe.state;
 		int m = np_recv(&in.pipe, buf, (size_t)r, plain, sizeof(plain), msg, &rn);
-		if (host && rn) in.peer_addr = from;   /* the guest is wherever its HELLO came from */
-		if (rn) sendto(fd, msg, rn, 0, (struct sockaddr*)&in.peer_addr, sizeof(in.peer_addr));
+		/* The peer is wherever its handshake came from - for the guest, the
+		 * candidate whose REPLY arrived first. */
+		if (rn || in.pipe.state != before) in.peer_addr = from;
+		if (rn) sendto(fd, msg, rn, 0, (struct sockaddr*)&from, sizeof(from));
 		if (m == NP_E_PASSKEY) { inet_log("passkey refused by the host\n"); return false; }
 		if (m == NP_E_LOCKED) { inet_log("too many wrong passkeys: this room is locked\n"); return false; }
 	}
@@ -462,7 +583,13 @@ int Inet_connect(bool host, uint16_t default_port,
 		inet_log("%s on UDP port %u, room %s\n", host ? "hosting" : "joining", ntohs(a.sin_port), in.room);
 	}
 	in.on_datagram = on_datagram;
-	if (in.stun[0]) stun_probe(in.host->socket);
+	if (host && !in.token[0]) {
+		/* Lets this host take its own room back after a reconnect; another
+		 * device cannot. Random per process unless the session gives one. */
+		uint8_t t[8];
+		np_random(t, sizeof(t));
+		for (int i = 0; i < 8; i++) snprintf(in.token + 2 * i, 3, "%02x", t[i]);
+	}
 	if (!pair(host, running) || !enet_connect(host, running)) { forget_session(); return -1; }
 
 	int sv[2];

@@ -28,6 +28,7 @@ echo "== netlink over ENet through the encrypted pipe"
 $CC fake_core.c -o "$OUT/fake_libretro.so" -shared -fPIC -I../include -O0 -std=gnu99
 $CC harness.c   -o "$OUT/harness"          -I../include -O0 -std=gnu99 -ldl
 $CC fake_core.c -o "$OUT/gambatte_libretro.so" -shared -fPIC -I../include -O0 -std=gnu99 -DFAKE_DUAL
+$CC -O2 -o "$OUT/rendezvous" ../../tools/rendezvous/rendezvous.c
 SHIM=../../bin/native/netplay_shim.so
 
 # One pair, in the current network namespace or (with NETEM) a fresh one
@@ -81,6 +82,23 @@ grep -q 'in sync at frame\|consoles agree\|checkpoint promoted' "$OUT/good-clien
 dg=$(sed -n 's/.*datagrams \([0-9]*\) out, \([0-9]*\) in.*/\1 \2/p' "$OUT/good-client.log" | head -1)
 [ -n "$dg" ] && [ "${dg% *}" -gt 100 ] && [ "${dg#* }" -gt 100 ]
 say $? "inputs crossed as sealed datagrams outside ENet ($dg out/in on the guest)"
+
+# Through the rendezvous server instead of a fixed address: both register
+# room 4821 with their candidates and are introduced; a third device asking
+# for the room afterwards finds it gone (one guest per registration).
+RPORT=$((PORT + 500))
+"$OUT/rendezvous" -p $RPORT > "$OUT/rendezvous.log" 2>&1 &
+RPID=$!
+sleep 0.3
+P_EXTRA="inet_rendezvous=127.0.0.1:$RPORT\ninet_purpose=game\n" pair rdv UDLRABXY 600
+P_EXTRA=
+grep -q 'rendezvous: room 4821/game held' "$OUT/rdv-host.log" && grep -q 'introduced' "$OUT/rendezvous.log" &&
+	grep -q 'connected over ENet' "$OUT/rdv-client.log" && grep -q "core:ports p0=17 p1=34" "$OUT/rdv-client.log"
+say $? "paired through the rendezvous server and played ($(grep -c 'pairing with' "$OUT/rdv-client.log") candidate(s) tried)"
+late=$(printf 'NETPLAY-RDV 1\nJOIN 4821 game\nCAND 10.0.0.9 1\nEND\n' | timeout 3 nc -q 2 127.0.0.1 $RPORT 2>/dev/null || true)
+case "$late" in *"ERR noroom"*) r=0 ;; *) r=1 ;; esac
+say $r "a later join of the same room finds no host waiting (${late:-no answer})"
+kill $RPID 2>/dev/null || true
 
 pair wrong UDLRABXX 300
 grep -q 'passkey refused' "$OUT/wrong-client.log"; say $? "a wrong passkey is refused"
