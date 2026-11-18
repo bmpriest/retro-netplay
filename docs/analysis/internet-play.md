@@ -440,11 +440,32 @@ No desync; the delay settled back at 10-12 after each forced rise (the
 forced 14 and one natural 18 inflate the averages). Stalls were 10-14%
 the run before; requests 72-205 a side before the change.
 
+**Rollback over cellular (`8ac7377`, `cf62d7e`).** Internet rollback takes
+its delay from the link - one way of the median round trip plus a frame, 5
+on this cellular link - re-derived on every connection, and leaves for
+lockstep only at 25% of frames waiting (15% on a LAN). Every game then stayed
+in rollback the whole session:
+
+| | input delay | fps | stalls |
+|---|---|---|---|
+| lockstep, delay rule (three games) | 10-12 frames, ~190 ms | ~55 | 7-11% |
+| rollback: Street Fighter II | 5 frames, 83 ms | 49.8 | 17% |
+| rollback: Streets of Rage 2 | 5 frames, 83 ms | 52.0 | 13% (one desync, repaired) |
+| rollback: River City Ransom | 5 frames, 83 ms | 47.2 | 21% |
+
+Rollback halves the input lag and roughly doubles the stalls. What limits it
+is the replay window - 1 frame for FCEUmm, 2 for Snes9x, 3-4 for PicoDrive on
+the NextUI Brick - against cellular jitter of several frames. FCEUmm's 5.5 ms
+frame is not the clock: holding the CPU at 1.8 GHz (raising scaling_min_freq;
+NextUI's "performance" mode never took effect) left it unchanged. Which way
+to trade is a choice for the player or a per-game default; a rollback delay
+of 6-7 would sit between the two.
+
 Next, in order:
 1. The broker's exchange (55439) over the same path, so arming needs no
    Tailscale; then a real rendezvous server.
-2. Rollback with a delay derived from the link, now that the link is
-   measured continuously - what stalls at 10 frames is jitter.
+2. Where FCEUmm's 5.5 ms a frame goes on the NextUI Brick (2.1 ms measured
+   on spruce's) - the replay window, and so rollback, hangs on it.
 3. Whether LAN sessions should compare game memory on FCEUmm and PicoDrive.
 A second carrier and a second house network remain owed: one pair of
 networks is one data point.
