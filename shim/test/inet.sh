@@ -154,21 +154,34 @@ if command -v unshare >/dev/null && \
 	[ "$resent" -gt 0 ]; say $? "lost inputs came back by datagram ($reqs requests, $resent datagram answers, $stalled frames stalled)"
 
 	# The internet delay rule: chosen at the handshake from the 90th
-	# percentile of a dozen round trips, then changed during play at a resync
-	# barrier when the link moves. 150 ms each way, then 10 ms after 8 s:
-	# the host must bring the delay down, both sides switch together, and the
-	# session stays in sync.
-	P_AUTO=1 NETEM_LATER="delay 10ms" NETEM_AT=8 P_ENV="NETPLAY_DELAY_ADAPT_MS=3000" \
-		pair adapt UDLRABXY 4500 "delay 150ms"
-	P_AUTO= NETEM_LATER= P_ENV=
-	grep -q 'internet: from p90' "$OUT/adapt-host.log"; say $? "the handshake sized the delay from the 90th percentile"
-	first=$(sed -n 's/.*agreed input delay \([0-9]*\).*/\1/p' "$OUT/adapt-host.log" | head -1)
-	change=$(sed -n 's/.*input delay \([0-9]*\) -> \([0-9]*\) from resync.*/\1 \2/p' "$OUT/adapt-host.log" | head -1)
-	gchange=$(sed -n 's/.*input delay \([0-9]*\) -> \([0-9]*\) from resync.*/\1 \2/p' "$OUT/adapt-client.log" | head -1)
-	[ -n "$change" ] && [ "$change" = "$gchange" ] && [ "${change#* }" -lt "${change% *}" ]
-	say $? "when the link improved both sides lowered the delay together (${first:-?} at the handshake, then ${change:-no change})"
-	! grep -q DESYNC "$OUT/adapt-host.log" "$OUT/adapt-client.log" && grep -q "pacing:.*delay ${change#* }\$" "$OUT/adapt-client.log"
-	say $? "and kept playing in sync at the new delay"
+	# percentile of a dozen round trips, then changed during play at a frame
+	# both sides agree in advance - no resync, no state load. Lowered (150 ms
+	# each way, then 10 ms after 8 s) and raised (10 ms, then 150 ms: the
+	# frames a rise leaves unscheduled play neutral on both): both sides must
+	# log the same switch, and the session stays in sync with no resync.
+	for dir in lower raise; do
+		if [ $dir = lower ]; then first="delay 150ms" later="delay 10ms"; else first="delay 10ms" later="delay 150ms"; fi
+		P_AUTO=1 NETEM_LATER="$later" NETEM_AT=8 P_ENV="NETPLAY_DELAY_ADAPT_MS=3000" \
+			pair adapt-$dir UDLRABXY 4500 "$first"
+		P_AUTO= NETEM_LATER= P_ENV=
+		if [ $dir = lower ]; then
+			grep -q 'internet: from p90' "$OUT/adapt-$dir-host.log"; say $? "the handshake sized the delay from the 90th percentile"
+		fi
+		hs=$(sed -n 's/.*input delay \([0-9]*\) -> \([0-9]*\) at frame \([0-9]*\).*/\1 \2 \3/p' "$OUT/adapt-$dir-host.log" | head -1)
+		gs=$(sed -n 's/.*input delay \([0-9]*\) -> \([0-9]*\) at frame \([0-9]*\).*/\1 \2 \3/p' "$OUT/adapt-$dir-client.log" | head -1)
+		from=$(echo "$hs" | cut -d' ' -f1) to=$(echo "$hs" | cut -d' ' -f2)
+		moved=1
+		if [ -n "$hs" ]; then
+			if [ $dir = lower ]; then [ "$to" -lt "$from" ] && moved=0
+			else [ "$to" -gt "$from" ] && moved=0; fi
+		fi
+		[ -n "$hs" ] && [ "$hs" = "$gs" ] && [ $moved -eq 0 ]
+		say $? "shared screen, link $dir: both switched delay at the same frame (${hs:-no switch}; guest ${gs:-none})"
+		resyncs=$(grep -c 'authoritative resync [2-9]' "$OUT/adapt-$dir-host.log")
+		! grep -q DESYNC "$OUT/adapt-$dir-host.log" "$OUT/adapt-$dir-client.log" && [ "$resyncs" -eq 0 ] &&
+			grep -q "pacing:.*delay ${to:-x}\$" "$OUT/adapt-$dir-client.log"
+		say $? "and kept playing in sync at delay ${to:-?} with no resync ($resyncs)"
+	done
 
 	# Paired cores have no resync: they switch delay at a frame both agree in
 	# advance. Lowered (150 ms each way, then 10 ms) and raised (10 ms, then

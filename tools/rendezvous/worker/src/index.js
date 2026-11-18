@@ -19,12 +19,15 @@
  * One guest per registration. It never sees game traffic or the passkey.
  *
  * One Durable Object per room+purpose keeps the state; another per client
- * address counts joins, so walking the 10000 room numbers is slow.
+ * address counts joins (60 a minute), so walking the 10000 room numbers is slow.
  */
 
 const HOLD_MS = 25000;
 const LAPSE_MS = 35000;
-const JOINS_PER_MIN = 20;
+// A guest waiting for its host asks every 3 s (20 a minute); a game's reconnects
+// and the arming exchange come from the same address. 60 still makes walking
+// the 10000 room numbers take hours from one address.
+const JOINS_PER_MIN = 60;
 
 function text(body, status = 200) {
 	return new Response(body, { status, headers: { "content-type": "text/plain", "cache-control": "no-store" } });

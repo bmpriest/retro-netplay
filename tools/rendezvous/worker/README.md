@@ -13,7 +13,7 @@ traffic, no passkey. Same rules as the C server, over one HTTP POST:
 The answer is `PEER <ip> <port>` lines and `END`, `WAIT` (a host nobody joined
 within 25 s; it asks again at once), or `ERR noroom|taken|replaced|bad|busy`.
 A Durable Object per room holds the waiting host in memory; another per client
-address limits joins to 20 a minute, so walking the 10000 room numbers is slow.
+address limits joins to 60 a minute, so walking the 10000 room numbers is slow.
 Nothing is written to storage.
 
 ## Deploy (once)

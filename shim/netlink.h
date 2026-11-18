@@ -100,14 +100,10 @@ bool NetLink_rttStats(uint32_t* median_us, uint32_t* max_us, unsigned* samples);
 bool NetLink_rttPercentile(unsigned pct, uint32_t* us, unsigned* samples);
 /* This session runs over the internet transport (transport=enet). */
 bool NetLink_isInternet(void);
-/* Internet sessions change their input delay at a resync barrier: the host
- * sends the new delay for an epoch just before that resync begins (same
- * ordered stream, so it is there first), and both switch at its resume frame. */
-bool NetLink_sendDelayChange(uint32_t epoch, uint32_t delay);
-bool NetLink_takeDelayChange(uint32_t* epoch, uint32_t* delay);
-/* Paired cores have no resync, so they switch at an agreed frame instead: the
- * host proposes {frame, delay} ahead of time, the guest accepts only if it has
- * not reached that frame, and the host does not run past it unanswered. */
+/* Internet sessions change their input delay at an agreed frame, with no
+ * state load: the host proposes {frame, delay} ahead of time, the guest
+ * accepts only if it has not reached that frame, and the host does not run
+ * past it unanswered. */
 bool NetLink_sendDelaySwitch(uint32_t frame, uint32_t delay);
 bool NetLink_takeDelaySwitch(uint32_t* frame, uint32_t* delay);
 bool NetLink_sendDelaySwitchAck(uint32_t frame, bool accepted);

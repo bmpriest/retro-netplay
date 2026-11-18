@@ -230,9 +230,11 @@ static uint32_t dual_primary_buttons;
 static uint32_t dual_shadow_buttons;
 #define DUAL_INPUT_RESET 0x80000000u
 static int dual_reset_pending;
-/* Paired cores over the internet change their input delay at a frame both
- * sides agreed in advance - they have no resync to ride. 0: none; 1: host,
- * proposed and waiting for the guest's answer; 2: agreed, switching at
+/* Over the internet the input delay changes at a frame both sides agreed in
+ * advance - on paired cores and on a shared screen alike, so a change never
+ * costs a state load (PicoDrive and FCEUmm do not come back from one quite
+ * as they went in, and the two sides then drift). 0: none; 1: host, proposed
+ * and waiting for the guest's answer; 2: agreed, switching at
  * dual_switch_frame. A rise leaves frames no input was ever scheduled for
  * (dual_gap_lo..hi); both sides play them neutral for both players. */
 #define DUAL_SWITCH_LEAD 120   /* frames ahead the host proposes: ~2 s to answer */
@@ -338,7 +340,6 @@ static retro_input_state_t        fe_input_state;
 // from link play, where the cores exchange their own serial/RFU traffic.
 static int      netplay_mode = 0;
 static int      input_delay = INPUT_DELAY_DEFAULT;
-static int      delay_change_pending;      /* host, internet: the next resync's delay */
 /* Internet sessions ask for a missing input once it is this late. */
 #define INPUT_REQUEST_LATE_MS 67
 static uint32_t input_requested_frame;      /* the stalled frame already asked for */
@@ -2892,7 +2893,6 @@ static void netplay_handshake(void) {
 			 * because a handshake only ever raises it. */
 			if (NetLink_isInternet()) {
 				input_delay = input_delay_floor;
-				delay_change_pending = 0;
 				delay_changed_at.tv_sec = delay_changed_at.tv_usec = 0;
 			}
 			adopt_measured_delay(rtt_proposed_delay());
@@ -3007,6 +3007,10 @@ static void reset_netplay_timeline(uint32_t frame) {
 	memset(pending_peer_hashes, 0, sizeof(pending_peer_hashes));
 	NetLink_resetTimeline();
 	rb_reset_timeline(frame);
+	/* A switch agreed on the old timeline names a frame this one skipped. */
+	dual_switch_state = 0;
+	dual_gap_lo = 1;
+	dual_gap_hi = 0;
 }
 
 static void recovery_clock_start(void) {
@@ -3286,8 +3290,7 @@ static bool netplay_recovery_tick(void) {
 		uint32_t mismatch_frame = netplay_frame;
 		if (recovery_phase == RECOVERY_IDLE &&
 		    (NetLink_takeResyncRequest(&mismatch_frame) ||
-		     (rb_host_leave_pending && netplay_synced) ||
-		     (delay_change_pending && netplay_synced))) {
+		     (rb_host_leave_pending && netplay_synced))) {
 			/* Either side may end rollback, and it ends at a barrier like
 			 * any other change of timeline: the guest by flagging its
 			 * request, the host by starting one unasked. */
@@ -3308,12 +3311,6 @@ static bool netplay_recovery_tick(void) {
 			recovery_clock_start();
 
 			recovery_kind = leave ? NETLINK_RECOVERY_SYNC_LOCKSTEP : NETLINK_RECOVERY_SYNC;
-			/* An input delay change rides this barrier: sent first on the same
-			 * ordered stream, so the guest holds it when the begin arrives, and
-			 * both switch at the resume frame. */
-			int new_delay = delay_change_pending;
-			delay_change_pending = 0;
-			if (new_delay && !NetLink_sendDelayChange(recovery_epoch, (uint32_t)new_delay)) new_delay = 0;
 			bool sent = NetLink_beginResync(recovery_epoch, recovery_resume_frame,
 			                                recovery_kind) &&
 			            NetLink_sendState(NETLINK_STATE_AUTHORITATIVE, buf, sz);
@@ -3325,13 +3322,6 @@ static bool netplay_recovery_tick(void) {
 				recovery_fail("Host could not send or adopt recovery state.");
 				return true;
 			}
-			if (new_delay) {
-				shim_log("input delay %d -> %d from resync %u (resume frame %u)\n",
-				         input_delay, new_delay, recovery_epoch, recovery_resume_frame);
-				input_delay = new_delay;
-				gettimeofday(&delay_changed_at, NULL);
-			}
-
 			reset_netplay_timeline(recovery_resume_frame);
 			recovery_phase = RECOVERY_HOST_WAIT_ACK;
 			shim_log("authoritative resync %u sent after mismatch at frame %u; "
@@ -3383,12 +3373,6 @@ static bool netplay_recovery_tick(void) {
 			recovery_resume_frame = frame;
 			recovery_kind = kind;
 			if (kind == NETLINK_RECOVERY_SYNC_LOCKSTEP) rb_leave("guest");
-			uint32_t de, dv;
-			if (NetLink_takeDelayChange(&de, &dv) && de == epoch && dv >= 1 && dv <= 20) {
-				shim_log("input delay %d -> %u from resync %u (resume frame %u)\n",
-				         input_delay, dv, epoch, frame);
-				input_delay = (int)dv;
-			}
 			recovery_phase = RECOVERY_CLIENT_WAIT_STATE;
 			shim_log("authoritative %s %u beginning; resume frame %u\n",
 			         kind == NETLINK_RECOVERY_RESET ? "reset" : "resync", epoch, frame);
@@ -3487,11 +3471,22 @@ static int link_delay_proposal(const char* how) {
 	return proposed;
 }
 
+/* Host: offer the guest a new delay from `frame` + DUAL_SWITCH_LEAD. */
+static void propose_delay_switch(uint32_t frame) {
+	int d = link_delay_proposal("at an agreed frame");
+	if (d && NetLink_sendDelaySwitch(frame + DUAL_SWITCH_LEAD, (uint32_t)d)) {
+		dual_switch_state = 1;
+		dual_switch_frame = frame + DUAL_SWITCH_LEAD;
+		dual_switch_delay = d;
+		shim_log("proposed input delay %d from frame %u\n", d, dual_switch_frame);
+	}
+}
+
 static void consider_delay_change(void) {
 	if (!NetLink_isInternet() || input_delay_pinned || rb_active || !netplay_synced ||
-	    NetLink_getRole() != NETLINK_ROLE_HOST || recovery_phase != RECOVERY_IDLE || delay_change_pending)
+	    NetLink_getRole() != NETLINK_ROLE_HOST || recovery_phase != RECOVERY_IDLE || dual_switch_state)
 		return;
-	delay_change_pending = link_delay_proposal("at the next resync");
+	propose_delay_switch(netplay_frame);
 }
 
 static void netplay_reportPacing(void) {
@@ -4922,27 +4917,21 @@ static void dual_report_pacing(void) {
 	dual_pair_run_max_us = 0;
 	stat_since = now;
 	if (NetLink_isInternet() && !input_delay_pinned && NetLink_getRole() == NETLINK_ROLE_HOST &&
-	    dual_bootstrapped && !dual_switch_state) {
-		int d = link_delay_proposal("at an agreed frame");
-		if (d && NetLink_sendDelaySwitch(dual_frame + DUAL_SWITCH_LEAD, (uint32_t)d)) {
-			dual_switch_state = 1;
-			dual_switch_frame = dual_frame + DUAL_SWITCH_LEAD;
-			dual_switch_delay = d;
-			shim_log("proposed input delay %d from frame %u\n", d, dual_switch_frame);
-		}
-	}
+	    dual_bootstrapped && !dual_switch_state)
+		propose_delay_switch(dual_frame);
 }
 
-/* Agree and apply a delay switch (internet, paired cores). True when this
- * frame must wait: the host has reached the switch frame without the guest's
- * answer, and running on could leave the two on different delays. */
-static bool dual_switch_tick(void) {
+/* Agree and apply a delay switch (internet). `frame` is the frame about to
+ * run - dual_frame or netplay_frame. True when it must wait: the host has
+ * reached the switch frame without the guest's answer, and running on could
+ * leave the two on different delays. */
+static bool delay_switch_tick(uint32_t frame) {
 	if (!NetLink_isInternet()) return false;
 	uint32_t f, d;
 	bool ok;
 	if (NetLink_getRole() == NETLINK_ROLE_CLIENT && NetLink_takeDelaySwitch(&f, &d)) {
 		/* Only a frame we have not reached yet can be switched at by both. */
-		bool accept = !dual_switch_state && (int32_t)(f - dual_frame) > 0 && d >= 1 && d <= 20;
+		bool accept = !dual_switch_state && (int32_t)(f - frame) > 0 && d >= 1 && d <= 20;
 		NetLink_sendDelaySwitchAck(f, accept);
 		if (accept) {
 			dual_switch_state = 2;
@@ -4950,7 +4939,7 @@ static bool dual_switch_tick(void) {
 			dual_switch_delay = (int)d;
 		}
 		shim_log("%s input delay %u from frame %u (at frame %u)\n",
-		         accept ? "accepted" : "refused, too late:", d, f, dual_frame);
+		         accept ? "accepted" : "refused, too late:", d, f, frame);
 	}
 	if (NetLink_getRole() == NETLINK_ROLE_HOST && dual_switch_state == 1 &&
 	    NetLink_takeDelaySwitchAck(&f, &ok) && f == dual_switch_frame) {
@@ -4960,8 +4949,8 @@ static bool dual_switch_tick(void) {
 			gettimeofday(&delay_changed_at, NULL);
 		}
 	}
-	if (dual_switch_state == 1 && (int32_t)(dual_frame - dual_switch_frame) >= 0) return true;
-	if (dual_switch_state == 2 && dual_frame == dual_switch_frame) {
+	if (dual_switch_state == 1 && (int32_t)(frame - dual_switch_frame) >= 0) return true;
+	if (dual_switch_state == 2 && frame == dual_switch_frame) {
 		int old = input_delay;
 		if (dual_switch_delay > old) {
 			dual_gap_lo = dual_switch_frame + (uint32_t)old;
@@ -4970,7 +4959,7 @@ static bool dual_switch_tick(void) {
 		input_delay = dual_switch_delay;
 		dual_switch_state = 0;
 		gettimeofday(&delay_changed_at, NULL);
-		shim_log("input delay %d -> %d at frame %u\n", old, input_delay, dual_frame);
+		shim_log("input delay %d -> %d at frame %u\n", old, input_delay, frame);
 	}
 	return false;
 }
@@ -5110,7 +5099,7 @@ static bool dual_link_tick(void) {
 		present_paused_audio();
 		return true;
 	}
-	if (dual_switch_tick()) {
+	if (delay_switch_tick(dual_frame)) {
 		if (fe_input_poll) fe_input_poll();
 		present_paused_frame(stall_run, NULL);
 		present_paused_audio();
@@ -6518,6 +6507,14 @@ void retro_run(void) {
 			return;
 		}
 
+		if (delay_switch_tick(netplay_frame)) {
+			if (fe_input_poll) fe_input_poll();
+			present_paused_frame(stall_run, NULL);
+			present_paused_audio();
+			stat_stalls++;
+			return;
+		}
+
 		// Sample and send each frame's input exactly once. A stall returns
 		// without advancing netplay_frame, so re-sampling here would overwrite
 		// an input the peer may already have committed to - the two sides would
@@ -6537,11 +6534,13 @@ void retro_run(void) {
 
 		// Our own input for the current frame was decided INPUT_DELAY frames
 		// ago; the first few frames are primed neutral.
-		uint32_t mine = (netplay_frame - timeline_start_frame < (uint32_t)input_delay)
+		// Frames a delay rise left unscheduled play neutral on both sides.
+		bool gap = netplay_frame >= dual_gap_lo && netplay_frame <= dual_gap_hi;
+		uint32_t mine = (gap || netplay_frame - timeline_start_frame < (uint32_t)input_delay)
 		              ? 0 : local_inputs[netplay_frame % 256];
 
 		uint32_t theirs = 0;
-		if (netplay_frame - timeline_start_frame >= (uint32_t)input_delay &&
+		if (!gap && netplay_frame - timeline_start_frame >= (uint32_t)input_delay &&
 		    !NetLink_getRemoteInput(netplay_frame, &theirs)) {
 			// Peer input for this frame has not arrived. Stall rather than run
 			// ahead: advancing without it would desync immediately.

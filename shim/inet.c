@@ -475,7 +475,13 @@ static int rendezvous_http(bool host, int fd, struct sockaddr_in* peers, int max
 			}
 			if (!strncmp(line, "ERR", 3)) {
 				bool noroom = strstr(line, "noroom") != NULL;
-				if (!host && noroom && now_ms() < join_end) { again = true; usleep(1000 * 1000); break; }
+				/* Not there yet, or asked too often: wait and ask again,
+				 * every 3 s - well inside the server's join limit. */
+				if (!host && (noroom || strstr(line, "busy")) && now_ms() < join_end) {
+					again = true;
+					for (int i = 0; i < 30 && *running; i++) usleep(100 * 1000);
+					break;
+				}
 				inet_log("rendezvous: %s (room %s/%s)\n", line, in.room, in.purpose);
 				set_error(noroom ? "no host is waiting in that room"
 				          : strstr(line, "taken") ? "that room is taken"
