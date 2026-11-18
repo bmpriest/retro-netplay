@@ -5960,6 +5960,23 @@ static void rb_consider_offer(void) {
 			if (t < best) best = t;
 		}
 		if (!why && best > RB_SAVE_LIMIT_US) why = "a save takes too long on this device";
+		if (!why && NetLink_isInternet()) {
+			/* Over the internet the delay comes from the link: about one
+			 * way of the median round trip, plus a frame, so prediction
+			 * covers the jitter rather than the whole trip. The session's
+			 * value (the app writes 2 for Wi-Fi) stays the floor. Measured
+			 * already: this runs once the handshake's round trips settled. */
+			uint32_t median = 0;
+			if (NetLink_rttStats(&median, NULL, NULL)) {
+				int link = (int)((median / 2 + 16700 - 1) / 16700) + 1;
+				if (link > RB_MAX_WINDOW) link = RB_MAX_WINDOW;
+				if (link > rb_delay) {
+					shim_log("rollback delay %d from the link (median round trip %u.%ums)\n",
+					         link, median / 1000, (median % 1000) / 100);
+					rb_delay = link;
+				}
+			}
+		}
 		if (!why) {
 			rb_canon = rb_canon_forced >= 0 ? rb_canon_forced : rb_core_wants_canon();
 			rb_skip_video = rb_core_skips_video();
