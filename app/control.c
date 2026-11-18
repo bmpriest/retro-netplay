@@ -12,6 +12,7 @@
 #include <unistd.h>
 
 #include "control.h"
+#include "internet.h"
 
 char   status[256] = "";
 /* Appended to the armed line: whether local compatibility cores were selected
@@ -231,7 +232,13 @@ static NS_Protocol decide_join_protocol(const char* peer) {
 NC_ArmResult NC_arm(NS_Role role, const char* peer) {
 	char err[96] = "";
 	NS_Protocol protocol = NS_PROTO_LINKPLAY;
-	if (role == NS_ROLE_CLIENT) {
+	char inet_room[8] = "", inet_passkey[16] = "";
+	bool internet = NS_internetArming(inet_room, sizeof(inet_room), inet_passkey, sizeof(inet_passkey));
+	if (internet) {
+		/* The rendezvous finds the peer; nothing on the LAN to probe. */
+		NS_setArmProtocol(NS_PROTO_LINKPLAY);
+		protocol = NS_PROTO_LINKPLAY;
+	} else if (role == NS_ROLE_CLIENT) {
 		protocol = decide_join_protocol(peer);
 		join_protocol_override = -1;
 		join_peer_protocol = NS_PROTO_LINKPLAY;
@@ -288,7 +295,8 @@ NC_ArmResult NC_arm(NS_Role role, const char* peer) {
 		if (NC_onProgress)
 			NC_onProgress("Checking cores", "Comparing builds with the host.", "Comparing builds");
 		char cerr[128] = "";
-		int selected = NS_compatSync(peer, cerr, sizeof(cerr));
+		int selected = internet ? NI_joinSync(inet_room, inet_passkey, cerr, sizeof(cerr))
+		                        : NS_compatSync(peer, cerr, sizeof(cerr));
 		if (NC_onProgress) NC_onProgress("Joining", "This can take up to a minute.", NULL);
 		if (selected > 0)
 			snprintf(core_note, sizeof(core_note), "  -  %d compatibility fallback(s)", selected);
@@ -312,7 +320,12 @@ NC_ArmResult NC_arm(NS_Role role, const char* peer) {
 	           : peer && (!strcmp(peer, NS_CABLE_HOST_IP) || !strcmp(peer, NS_CABLE_CLIENT_IP));
 	const char* link = cable ? "USB cable" : adhoc ? "ad hoc" : "WiFi";
 	int delay = cable ? NS_INPUT_DELAY_CABLE : adhoc ? NS_INPUT_DELAY_ADHOC : NS_INPUT_DELAY_WIFI;
-	if (role == NS_ROLE_HOST)
+	if (internet && role == NS_ROLE_HOST)
+		snprintf(status, sizeof(status), "Hosting over the internet: room %s, passkey %s",
+		         inet_room, inet_passkey);
+	else if (internet)
+		snprintf(status, sizeof(status), "Joined room %s over the internet%s", inet_room, core_note);
+	else if (role == NS_ROLE_HOST)
 		snprintf(status, sizeof(status), "Hosting on %s  -  %s%s, delay %d",
 		         local_ip, link, protocol == NS_PROTO_RETROARCH ? " (RetroArch)" : "", delay);
 	else
@@ -442,6 +455,9 @@ int NC_nudgeMain(void) {
  *   --ctl status
  *   --ctl host wifi|adhoc [--protocol linkplay|retroarch]
  *   --ctl join IP | adhoc | discover [SECONDS] [--protocol auto|linkplay|retroarch]
+ *   --ctl host internet          a room and passkey are made and printed
+ *   --ctl join internet ROOM PASSKEY
+ *   --ctl set rendezvous|stun HOST:PORT   servers for internet play
  *   --ctl set nickname NAME      shown to the other player; "" for the model name
  *   --ctl set host_protocol linkplay|retroarch
  *   --ctl end
@@ -674,11 +690,43 @@ int NC_ctlMain(int argc, char* argv[]) {
 		return ctl_result(NS_localIP(local_ip, sizeof(local_ip)));
 	}
 
+	if (!strcmp(cmd, "host") && !strcmp(arg, "internet")) {
+		/* The room and passkey are made here, never chosen: the guest is
+		 * told them and joins with "join internet ROOM PASSKEY". */
+		if (NS_isArmed()) { snprintf(status, sizeof(status), "already armed"); return ctl_result(false); }
+		if (!NS_settings()->rendezvous[0]) {
+			snprintf(status, sizeof(status), "set a rendezvous server first: set rendezvous HOST:PORT");
+			return ctl_result(false);
+		}
+		char room[5], passkey[9];
+		if (!NI_generate(room, passkey)) { snprintf(status, sizeof(status), "no randomness"); return ctl_result(false); }
+		ctl_powersave_before_session();
+		NS_hotspotStop();
+		NS_announceHotspot(NULL, NULL);
+		NS_cableStop();
+		NS_setInternet(room, passkey);
+		status[0] = '\0';
+		NC_arm(NS_ROLE_HOST, NULL);
+		NS_setInternet(NULL, NULL);
+		return ctl_result(NS_isArmed());
+	}
+
+	if (!strcmp(cmd, "join") && !strcmp(arg, "internet")) {
+		if (NS_isArmed()) { snprintf(status, sizeof(status), "already armed"); return ctl_result(false); }
+		if (argc < 4) { snprintf(status, sizeof(status), "join internet ROOM PASSKEY"); return ctl_result(false); }
+		ctl_powersave_before_session();
+		NS_setInternet(argv[2], argv[3]);
+		status[0] = '\0';
+		NC_arm(NS_ROLE_CLIENT, NULL);
+		NS_setInternet(NULL, NULL);
+		return ctl_result(NS_isArmed());
+	}
+
 	if (!strcmp(cmd, "host")) {
 		bool adhoc = !strcmp(arg, "adhoc");
 		bool cable = !strcmp(arg, "cable");
 		if (!adhoc && !cable && strcmp(arg, "wifi")) {
-			snprintf(status, sizeof(status), "host wifi|adhoc|cable");
+			snprintf(status, sizeof(status), "host wifi|adhoc|cable|internet");
 			return ctl_result(false);
 		}
 		if (NS_isArmed()) {
@@ -876,6 +924,17 @@ int NC_ctlMain(int argc, char* argv[]) {
 			c->instanced = (NS_InstMode)v;
 			NS_settingsSave();
 			snprintf(status, sizeof(status), "instanced=%d", v);
+			return ctl_result(true);
+		}
+		if ((!strcmp(arg, "rendezvous") || !strcmp(arg, "stun")) && argc >= 3) {
+			const char* v = argv[2];
+			if (strspn(v, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-:") != strlen(v)) {
+				snprintf(status, sizeof(status), "%s takes HOST:PORT", arg);
+				return ctl_result(false);
+			}
+			snprintf(!strcmp(arg, "stun") ? c->stun : c->rendezvous, 128, "%.127s", v);
+			NS_settingsSave();
+			snprintf(status, sizeof(status), "%s=%s", arg, v);
 			return ctl_result(true);
 		}
 		if (!strcmp(arg, "nickname")) {

@@ -260,6 +260,10 @@ typedef struct {
 	 * Empty means the device's model name. Printable ASCII, no '='. */
 	char        nickname[NS_NICK_LEN];
 	NS_Protocol host_protocol;  /* what Host offers */
+	/* Internet play: the rendezvous server (HOST:PORT) that introduces two
+	 * devices, and the STUN server each asks for its public address. */
+	char        rendezvous[128];
+	char        stun[128];
 } NS_Settings;
 
 NS_Settings* NS_settings(void);   /* live, mutable; call NS_settingsSave after */
@@ -395,6 +399,16 @@ const char* NS_compatLastPeer(void);
 /* Client: compare manifests with the host. Returns the number of compatibility
  * fallbacks selected on both devices, or -1 on failure. */
 int NS_compatSync(const char* host_ip, char* err, int errlen);
+/* The same two halves on a stream that is already connected - LAN TCP, or
+ * the encrypted internet path (internet.c). Neither closes fd. */
+void NS_compatServeFd(int fd, const char* peer_label);
+int  NS_compatSyncFd(int fd, char* err, int errlen);
+
+/* Internet play. The next NS_arm writes an internet session (transport=enet,
+ * this room and passkey, the rendezvous and STUN settings) when these are
+ * set; NULL clears them. NS_internetArming reports what is set. */
+void NS_setInternet(const char* room, const char* passkey);
+bool NS_internetArming(char* room, int room_len, char* passkey, int passkey_len);
 
 /* --- discovery ---------------------------------------------------------- */
 

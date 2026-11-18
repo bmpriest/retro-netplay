@@ -15,12 +15,17 @@
  *   transport=enet       use this; anything else leaves netlink on TCP
  *   inet_passkey=XXXXXXXX  8 of UDLRABXY (required)
  *   inet_room=NNNN       part of the session id both sides must agree
- *   inet_peer=A.B.C.D:P  the peer's address (a guest must have one; a host
- *                        with one knocks on it so its NAT lets the guest in)
- *   inet_peer_file=PATH  or wait for "A.B.C.D P" to appear there - the
- *                        rendezvous server's job, stood in for by test scripts
+ *   inet_rendezvous=HOST:PORT  find the peer through tools/rendezvous: offer
+ *                        this device's candidates (STUN mapping, interface
+ *                        addresses), get the peer's, punch to all of them
+ *   inet_purpose=WORD    which pairing of the room ("game", the default, or
+ *                        "broker" for the app's arming exchange)
+ *   inet_token=HEX       lets a host take its own room back (default: random)
+ *   inet_peer=A.B.C.D:P  or a fixed peer address (a host with one knocks on
+ *                        it so its NAT lets the guest in)
+ *   inet_peer_file=PATH  or wait for "A.B.C.D P" to appear there (tests)
  *   inet_stun=HOST:PORT  ask a STUN server what this socket looks like from
- *                        the internet and log it ("inet: stun mapped A P")
+ *                        the internet ("inet: stun mapped A P")
  *   inet_port=P          local port (default: netlink's port for a host, any
  *                        for a guest)
  */
@@ -51,6 +56,10 @@ bool Inet_sendDatagram(const void* data, size_t len);
  * session keys. The socket (and its NAT mapping) stays for the next
  * Inet_connect. */
 void Inet_disconnect(void);
+
+/* Why the last Inet_connect failed, for the player ("passkey refused", "no
+ * host is waiting in that room", ...); empty when it did not say. */
+const char* Inet_lastError(void);
 
 /* At NetLink_stop: everything, socket included. */
 void Inet_shutdown(void);

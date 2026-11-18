@@ -4,7 +4,7 @@
  * holds a room for a host and swaps the two devices' address candidates, then
  * they punch through to each other themselves (shim/inet.c).
  *
- *   rendezvous [-p PORT] [-v]          (default port 55440, TCP)
+ *   rendezvous [-p PORT] [-v] [-d]     (default port 55440, TCP; -d detaches)
  *
  * Protocol, text lines over TCP, one exchange per connection:
  *   client: NETPLAY-RDV 1
@@ -173,11 +173,20 @@ static void line(Conn* c, char* l) {
 }
 
 int main(int argc, char** argv) {
-	int port = 55440;
+	int port = 55440, detach = 0;
 	for (int i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "-p") && i + 1 < argc) port = atoi(argv[++i]);
 		else if (!strcmp(argv[i], "-v")) verbose = 1;
-		else { fprintf(stderr, "usage: %s [-p PORT] [-v]\n", argv[0]); return 2; }
+		else if (!strcmp(argv[i], "-d")) detach = 1;
+		else { fprintf(stderr, "usage: %s [-p PORT] [-v] [-d]\n", argv[0]); return 2; }
+	}
+	if (detach) {
+		/* Its own session, so the shell that started it can go. */
+		pid_t pid = fork();
+		if (pid < 0) { perror("fork"); return 1; }
+		if (pid > 0) return 0;
+		setsid();
+		signal(SIGHUP, SIG_IGN);
 	}
 	signal(SIGPIPE, SIG_IGN);
 	int ls = socket(AF_INET, SOCK_STREAM, 0);

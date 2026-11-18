@@ -1,0 +1,92 @@
+/*
+ * internet - the app's half of internet play. See internet.h.
+ */
+#include "internet.h"
+#include "netsetup.h"
+#include "../shim/inet.h"
+#include "../shim/pipe.h"
+
+#include <pthread.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+static void configure(const char* room, const char* passkey, const char* port) {
+	Inet_configure("transport", "enet");
+	Inet_configure("inet_room", room);
+	Inet_configure("inet_passkey", passkey);
+	Inet_configure("inet_purpose", "broker");
+	Inet_configure("inet_port", port);
+	Inet_configure("inet_rendezvous", NS_settings()->rendezvous);
+	Inet_configure("inet_stun", NS_settings()->stun[0] ? NS_settings()->stun : "stun.cloudflare.com:3478");
+}
+
+bool NI_generate(char room[5], char passkey[9]) {
+	return np_generate_room(room) == 0 && np_generate_passkey(passkey) == 0;
+}
+
+int NI_joinSync(const char* room, const char* passkey, char* err, int errlen) {
+	if (!NS_settings()->rendezvous[0]) {
+		snprintf(err, errlen, "no rendezvous server set (ctl set rendezvous HOST:PORT)");
+		return -1;
+	}
+	configure(room, passkey, "0");
+	if (!Inet_enabled()) { snprintf(err, errlen, "the passkey is 8 of UDLRABXY"); return -1; }
+	volatile bool running = true;
+	int fd = -1;
+	/* A host re-registers its room between pairing windows; a join that
+	 * lands in that gap finds no room and simply tries again. */
+	for (int attempt = 0; attempt < 3 && fd < 0; attempt++) {
+		fd = Inet_connect(false, 0, NULL, &running);
+		const char* why = Inet_lastError();
+		if (fd < 0 && why && (!strcmp(why, "passkey refused") || !strcmp(why, "room locked"))) break;
+		if (fd < 0) sleep(1);
+	}
+	if (fd < 0) {
+		const char* why = Inet_lastError();
+		snprintf(err, errlen, "%s", why && *why ? why : "could not reach the host");
+		Inet_shutdown();
+		return -1;
+	}
+	int selected = NS_compatSyncFd(fd, err, errlen);
+	close(fd);
+	Inet_shutdown();
+	return selected;
+}
+
+static volatile bool serving;
+static pthread_t serve_thread;
+static bool serve_started;
+
+static void* serve_loop(void* arg) {
+	(void)arg;
+	while (serving) {
+		int fd = Inet_connect(true, NI_BROKER_PORT, NULL, &serving);
+		if (fd < 0) { if (serving) sleep(1); continue; }
+		NS_compatServeFd(fd, "internet guest");
+		close(fd);
+		Inet_disconnect();
+	}
+	Inet_shutdown();
+	return NULL;
+}
+
+bool NI_serveStart(const char* room, const char* passkey) {
+	if (serve_started) return true;
+	if (!NS_settings()->rendezvous[0]) return false;
+	char port[8];
+	snprintf(port, sizeof(port), "%d", NI_BROKER_PORT);
+	configure(room, passkey, port);
+	if (!Inet_enabled()) return false;
+	serving = true;
+	if (pthread_create(&serve_thread, NULL, serve_loop, NULL) != 0) { serving = false; return false; }
+	serve_started = true;
+	return true;
+}
+
+void NI_serveStop(void) {
+	if (!serve_started) return;
+	serving = false;
+	pthread_join(serve_thread, NULL);
+	serve_started = false;
+}

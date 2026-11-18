@@ -60,9 +60,18 @@ ifneq (,$(SDKPREFIX))
 INCDIR  += -I$(SDKPREFIX)/include
 endif
 
+# Internet play: the app's join and the broker's serving run over the shim's
+# encrypted transport (inet.c on ENet, sealed by pipe.c). Only these two
+# link it; the quick menu and the cable daemon do not.
+INTERNET_SOURCE = internet.c ../shim/inet.c ../shim/pipe.c ../shim/enet_unix.c \
+           ../shim/vendor/monocypher/monocypher.c \
+           $(addprefix ../shim/vendor/enet/,callbacks.c compress.c host.c list.c packet.c peer.c protocol.c)
+INCDIR  += -I../shim -I../shim/vendor/enet/include
+SOURCE  += $(INTERNET_SOURCE)
+
 BIN      = ../bin/$(PLATFORM)
 ifeq (spruce,$(FIRMWARE))
-SOURCE   = spruce/engine.c control.c netsetup.c cableproto.c engines.c
+SOURCE   = spruce/engine.c control.c netsetup.c cableproto.c engines.c $(INTERNET_SOURCE)
 BIN      = ../bin/spruce/$(SPRUCE_RUNTIME_PLATFORM)
 FIRMWARE_FLAGS = -DNETPLAY_SPRUCE
 endif
@@ -75,12 +84,12 @@ endif
 ifeq (nextui,$(FIRMWARE))
 LDFLAGS += -lmsettings
 endif
-LDFLAGS += -lsamplerate -lzip
+LDFLAGS += -lsamplerate -lzip -lpthread
 
 # The detached broker links netsetup.c for discovery/compatibility logic but no
 # frontend, audio, settings-library or archive APIs. Keep its idle process truly
 # small instead of loading the setup app's entire SDL/GLES dependency graph.
-BROKER_LDFLAGS = $(filter -L%,$(LDFLAGS)) -ldl
+BROKER_LDFLAGS = $(filter -L%,$(LDFLAGS)) -ldl -lpthread
 
 PRODUCT = $(BIN)/$(TARGET)
 BROKER_PRODUCT = $(BIN)/$(BROKER_TARGET)
@@ -96,7 +105,7 @@ else
 	$(CROSS_COMPILE)gcc $(SOURCE) -o $(PRODUCT) $(CFLAGS) $(LDFLAGS)
 endif
 	@echo "built $(PRODUCT)"
-	$(CROSS_COMPILE)gcc broker.c netsetup.c cableproto.c engines.c -o $(BROKER_PRODUCT) $(CFLAGS) $(BROKER_LDFLAGS)
+	$(CROSS_COMPILE)gcc broker.c netsetup.c cableproto.c engines.c $(INTERNET_SOURCE) -o $(BROKER_PRODUCT) $(CFLAGS) $(BROKER_LDFLAGS)
 	@echo "built $(BROKER_PRODUCT)"
 	$(CROSS_COMPILE)gcc wifi-ps.c -o $(WIFIPS_PRODUCT) -O2 -s -Wall -std=gnu99
 	@echo "built $(WIFIPS_PRODUCT)"

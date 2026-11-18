@@ -49,3 +49,4 @@ shim/test/relcheck
 shim/test/relcheck-aarch64
 testing/results/internet/
 tools/rendezvous/rendezvous
+tools/rendezvous/rendezvous-aarch64

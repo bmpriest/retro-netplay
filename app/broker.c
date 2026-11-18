@@ -8,6 +8,7 @@
  */
 
 #include "netsetup.h"
+#include "internet.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -92,7 +93,29 @@ int main(int argc, char* argv[]) {
 	NS_announceHotspot(session.network[0] ? session.network : NULL,
 	                   session.psk[0] ? session.psk : NULL);
 	NS_announceStart(NS_MODE_NETPLAY);
-	if (!NS_compatServeStart()) {
+
+	/* An internet session's guest arrives through the rendezvous server and
+	 * the encrypted path, not on the LAN listener. */
+	char room[8] = "", passkey[16] = "", line[256], session_path[600];
+	snprintf(session_path, sizeof(session_path), "%s/session", NS_statePath());
+	FILE* sf = fopen(session_path, "r");
+	if (sf) {
+		while (fgets(line, sizeof(line), sf)) {
+			line[strcspn(line, "\r\n")] = '\0';
+			if (!strncmp(line, "inet_room=", 10)) snprintf(room, sizeof(room), "%.4s", line + 10);
+			else if (!strncmp(line, "inet_passkey=", 13)) snprintf(passkey, sizeof(passkey), "%.8s", line + 13);
+		}
+		fclose(sf);
+	}
+	bool internet = room[0] && passkey[0];
+	if (internet) {
+		if (!NI_serveStart(room, passkey)) {
+			fprintf(stderr, "netplay broker could not serve room %s over the internet\n", room);
+			remove(pid_path);
+			return 1;
+		}
+		fprintf(stderr, "netplay broker serving internet room %s\n", room);
+	} else if (!NS_compatServeStart()) {
 		fprintf(stderr, "netplay broker could not open compatibility listener\n");
 		remove(pid_path);
 		return 1;
@@ -103,7 +126,7 @@ int main(int argc, char* argv[]) {
 	while (!stopping) {
 		if (!NS_isArmed()) break;
 		NS_announceTick();
-		NS_compatServeTick();
+		if (!internet) NS_compatServeTick();
 		NS_inviteTick();
 		/* Read only when someone opens Netplay.pak mid-session, so a few
 		 * seconds stale is fine; each refresh shells out to iw/pidof. */
@@ -111,7 +134,8 @@ int main(int argc, char* argv[]) {
 		usleep(100 * 1000);
 	}
 
-	NS_compatServeStop();
+	if (internet) NI_serveStop();
+	else NS_compatServeStop();
 	NS_announceStop();
 	remove(status_path);
 	remove(pid_path);

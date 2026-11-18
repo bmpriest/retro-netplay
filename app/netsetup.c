@@ -844,6 +844,13 @@ void NS_settingsLoad(void) {
 			NS_sanitizeNickname(ns_set.nickname);
 			continue;
 		}
+		if (!strcmp(k, "rendezvous") || !strcmp(k, "stun")) {
+			/* host:port only - the value lands in the session file. */
+			char* dst = !strcmp(k, "stun") ? ns_set.stun : ns_set.rendezvous;
+			if (strspn(eq + 1, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-:") == strlen(eq + 1))
+				snprintf(dst, 128, "%.127s", eq + 1);
+			continue;
+		}
 
 		if      (!strcmp(k, "share_cores"))   ns_set.share_cores = v != 0;
 		else if (!strcmp(k, "compatibility_cores")) ns_set.compatibility_cores = v != 0;
@@ -912,6 +919,8 @@ void NS_settingsSave(void) {
 	fprintf(f, "quick_menu_keys=%s\n", ns_set.quick_keys);
 	fprintf(f, "quick_menu_label=%s\n", ns_set.quick_label);
 	fprintf(f, "nickname=%s\n", ns_set.nickname);
+	fprintf(f, "rendezvous=%s\n", ns_set.rendezvous);
+	fprintf(f, "stun=%s\n", ns_set.stun);
 	fprintf(f, "host_protocol=%d\n", (int)ns_set.host_protocol);
 	fprintf(f, "instanced=%d\n",     (int)ns_set.instanced);
 	for (int i = 0; i < NS_INST_CORES; i++)
@@ -2236,12 +2245,21 @@ void NS_compatServeTick(void) {
 	core_socket_deadline(fd, CORE_SERVE_IO_MS);
 	char peer_ip[NS_IP_LEN] = "";
 	inet_ntop(AF_INET, &peer.sin_addr, peer_ip, sizeof(peer_ip));
+	NS_compatServeFd(fd, peer_ip);
+	close(fd);
+}
+
+/* The host's half of the exchange on a connected stream - a LAN connection
+ * accepted above, or an internet guest's through the encrypted path. `peer`
+ * names it; a second peer while one is admitted is turned away BUSY. Does
+ * not close fd. */
+void NS_compatServeFd(int fd, const char* peer_ip) {
+	core_socket_deadline(fd, CORE_SERVE_IO_MS);
 	if (core_last_peer[0] && strcmp(core_last_peer, peer_ip)) {
 		uint32_t busy[5] = { htonl(CORE_BUSY), 0, 0, 0, 0 };
 		io_all_to(fd, busy, sizeof(busy), true, CORE_SERVE_IO_MS);
 		ns_log("core compatibility negotiation: %s rejected BUSY; admitted peer is %s\n",
 		       peer_ip, core_last_peer);
-		close(fd);
 		return;
 	}
 
@@ -2260,7 +2278,6 @@ void NS_compatServeTick(void) {
 	    !send_manifest_to(fd, mine, n, CORE_SERVE_IO_MS)) {
 		ns_log("core compatibility negotiation: manifest failed "
 		       "(peer %s went quiet or spoke nonsense)\n", peer_ip);
-		close(fd);
 		return;
 	}
 	snprintf(core_last_peer, sizeof(core_last_peer), "%s", peer_ip);
@@ -2273,8 +2290,6 @@ void NS_compatServeTick(void) {
 		ns_log("core compatibility negotiation: %d fallback(s) selected\n", selected);
 	settle_link_options(true);
 	settle_engines();
-
-	close(fd);
 }
 
 //////////////////////////////////////////////////////////////////////////////
@@ -2315,6 +2330,18 @@ int NS_compatSync(const char* host_ip, char* err, int errlen) {
 		}
 		sleep(2);
 	}
+	int selected = NS_compatSyncFd(fd, err, errlen);
+	close(fd);
+	return selected;
+}
+
+/* The guest's half of the exchange on a connected stream - TCP to a LAN
+ * host, or the encrypted path to an internet one. Does not close fd. */
+int NS_compatSyncFd(int fd, char* err, int errlen) {
+	NS_CoreInfo mine[NS_MAX_MANIFEST];
+	int n = NS_coreManifest(mine, NS_MAX_MANIFEST);
+	if (n <= 0) { snprintf(err, errlen, "no cores found locally"); return -1; }
+	core_socket_deadline(fd, CORE_IO_MS);
 
 	NS_CoreInfo theirs[NS_MAX_MANIFEST];
 	bool peer_compat_enabled = false;
@@ -2322,7 +2349,6 @@ int NS_compatSync(const char* host_ip, char* err, int errlen) {
 	uint32_t peer_instanced = 0;
 	engine_choice[0] = engine_hints[0] = '\0';   /* a guest sends no decision */
 	if (!send_manifest_to(fd, mine, n, CORE_IO_MS)) {
-		close(fd);
 		snprintf(err, errlen, "manifest exchange failed");
 		return -1;
 	}
@@ -2330,12 +2356,10 @@ int NS_compatSync(const char* host_ip, char* err, int errlen) {
 	                       &peer_compat_enabled, &peer_force_compatibility,
 	                       &peer_instanced);
 	if (tn == -2) {
-		close(fd);
 		snprintf(err, errlen, "host is busy with another guest");
 		return -1;
 	}
 	if (tn < 0) {
-		close(fd);
 		snprintf(err, errlen, "manifest exchange failed");
 		return -1;
 	}
@@ -2355,8 +2379,6 @@ int NS_compatSync(const char* host_ip, char* err, int errlen) {
 		snprintf(err, errlen, "cannot write the session's cores");
 		selected = -1;
 	}
-
-	close(fd);
 
 	if (selected >= 0)
 		ns_log("core compatibility negotiation: %d fallback(s) selected\n", selected);
@@ -3177,6 +3199,21 @@ bool NS_probeRetroArch(const char* ip, int timeout_ms) {
 	return listening;
 }
 
+static struct { bool on; char room[8], passkey[16]; } inet_arm;
+
+void NS_setInternet(const char* room, const char* passkey) {
+	inet_arm.on = room && passkey;
+	snprintf(inet_arm.room, sizeof(inet_arm.room), "%.4s", room ? room : "");
+	snprintf(inet_arm.passkey, sizeof(inet_arm.passkey), "%.8s", passkey ? passkey : "");
+}
+
+bool NS_internetArming(char* room, int room_len, char* passkey, int passkey_len) {
+	if (!inet_arm.on) return false;
+	if (room) snprintf(room, room_len, "%s", inet_arm.room);
+	if (passkey) snprintf(passkey, passkey_len, "%s", inet_arm.passkey);
+	return true;
+}
+
 bool NS_arm(NS_Role role, const char* peer_ip, char* err, int errlen) {
 	char path[512];
 	NS_Protocol protocol = arm_protocol;
@@ -3307,6 +3344,16 @@ bool NS_arm(NS_Role role, const char* peer_ip, char* err, int errlen) {
 			if (cores[i].compat_available) fprintf(f, "compat_core.%s=1\n", cores[i].core);
 	}
 
+	if (inet_arm.on) {
+		/* Internet session: the game pairs through the rendezvous server and
+		 * the encrypted path (shim/inet.c); the broker's join used the same
+		 * room under purpose "broker". */
+		fprintf(f, "transport=enet\ninet_room=%s\ninet_passkey=%s\ninet_purpose=game\n",
+		        inet_arm.room, inet_arm.passkey);
+		fprintf(f, "inet_rendezvous=%s\n", NS_settings()->rendezvous);
+		fprintf(f, "inet_stun=%s\n", NS_settings()->stun[0] ? NS_settings()->stun : "stun.cloudflare.com:3478");
+	}
+
 	if (role == NS_ROLE_HOST) {
 		fprintf(f, "role=host\nport=55437\n");
 		/* Host side of both link cores. Written unconditionally: an override for
@@ -3314,6 +3361,9 @@ bool NS_arm(NS_Role role, const char* peer_ip, char* err, int errlen) {
 		 * read these are the ones the shim puts in link mode anyway. */
 		fprintf(f, "option.gambatte_gb_link_mode=Network Server\n");
 		fprintf(f, "option.gambatte_gb_link_network_port=56400\n");
+	} else if (!peer_ip) {
+		/* An internet guest has no address to dial: the rendezvous finds it. */
+		fprintf(f, "role=client\nport=55437\n");
 	} else {
 		fprintf(f, "role=client\nport=55437\npeer=%s\n", peer_ip);
 		fprintf(f, "option.gambatte_gb_link_mode=Network Client\n");

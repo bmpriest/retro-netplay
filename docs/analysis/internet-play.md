@@ -175,6 +175,43 @@ between them (key exchange, address candidates) until they connect directly.
 It holds no state beyond live rooms. This replaces the LAN broadcast (55438)
 for internet sessions; LAN play keeps broadcast.
 
+**Built (2026-11-17): `tools/rendezvous/rendezvous.c`.** Simpler than the
+above: it never relays key exchange messages, only address candidates. Text
+lines over TCP (default port 55440), one exchange per connection:
+
+    client: NETPLAY-RDV 1 / HOST <room> <purpose> <token> | JOIN <room> <purpose>
+            CAND <ipv4> <port> (1-4) / END
+    host  <- OK waiting, then PEER ... END when a guest arrives
+    guest <- PEER ... END at once, or ERR noroom | taken | full | bad
+
+Each device offers its own candidates: its STUN mapping (asked from the
+session's UDP socket) and its interface addresses (VPN tunnels skipped). The
+server needs only to be reachable and never sees game traffic or the passkey.
+The guest sends HELLO to every candidate, the host knocks on every one, and
+the path whose handshake answers first is kept - the LAN candidate is what
+pairs two devices behind one router, which does not hairpin UDP. A host keeps
+its room held for as long as it serves, registering again every 25 s (the
+new registration replaces the old before the old closes, so there is no gap,
+and the STUN refresh keeps its mapping alive); a guest retries a missing room
+for 15 s. One room carries two pairings: purpose `broker` for arming and
+`game` for each game.
+
+**Arming over the internet (app).** `ctl host internet` generates the room
+and passkey on the device and arms; its broker serves the core manifest
+exchange to internet guests over inet (UDP 55439, `app/internet.c`) instead of
+the LAN listener. `ctl join internet ROOM PASSKEY` runs the same exchange
+(`NS_compatSyncFd`) over the encrypted path. Both write `transport=enet`,
+`inet_room`, `inet_passkey`, `inet_rendezvous` and `inet_stun` into the session
+for the game, which pairs again under purpose `game`. Settings:
+`ctl set rendezvous HOST:PORT`, `ctl set stun HOST:PORT` (default Cloudflare).
+
+First run (house WiFi host, cellular guest, server on the host Brick reached
+over Tailscale only for the TCP registration): the guest armed in 6.6 s,
+punching to the host's public address; RCR then played in sync (55 fps,
+8-9% stalls, delay 11-20) and Tetris linked (3368 link exchanges, 140 paired
+checkpoints agreed, 11-12% stalls, delay 10-15). Not yet over the path:
+invitations and the session-end signal, which still go to a LAN address.
+
 **STUN: required, can be public.** Each device asks a STUN server what address
 the internet sees it as. Testing uses the free public ones -
 `stun.l.google.com:19302` (and `stun1`-`stun4`) and `stun.cloudflare.com:3478`
@@ -546,8 +583,9 @@ retransmitted bytes, and time to complete a state transfer, from both devices.
 2. Transport interface in `netlink.c` (`lan` as today), then KCP and ENet
    behind it, run through `delaylink`.
 3. Broker, session end and invitations onto the reliable channel.
-4. Rendezvous server (rooms, relay of opaque messages, caps), STUN, and ICE via
-   libjuice. First across two real networks.
+4. Rendezvous server and STUN (done: own candidates and punch, no libjuice);
+   app and broker arm over it (done). Left: invitations and session end over
+   the path, a public deployment, caps.
 5. Host over Internet / Join over Internet entries, room and passkey screens.
 6. The matrix runs; tune; pick the default transport.
 7. TURN fallback; link-derived rollback delay; IPv6.
