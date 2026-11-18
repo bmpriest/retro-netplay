@@ -383,13 +383,44 @@ round: the shim asks on the first frame an input is late, so most requests
 were for inputs still in flight. What stalls now is cellular jitter beyond
 a 150 ms delay - a matter for the delay and for rollback, not the transport.
 
+**The 5 s silence was a deadlock, not ENet.** netlink's worker blocks writing
+into its stream and reads only between writes, and the bridge blocked
+writing ENet's deliveries into the same socketpair the other way. Small
+frames fill a unix socket's buffer fast (each costs ~1 KB of it), so with
+both directions full each side waited on the other until a 5 s write timeout
+dropped the session. The bridge now queues and never blocks. A flood test in
+`shim/test/inet.sh` (3000 link packets each way in one frame) reproduces the
+old failure's exact log signature and passes with the fix. Over inet an
+authenticated datagram also counts as the peer being alive, and ENet's own
+peer timeout (now 15 s) is what ends a session whose link is really gone.
+ENet's retransmission backoff itself has no cap without editing ENet; with
+inputs off the stream and the deadlock gone it has not mattered since.
+
+**Three games over cellular with every fix (2026-11-17).** No session
+dropped; all checkpoints agreed.
+
+| game | delay played | fps | stalls (host / guest) | longest |
+|---|---|---|---|---|
+| Street Fighter II | 9 frames, 150 ms | 52.8 | 14.0% / 11.9% | 61 |
+| Streets of Rage 2 | 10 frames, 167 ms | 53.5 | 12.5% / 10.4% | 47 |
+| River City Ransom | 20 frames, 333 ms | 56.7 | 6.3% / 4.7% | 41 |
+
+River City Ransom's 20 frames is the handshake's doing, not the link's: each
+side times three round trips and takes the maximum, and both adopt the
+higher proposal. The guest's three were 135, 135 and 314 ms, so one spike
+set 333 ms of lag for the whole session. Its low stall share is that lag,
+not a better link. The other two measured 110-149 ms at most and chose 8-10.
+
 Next, in order:
-3. ENet's retransmission bounds for the stream (initial round trip, the
-   backoff cap) set from the measured link; then the silence timeout, which
-   should not fire before ENet itself gives up.
-4. The same game again on cellular, then Street Fighter II and Streets of
-   Rage 2, with the input delay played reported beside fps.
-5. The broker's exchange (55439) over the same path, so arming needs no
+1. The delay rule, for internet sessions: more round trips (10-20 over a
+   second or two) and a high percentile rather than the maximum, and a way
+   for the delay to come down during play once the link shows it can - a
+   single spike must not cost a session 300 ms of lag.
+2. What stalls at delay 9-10 is cellular jitter beyond the delay. The shim
+   asks for an input on the first frame it is late, so most of the ~100-200
+   requests a session were for inputs still in flight; asking a few frames
+   later would cut them. Rollback is the real answer to the rest.
+3. The broker's exchange (55439) over the same path, so arming needs no
    Tailscale; then a real rendezvous server.
 A second carrier and a second house network remain owed: one pair of
 networks is one data point.
