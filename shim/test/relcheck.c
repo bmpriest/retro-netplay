@@ -35,6 +35,7 @@
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
+#include <netdb.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -375,12 +376,98 @@ static void handle_datagram(const uint8_t* in, size_t n) {
 	}
 }
 
+/* -------- hole punching -------- */
+
+static struct sockaddr_in stun_server;
+
+/* Ask a STUN server (RFC 5389 Binding) what this socket looks like from the
+ * internet, and print it for the test script. */
+static int stun_mapped(const char* spec) {
+	char host[256];
+	const char* port = "3478";
+	snprintf(host, sizeof(host), "%s", spec);
+	char* colon = strrchr(host, ':');
+	if (colon) { *colon = '\0'; port = colon + 1; }
+	struct addrinfo hints = { .ai_family = AF_INET, .ai_socktype = SOCK_DGRAM }, *res;
+	if (getaddrinfo(host, port, &hints, &res)) { printf("stun: cannot resolve %s\n", spec); return -1; }
+	memcpy(&stun_server, res->ai_addr, sizeof(stun_server));
+	freeaddrinfo(res);
+	uint8_t req[20] = { 0x00, 0x01, 0x00, 0x00, 0x21, 0x12, 0xA4, 0x42 };
+	np_random(req + 8, 12);
+	for (int attempt = 0; attempt < 6; attempt++) {
+		sendto(sock, req, sizeof(req), 0, (struct sockaddr*)&stun_server, sizeof(stun_server));
+		double end = now_ms() + 500;
+		while (now_ms() < end) {
+			struct pollfd pf = { sock, POLLIN, 0 };
+			if (poll(&pf, 1, 50) <= 0) continue;
+			uint8_t b[512];
+			ssize_t n = recv(sock, b, sizeof(b), 0);
+			if (n < 32 || b[0] != 0x01 || b[1] != 0x01 || memcmp(b + 8, req + 8, 12)) continue;
+			size_t len = (size_t)(b[2] << 8 | b[3]), off = 20;
+			while (off + 12 <= 20 + len && off + 12 <= (size_t)n) {
+				unsigned type = b[off] << 8 | b[off + 1], alen = b[off + 2] << 8 | b[off + 3];
+				if (type == 0x0020 && alen >= 8 && b[off + 5] == 0x01) {
+					unsigned p = (unsigned)(b[off + 6] << 8 | b[off + 7]) ^ 0x2112;
+					uint32_t a = ((uint32_t)b[off + 8] << 24 | (uint32_t)b[off + 9] << 16 |
+					              (uint32_t)b[off + 10] << 8 | b[off + 11]) ^ 0x2112A442u;
+					printf("stun: mapped %u.%u.%u.%u %u\n", a >> 24, (a >> 16) & 255, (a >> 8) & 255, a & 255, p);
+					return 0;
+				}
+				off += 4 + ((alen + 3) & ~3u);
+			}
+		}
+	}
+	printf("stun: no answer from %s\n", spec);
+	return -1;
+}
+
+/* Wait for "ADDRESS PORT" in path: the peer's public address, written by the
+ * test script once both sides have printed theirs. */
+static int wait_peer_file(const char* path, struct sockaddr_in* out) {
+	double end = now_ms() + 120000;
+	while (now_ms() < end) {
+		FILE* f = fopen(path, "r");
+		char a[64];
+		unsigned p;
+		if (f) {
+			int ok = fscanf(f, "%63s %u", a, &p) == 2;
+			fclose(f);
+			if (ok) {
+				memset(out, 0, sizeof(*out));
+				out->sin_family = AF_INET;
+				out->sin_port = htons((uint16_t)p);
+				if (inet_pton(AF_INET, a, &out->sin_addr) == 1) {
+					printf("punch: peer at %s %u\n", a, p);
+					return 0;
+				}
+			}
+		}
+		usleep(100000);
+	}
+	printf("punch: no peer address in %s\n", path);
+	return -1;
+}
+
 /* The pipe's handshake on the bare socket, before either library runs. */
 static int pair(void) {
 	uint8_t sid[] = "room 0000";
 	if (np_init(&pipe_, is_host ? NP_HOST : NP_GUEST, "UDLRABXY", sid, sizeof(sid) - 1, 0)) return -1;
 	uint8_t msg[NP_HANDSHAKE_MAX], in[MTU + 64], plain[MTU + 64];
-	double end = now_ms() + 30000, resend = 0;
+
+	/* Hole punching (RC_STUN, RC_PEER_FILE): learn our public address from
+	 * this socket, wait for the peer's to be written to the file (the test
+	 * script plays rendezvous), then both send at once so each router has
+	 * an outgoing packet to match the other's against. */
+	struct sockaddr_in punch;
+	int punching = 0;
+	if (getenv("RC_STUN") && stun_mapped(getenv("RC_STUN"))) return -1;
+	if (getenv("RC_PEER_FILE")) {
+		if (wait_peer_file(getenv("RC_PEER_FILE"), &punch)) return -1;
+		punching = 1;
+		if (!is_host) peer = punch;
+	}
+
+	double end = now_ms() + 30000, resend = 0, next_punch = 0;
 	if (!is_host) np_start(&pipe_, msg);
 	while (pipe_.state != NP_ESTABLISHED && now_ms() < end) {
 		if (!is_host && now_ms() >= resend) {
@@ -388,12 +475,21 @@ static int pair(void) {
 			if (mn) sendto(sock, msg, mn, 0, (struct sockaddr*)&peer, sizeof(peer));
 			resend = now_ms() + 250;
 		}
+		if (is_host && punching && pipe_.state == NP_WAITING && now_ms() >= next_punch) {
+			/* Not a pipe message: the guest drops it; its job is to open our NAT. */
+			static const uint8_t knock = 0xEE;
+			sendto(sock, &knock, 1, 0, (struct sockaddr*)&punch, sizeof(punch));
+			next_punch = now_ms() + 200;
+		}
 		struct pollfd pf = { sock, POLLIN, 0 };
 		if (poll(&pf, 1, 50) <= 0) continue;
 		struct sockaddr_in from;
 		socklen_t fl = sizeof(from);
 		ssize_t r = recvfrom(sock, in, sizeof(in), 0, (struct sockaddr*)&from, &fl);
 		if (r <= 0) continue;
+		/* A late STUN answer (type 0x0101) could pass for a HELLO's first
+		 * two bytes; nothing from the STUN server is for the pipe. */
+		if (from.sin_addr.s_addr == stun_server.sin_addr.s_addr && from.sin_port == stun_server.sin_port) continue;
 		size_t rn = 0;
 		int m = np_recv(&pipe_, in, (size_t)r, plain, sizeof(plain), msg, &rn);
 		if (is_host && rn) peer = from;   /* the host learns where the guest is */
