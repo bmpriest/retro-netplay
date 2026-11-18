@@ -649,8 +649,9 @@ int NC_ctlMain(int argc, char* argv[]) {
 	if (!strcmp(cmd, "sync")) {
 		/* Joining settles the builds and armGBA's link options once. Option
 		 * files edited after that (a test writing armGBA.opt) need it again
-		 * before the game opens. The host's broker answers at any time. */
-		char path[512], line[256], peer[64] = "";
+		 * before the game opens. The host's broker answers at any time - over
+		 * the internet through the same room, which it keeps serving. */
+		char path[512], line[256], peer[64] = "", room[8] = "", passkey[16] = "";
 		bool client = false;
 		snprintf(path, sizeof(path), "%s/session", NS_statePath());
 		FILE* f = fopen(path, "r");
@@ -659,15 +660,19 @@ int NC_ctlMain(int argc, char* argv[]) {
 				line[strcspn(line, "\r\n")] = '\0';
 				if (!strcmp(line, "role=client")) client = true;
 				else if (!strncmp(line, "peer=", 5)) snprintf(peer, sizeof(peer), "%s", line + 5);
+				else if (!strncmp(line, "inet_room=", 10)) snprintf(room, sizeof(room), "%s", line + 10);
+				else if (!strncmp(line, "inet_passkey=", 13)) snprintf(passkey, sizeof(passkey), "%s", line + 13);
 			}
 			fclose(f);
 		}
-		if (!client || !peer[0]) {
+		bool internet = room[0] && passkey[0];
+		if (!client || (!peer[0] && !internet)) {
 			snprintf(status, sizeof(status), "sync needs a joined session");
 			return ctl_result(false);
 		}
 		char cerr[128] = "";
-		int selected = NS_compatSync(peer, cerr, sizeof(cerr));
+		int selected = internet ? NI_joinSync(room, passkey, cerr, sizeof(cerr))
+		                        : NS_compatSync(peer, cerr, sizeof(cerr));
 		if (selected < 0) {
 			snprintf(status, sizeof(status), "%s", cerr);
 			return ctl_result(false);
