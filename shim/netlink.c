@@ -593,6 +593,17 @@ static void handle_udp_payload(const uint8_t* buf, size_t n) {
 	memcpy(&token, buf + 4, 4);
 	if (ntohl(magic) != UDP_MAGIC || ntohl(token) != nl.my_udp_token)
 		return;
+	if (nl.inet) {
+		/* Over inet the pipe has authenticated this datagram, so the peer is
+		 * alive even while ENet is still retrying something on the stream;
+		 * a stream that is really gone ends with ENet's own timeout, which
+		 * closes it. Without this, one reliable packet in retransmission
+		 * backoff silenced the stream past TIMEOUT_MS and dropped a session
+		 * whose inputs were flowing fine. */
+		pthread_mutex_lock(&nl.lock);
+		gettimeofday(&nl.last_rx, NULL);
+		pthread_mutex_unlock(&nl.lock);
+	}
 	uint8_t cmd = buf[8];
 	unsigned count = buf[9];
 	if ((cmd != CMD_INPUT && cmd != CMD_HASH && cmd != CMD_INPUT_REQUEST) ||

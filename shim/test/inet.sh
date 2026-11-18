@@ -37,15 +37,15 @@ if [ -n "${NETEM:-}" ]; then
 	ip link set lo up || exit 3
 	tc qdisc add dev lo root netem $NETEM || exit 3
 fi
-printf 'role=host\nport=%s\nmode=netplay\ninput_delay=8\ntransport=enet\ninet_passkey=UDLRABXY\ninet_room=4821\n' \
-	"$P_PORT" > "$P_OUT/$P_LABEL-host.session"
-printf 'role=client\nport=%s\nmode=netplay\ninput_delay=8\ntransport=enet\ninet_passkey=%s\ninet_room=4821\ninet_peer=127.0.0.1:%s\n' \
-	"$P_PORT" "$P_KEY" "$P_PORT" > "$P_OUT/$P_LABEL-client.session"
-HARNESS_BUTTONS=17 NETPLAY_REAL_CORE="$P_OUT/fake_libretro.so" NETPLAY_SESSION="$P_OUT/$P_LABEL-host.session" \
+printf 'role=host\nport=%s\nmode=%s\ninput_delay=8\ntransport=enet\ninet_passkey=UDLRABXY\ninet_room=4821\n' \
+	"$P_PORT" "${P_MODE:-netplay}" > "$P_OUT/$P_LABEL-host.session"
+printf 'role=client\nport=%s\nmode=%s\ninput_delay=8\ntransport=enet\ninet_passkey=%s\ninet_room=4821\ninet_peer=127.0.0.1:%s\n' \
+	"$P_PORT" "${P_MODE:-netplay}" "$P_KEY" "$P_PORT" > "$P_OUT/$P_LABEL-client.session"
+env $P_ENV HARNESS_BUTTONS=17 NETPLAY_REAL_CORE="$P_OUT/fake_libretro.so" NETPLAY_SESSION="$P_OUT/$P_LABEL-host.session" \
 	"$P_OUT/harness" "$P_SHIM" "$P_FRAMES" "$P_FRAME_MS" > "$P_OUT/$P_LABEL-host.log" 2>&1 &
 h=$!
 sleep 0.5
-HARNESS_BUTTONS=34 NETPLAY_REAL_CORE="$P_OUT/fake_libretro.so" NETPLAY_SESSION="$P_OUT/$P_LABEL-client.session" \
+env $P_ENV HARNESS_BUTTONS=34 NETPLAY_REAL_CORE="$P_OUT/fake_libretro.so" NETPLAY_SESSION="$P_OUT/$P_LABEL-client.session" \
 	"$P_OUT/harness" "$P_SHIM" "$P_FRAMES" "$P_FRAME_MS" > "$P_OUT/$P_LABEL-client.log" 2>&1 &
 c=$!
 wait $h; wait $c
@@ -56,7 +56,7 @@ pair() { # <label> <guest passkey> <frames> [netem spec]
 	NETEM=${4:-} ${4:+unshare -rn} sh "$OUT/pair.sh"
 	PORT=$((PORT + 2))
 }
-export P_LABEL P_KEY P_FRAMES P_OUT P_SHIM P_PORT P_FRAME_MS NETEM
+export P_LABEL P_KEY P_FRAMES P_OUT P_SHIM P_PORT P_FRAME_MS NETEM P_MODE P_ENV
 
 fail=0
 say() { if [ "$1" -eq 0 ]; then echo "  ok   $2"; else echo "  FAIL $2"; fail=1; fi; }
@@ -78,6 +78,17 @@ say $? "inputs crossed as sealed datagrams outside ENet ($dg out/in on the guest
 pair wrong UDLRABXX 300
 grep -q 'passkey refused' "$OUT/wrong-client.log"; say $? "a wrong passkey is refused"
 ! grep -q 'connected over ENet' "$OUT/wrong-host.log" "$OUT/wrong-client.log"; say $? "and nothing connects"
+
+# Both directions full of small frames at once: each side's core puts 3000
+# link packets on the stream in one frame and waits there for the other's.
+# The bridge used to block writing into netlink's stream while netlink's
+# worker blocked writing into it the other way - a deadlock that only a 5 s
+# write timeout broke, dropping the session (cellular, 2026-11-17).
+P_MODE=link P_ENV="FAKE_CORE_BURST=3000 FAKE_CORE_BURST_WAIT=1" pair flood UDLRABXY 200
+P_MODE= P_ENV=
+done_both=$(grep -l "core:burst_wait_done got=3000" "$OUT/flood-host.log" "$OUT/flood-client.log" | wc -l)
+[ "$done_both" -eq 2 ] && ! grep -q "peer lost: \(silence timeout\|input resend failed\|protocol send failed\)" "$OUT/flood-host.log" "$OUT/flood-client.log"
+say $? "3000 packets each way at once all arrive, with no stalled-write drop"
 
 # Burst loss, the shape cellular showed: netem's Gilbert model, ~10% lost in
 # runs of ~11 packets, plus 40 ms each way. Bursts longer than the 8 entries

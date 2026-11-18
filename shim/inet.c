@@ -335,6 +335,11 @@ static bool enet_connect(bool host, volatile bool* running) {
 		int r = enet_host_service(in.host, &ev, 50);
 		if (r > 0 && ev.type == ENET_EVENT_TYPE_CONNECT) {
 			in.peer = ev.peer;
+			/* netlink counts the peer alive while its datagrams arrive, so a
+			 * reliable packet ENet is still retrying does not end the session;
+			 * a link that is really gone is ENet's to notice. 15 s, not ENet's
+			 * default 30, so a dead peer frees the device in reasonable time. */
+			enet_peer_timeout(in.peer, 0, 5000, 15000);
 			char fp[3];
 			np_fingerprint(&in.pipe, fp);
 			inet_log("connected over ENet, fingerprint %s\n", fp);
@@ -346,19 +351,43 @@ static bool enet_connect(bool host, volatile bool* running) {
 	return false;
 }
 
-static bool write_stream(const uint8_t* p, size_t n) {
-	double end = now_ms() + 5000;
-	while (n) {
-		ssize_t w = send(in.stream, p, n, MSG_NOSIGNAL);
-		if (w > 0) { p += w; n -= (size_t)w; continue; }
+/* What ENet delivered and netlink has not read yet. The bridge never blocks
+ * writing into the stream: netlink's worker also blocks writing into it, and
+ * reads only between writes, so a bridge that waited for it to read while it
+ * waited for the bridge to read deadlocked until one write gave up. Small
+ * frames fill a unix socket's buffer fast (each costs ~1 KB of it), and on
+ * cellular this was a 5 s stall that dropped the session (2026-11-17). */
+static struct { uint8_t* buf; size_t len, cap; } toward_netlink;
+#define TOWARD_NETLINK_MAX (16u << 20)   /* netlink has stopped reading */
+
+static bool queue_toward_netlink(const uint8_t* p, size_t n) {
+	if (toward_netlink.len + n > TOWARD_NETLINK_MAX) return false;
+	if (toward_netlink.len + n > toward_netlink.cap) {
+		size_t cap = toward_netlink.cap ? toward_netlink.cap : 65536;
+		while (cap < toward_netlink.len + n) cap *= 2;
+		uint8_t* b = realloc(toward_netlink.buf, cap);
+		if (!b) return false;
+		toward_netlink.buf = b;
+		toward_netlink.cap = cap;
+	}
+	memcpy(toward_netlink.buf + toward_netlink.len, p, n);
+	toward_netlink.len += n;
+	return true;
+}
+
+/* Write as much as the stream takes now, without waiting. */
+static bool flush_toward_netlink(void) {
+	size_t done = 0;
+	while (done < toward_netlink.len) {
+		ssize_t w = send(in.stream, toward_netlink.buf + done, toward_netlink.len - done,
+		                 MSG_NOSIGNAL | MSG_DONTWAIT);
+		if (w > 0) { done += (size_t)w; continue; }
 		if (w < 0 && errno == EINTR) continue;
-		if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) && now_ms() < end) {
-			struct pollfd pf = { in.stream, POLLOUT, 0 };
-			poll(&pf, 1, 10);
-			continue;
-		}
+		if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
 		return false;
 	}
+	memmove(toward_netlink.buf, toward_netlink.buf + done, toward_netlink.len - done);
+	toward_netlink.len -= done;
 	return true;
 }
 
@@ -366,9 +395,14 @@ static bool write_stream(const uint8_t* p, size_t n) {
 static void* bridge(void* arg) {
 	(void)arg;
 	const char* why = "stopped";
+	toward_netlink.len = 0;
 	while (in.bridge_run) {
-		struct pollfd pf[2] = { { in.stream, POLLIN, 0 }, { in.host->socket, POLLIN, 0 } };
+		struct pollfd pf[2] = {
+			{ in.stream, (short)(POLLIN | (toward_netlink.len ? POLLOUT : 0)), 0 },
+			{ in.host->socket, POLLIN, 0 },
+		};
 		poll(pf, 2, 10);
+		if (toward_netlink.len && !flush_toward_netlink()) { why = "netlink's end of the stream failed"; break; }
 		if (pf[0].revents & (POLLIN | POLLHUP | POLLERR)) {
 			uint8_t buf[16384];
 			ssize_t n = recv(in.stream, buf, sizeof(buf), MSG_DONTWAIT);
@@ -384,9 +418,9 @@ static void* bridge(void* arg) {
 		bool gone = false;
 		while ((r = enet_host_service(in.host, &ev, 0)) > 0) {
 			if (ev.type == ENET_EVENT_TYPE_RECEIVE) {
-				bool ok = write_stream(ev.packet->data, ev.packet->dataLength);
+				bool ok = queue_toward_netlink(ev.packet->data, ev.packet->dataLength);
 				enet_packet_destroy(ev.packet);
-				if (!ok) { why = "netlink stopped reading"; gone = true; break; }
+				if (!ok) { why = "netlink stopped reading (16 MB waiting)"; gone = true; break; }
 			} else if (ev.type == ENET_EVENT_TYPE_DISCONNECT) {
 				why = "the peer disconnected (or ENet timed it out)";
 				in.peer = NULL;
@@ -396,6 +430,7 @@ static void* bridge(void* arg) {
 		}
 		if (r < 0) { why = "ENet service failed"; gone = true; }
 		if (gone) break;
+		if (toward_netlink.len && !flush_toward_netlink()) { why = "netlink's end of the stream failed"; break; }
 		enet_host_flush(in.host);
 	}
 	if (in.peer) {
