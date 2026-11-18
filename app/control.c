@@ -457,7 +457,8 @@ int NC_nudgeMain(void) {
  *   --ctl join IP | adhoc | discover [SECONDS] [--protocol auto|linkplay|retroarch]
  *   --ctl host internet          a room and passkey are made and printed
  *   --ctl join internet ROOM PASSKEY
- *   --ctl set rendezvous|stun HOST:PORT   servers for internet play
+ *   --ctl set rendezvous HOST:PORT|URL    rendezvous (TCP server, or http(s):// Worker)
+ *   --ctl set stun HOST:PORT              STUN server for internet play
  *   --ctl set nickname NAME      shown to the other player; "" for the model name
  *   --ctl set host_protocol linkplay|retroarch
  *   --ctl end
@@ -928,8 +929,8 @@ int NC_ctlMain(int argc, char* argv[]) {
 		}
 		if ((!strcmp(arg, "rendezvous") || !strcmp(arg, "stun")) && argc >= 3) {
 			const char* v = argv[2];
-			if (strspn(v, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-:") != strlen(v)) {
-				snprintf(status, sizeof(status), "%s takes HOST:PORT", arg);
+			if (strspn(v, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-:/") != strlen(v)) {
+				snprintf(status, sizeof(status), "%s takes HOST:PORT or a URL", arg);
 				return ctl_result(false);
 			}
 			snprintf(!strcmp(arg, "stun") ? c->stun : c->rendezvous, 128, "%.127s", v);

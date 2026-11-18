@@ -1,0 +1,18 @@
+# Netplay's rendezvous server as a Cloudflare Worker (see README.md).
+name = "netplay-rendezvous"
+main = "src/index.js"
+compatibility_date = "2025-09-01"
+
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "Room"
+
+[[durable_objects.bindings]]
+name = "LIMITS"
+class_name = "Limiter"
+
+# SQLite-backed classes are the kind the Workers free plan offers. Neither
+# class stores anything: a room lives in memory until it is used or lapses.
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Room", "Limiter"]

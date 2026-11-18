@@ -847,7 +847,7 @@ void NS_settingsLoad(void) {
 		if (!strcmp(k, "rendezvous") || !strcmp(k, "stun")) {
 			/* host:port only - the value lands in the session file. */
 			char* dst = !strcmp(k, "stun") ? ns_set.stun : ns_set.rendezvous;
-			if (strspn(eq + 1, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-:") == strlen(eq + 1))
+			if (strspn(eq + 1, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-:/") == strlen(eq + 1))
 				snprintf(dst, 128, "%.127s", eq + 1);
 			continue;
 		}

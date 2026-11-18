@@ -16,6 +16,7 @@
 #include "pipe.h"
 
 #include <arpa/inet.h>
+#include <dlfcn.h>
 #include <enet/enet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -286,6 +287,215 @@ static bool read_line(int fd, char* line, size_t cap, double deadline, volatile 
 	return false;
 }
 
+/* The registration a device sends: who it is and its candidates, asked
+ * afresh each time - a host's refresh also keeps its NAT mapping alive and
+ * notices if it moved. Returns its length, 0 with no candidate. */
+static int rdv_message(bool host, int fd, char* msg, size_t cap) {
+	struct sockaddr_in mine[4];
+	int nm = own_candidates(fd, mine, 4);
+	if (!nm) return 0;
+	int len = host ? snprintf(msg, cap, "NETPLAY-RDV 1\nHOST %s %s %s\n", in.room, in.purpose, in.token)
+	               : snprintf(msg, cap, "NETPLAY-RDV 1\nJOIN %s %s\n", in.room, in.purpose);
+	for (int i = 0; i < nm; i++) {
+		char a[INET_ADDRSTRLEN];
+		inet_ntop(AF_INET, &mine[i].sin_addr, a, sizeof(a));
+		len += snprintf(msg + len, cap - (size_t)len, "CAND %s %u\n", a, ntohs(mine[i].sin_port));
+	}
+	len += snprintf(msg + len, cap - (size_t)len, "END\n");
+	return len;
+}
+
+/* --- The rendezvous over HTTP (tools/rendezvous/worker) ------------------
+ * https:// goes through the system's libcurl when there is one (loaded at
+ * run time: not every firmware ships it); http:// through the few lines
+ * below. Either way: POST the registration, the answer is the body. */
+
+typedef void CURL;
+#define CURLOPT_WRITEDATA        10001
+#define CURLOPT_URL              10002
+#define CURLOPT_POSTFIELDS       10015
+#define CURLOPT_HTTPHEADER       10023
+#define CURLOPT_CAINFO           10065
+#define CURLOPT_POSTFIELDSIZE       60
+#define CURLOPT_NOPROGRESS          43
+#define CURLOPT_NOSIGNAL            99
+#define CURLOPT_TIMEOUT_MS         155
+#define CURLOPT_WRITEFUNCTION    20011
+#define CURLOPT_XFERINFOFUNCTION 20219
+#define CURLOPT_XFERINFODATA     10057
+struct curl_slist;
+static struct {
+	bool tried;
+	CURL* (*init)(void);
+	int (*setopt)(CURL*, int, ...);
+	int (*perform)(CURL*);
+	void (*cleanup)(CURL*);
+	struct curl_slist* (*slist_append)(struct curl_slist*, const char*);
+	void (*slist_free)(struct curl_slist*);
+} curl;
+
+static bool curl_load(void) {
+	if (curl.tried) return curl.perform != NULL;
+	curl.tried = true;
+	void* h = dlopen("libcurl.so.4", RTLD_NOW);
+	if (!h) h = dlopen("libcurl.so", RTLD_NOW);
+	if (!h) return false;
+	curl.init = (CURL* (*)(void))dlsym(h, "curl_easy_init");
+	curl.setopt = (int (*)(CURL*, int, ...))dlsym(h, "curl_easy_setopt");
+	curl.cleanup = (void (*)(CURL*))dlsym(h, "curl_easy_cleanup");
+	curl.slist_append = (struct curl_slist* (*)(struct curl_slist*, const char*))dlsym(h, "curl_slist_append");
+	curl.slist_free = (void (*)(struct curl_slist*))dlsym(h, "curl_slist_free_all");
+	curl.perform = (int (*)(CURL*))dlsym(h, "curl_easy_perform");
+	if (!curl.init || !curl.setopt || !curl.cleanup || !curl.slist_append || !curl.slist_free) curl.perform = NULL;
+	return curl.perform != NULL;
+}
+
+typedef struct { char* buf; size_t cap, len; volatile bool* running; } HttpOut;
+
+static size_t curl_write(char* p, size_t size, size_t n, void* user) {
+	HttpOut* o = user;
+	size_t total = size * n, room = o->cap - 1 - o->len;
+	memcpy(o->buf + o->len, p, total < room ? total : room);
+	o->len += total < room ? total : room;
+	o->buf[o->len] = '\0';
+	return total;
+}
+
+static int curl_progress(void* user, long long a, long long b, long long c, long long d) {
+	(void)a; (void)b; (void)c; (void)d;
+	return *((HttpOut*)user)->running ? 0 : 1;   /* nonzero aborts */
+}
+
+/* POST body to url; the response body lands in out. Returns its length, -1
+ * when the server could not be reached. */
+static int http_post(const char* url, const char* body, int len, char* out, size_t cap,
+                     int timeout_ms, volatile bool* running) {
+	HttpOut o = { out, cap, 0, running };
+	out[0] = '\0';
+	if (!strncmp(url, "https://", 8)) {
+		if (!curl_load()) { inet_log("rendezvous: https needs libcurl, which this device lacks\n"); return -1; }
+		CURL* c = curl.init();
+		if (!c) return -1;
+		struct curl_slist* hdr = curl.slist_append(NULL, "Content-Type: text/plain");
+		curl.setopt(c, CURLOPT_URL, url);
+		curl.setopt(c, CURLOPT_POSTFIELDS, body);
+		curl.setopt(c, CURLOPT_POSTFIELDSIZE, (long)len);
+		curl.setopt(c, CURLOPT_HTTPHEADER, hdr);
+		curl.setopt(c, CURLOPT_WRITEFUNCTION, curl_write);
+		curl.setopt(c, CURLOPT_WRITEDATA, &o);
+		curl.setopt(c, CURLOPT_NOSIGNAL, 1L);
+		curl.setopt(c, CURLOPT_TIMEOUT_MS, (long)timeout_ms);
+		curl.setopt(c, CURLOPT_NOPROGRESS, 0L);
+		curl.setopt(c, CURLOPT_XFERINFOFUNCTION, curl_progress);
+		curl.setopt(c, CURLOPT_XFERINFODATA, &o);
+		/* Firmwares keep their CA bundle in different places. */
+		static const char* bundles[] = { "/etc/ssl/certs/ca-certificates.crt", "/etc/ssl/cert.pem",
+		                                 "/etc/pki/tls/certs/ca-bundle.crt", NULL };
+		for (int i = 0; bundles[i]; i++)
+			if (access(bundles[i], R_OK) == 0) { curl.setopt(c, CURLOPT_CAINFO, bundles[i]); break; }
+		int rc = curl.perform(c);
+		curl.cleanup(c);
+		curl.slist_free(hdr);
+		if (rc != 0) { inet_log("rendezvous: %s: curl error %d\n", url, rc); return -1; }
+		return (int)o.len;
+	}
+
+	/* http://HOST[:PORT]/PATH, HTTP/1.0 so the answer is never chunked. */
+	if (strncmp(url, "http://", 7)) return -1;
+	char hostport[128], host[128], path[128] = "/";
+	const char* slash = strchr(url + 7, '/');
+	snprintf(hostport, sizeof(hostport), "%.*s", slash ? (int)(slash - url - 7) : (int)strlen(url + 7), url + 7);
+	if (slash) snprintf(path, sizeof(path), "%s", slash);
+	snprintf(host, sizeof(host), "%s", hostport);
+	const char* port = "80";
+	char* colon = strrchr(host, ':');
+	if (colon) { *colon = '\0'; port = colon + 1; }
+	struct addrinfo hints = { .ai_family = AF_INET, .ai_socktype = SOCK_STREAM }, *res;
+	if (getaddrinfo(host, port, &hints, &res)) { inet_log("rendezvous: cannot resolve %s\n", host); return -1; }
+	int s = socket(AF_INET, SOCK_STREAM, 0);
+	struct timeval tv = { 5, 0 };
+	if (s >= 0) setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+	if (s < 0 || connect(s, res->ai_addr, res->ai_addrlen) != 0) {
+		freeaddrinfo(res);
+		if (s >= 0) close(s);
+		return -1;
+	}
+	freeaddrinfo(res);
+	char req[1024];
+	int n = snprintf(req, sizeof(req), "POST %s HTTP/1.0\r\nHost: %s\r\nContent-Type: text/plain\r\n"
+	                 "Content-Length: %d\r\nUser-Agent: netplay\r\n\r\n%.*s", path, hostport, len, len, body);
+	if (n <= 0 || n >= (int)sizeof(req) || send(s, req, (size_t)n, MSG_NOSIGNAL) != n) { close(s); return -1; }
+	char raw[2048];
+	size_t got = 0;
+	double deadline = now_ms() + timeout_ms;
+	while (*running && now_ms() < deadline && got < sizeof(raw) - 1) {
+		struct pollfd pf = { s, POLLIN, 0 };
+		if (poll(&pf, 1, 100) <= 0) continue;
+		ssize_t r = recv(s, raw + got, sizeof(raw) - 1 - got, 0);
+		if (r <= 0) break;
+		got += (size_t)r;
+	}
+	close(s);
+	raw[got] = '\0';
+	char* b = strstr(raw, "\r\n\r\n");
+	if (!b) return -1;
+	snprintf(out, cap, "%s", b + 4);
+	return (int)strlen(out);
+}
+
+/* The rendezvous over HTTP: a host's request is held until a guest comes
+ * or the server says WAIT, and it asks again at once; a guest retries a
+ * missing room for RDV_JOIN_MS. Same results as rendezvous(). */
+static int rendezvous_http(bool host, int fd, struct sockaddr_in* peers, int max, volatile bool* running) {
+	double join_end = now_ms() + 15000;
+	bool held = false;
+	char url[160];
+	snprintf(url, sizeof(url), "%s%s", in.rendezvous, strstr(in.rendezvous + 8, "/") ? "" : "/v1/rdv");
+	while (*running) {
+		char msg[512], out[1024];
+		int len = rdv_message(host, fd, msg, sizeof(msg));
+		if (len <= 0) return -1;
+		int got = http_post(url, msg, len, out, sizeof(out), host ? 40000 : 10000, running);
+		if (got < 0) {
+			if (!*running) return -1;
+			inet_log("rendezvous: cannot reach %s\n", in.rendezvous);
+			set_error("cannot reach the rendezvous server");
+			return -1;
+		}
+		int n = 0;
+		bool again = false;
+		char* save = NULL;
+		for (char* line = strtok_r(out, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+			char ip[64];
+			unsigned p;
+			if (!strcmp(line, "WAIT")) {
+				if (!held) inet_log("rendezvous: room %s/%s held\n", in.room, in.purpose);
+				held = again = true;
+				break;
+			}
+			if (!strncmp(line, "ERR", 3)) {
+				bool noroom = strstr(line, "noroom") != NULL;
+				if (!host && noroom && now_ms() < join_end) { again = true; usleep(1000 * 1000); break; }
+				inet_log("rendezvous: %s (room %s/%s)\n", line, in.room, in.purpose);
+				set_error(noroom ? "no host is waiting in that room"
+				          : strstr(line, "taken") ? "that room is taken"
+				          : strstr(line, "busy") ? "too many tries; wait a minute" : "the rendezvous server refused");
+				return strstr(line, "taken") ? -2 : -1;
+			}
+			if (sscanf(line, "PEER %63s %u", ip, &p) == 2 && n < max && p && p < 65536) {
+				memset(&peers[n], 0, sizeof(peers[n]));
+				peers[n].sin_family = AF_INET;
+				peers[n].sin_port = htons((uint16_t)p);
+				if (inet_pton(AF_INET, ip, &peers[n].sin_addr) == 1) n++;
+				continue;
+			}
+			if (!strcmp(line, "END")) return n;
+		}
+		if (!again) return -1;
+	}
+	return -1;
+}
+
 /* One registration with the rendezvous server: connect, send who we are and
  * our candidates. Returns the connected socket, or -1. */
 static int rdv_register(bool host, int fd) {
@@ -312,20 +522,9 @@ static int rdv_register(bool host, int fd) {
 	}
 	freeaddrinfo(res);
 
-	/* Asked afresh each time: a host's refresh also keeps its NAT mapping
-	 * alive and notices if it moved. */
-	struct sockaddr_in mine[4];
-	int nm = own_candidates(fd, mine, 4);
 	char msg[512];
-	int len = host ? snprintf(msg, sizeof(msg), "NETPLAY-RDV 1\nHOST %s %s %s\n", in.room, in.purpose, in.token)
-	               : snprintf(msg, sizeof(msg), "NETPLAY-RDV 1\nJOIN %s %s\n", in.room, in.purpose);
-	for (int i = 0; i < nm; i++) {
-		char a[INET_ADDRSTRLEN];
-		inet_ntop(AF_INET, &mine[i].sin_addr, a, sizeof(a));
-		len += snprintf(msg + len, sizeof(msg) - (size_t)len, "CAND %s %u\n", a, ntohs(mine[i].sin_port));
-	}
-	len += snprintf(msg + len, sizeof(msg) - (size_t)len, "END\n");
-	if (!nm || send(s, msg, (size_t)len, MSG_NOSIGNAL) != len) { close(s); return -1; }
+	int len = rdv_message(host, fd, msg, sizeof(msg));
+	if (len <= 0 || send(s, msg, (size_t)len, MSG_NOSIGNAL) != len) { close(s); return -1; }
 	return s;
 }
 
@@ -338,6 +537,8 @@ static int rdv_register(bool host, int fd) {
 #define RDV_REFRESH_MS 25000
 #define RDV_JOIN_MS    15000
 static int rendezvous(bool host, int fd, struct sockaddr_in* peers, int max, volatile bool* running) {
+	if (!strncmp(in.rendezvous, "http://", 7) || !strncmp(in.rendezvous, "https://", 8))
+		return rendezvous_http(host, fd, peers, max, running);
 	int s = -1, n = 0;
 	double join_end = now_ms() + RDV_JOIN_MS;
 	bool held = false;

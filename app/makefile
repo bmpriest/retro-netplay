@@ -84,7 +84,7 @@ endif
 ifeq (nextui,$(FIRMWARE))
 LDFLAGS += -lmsettings
 endif
-LDFLAGS += -lsamplerate -lzip -lpthread
+LDFLAGS += -lsamplerate -lzip -lpthread -ldl
 
 # The detached broker links netsetup.c for discovery/compatibility logic but no
 # frontend, audio, settings-library or archive APIs. Keep its idle process truly

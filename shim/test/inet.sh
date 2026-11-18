@@ -100,6 +100,25 @@ case "$late" in *"ERR noroom"*) r=0 ;; *) r=1 ;; esac
 say $r "a later join of the same room finds no host waiting (${late:-no answer})"
 kill $RPID 2>/dev/null || true
 
+# The same through the Cloudflare Worker version, run locally by wrangler
+# (tools/rendezvous/worker; skipped until its npm install has been done).
+WDIR=../../tools/rendezvous/worker
+if [ -x "$WDIR/node_modules/.bin/wrangler" ]; then
+	WPORT=$((PORT + 600))
+	(cd "$WDIR" && exec node_modules/.bin/wrangler dev --port $WPORT --ip 127.0.0.1) > "$OUT/worker.log" 2>&1 &
+	WPID=$!
+	for i in $(seq 60); do curl -s "http://127.0.0.1:$WPORT/" >/dev/null 2>&1 && break; sleep 0.5; done
+	P_EXTRA="inet_rendezvous=http://127.0.0.1:$WPORT\ninet_purpose=game\n" pair worker UDLRABXY 600
+	P_EXTRA=
+	grep -q 'connected over ENet' "$OUT/worker-client.log" && grep -q "core:ports p0=17 p1=34" "$OUT/worker-client.log"
+	say $? "paired through the Worker rendezvous (HTTP) and played"
+	# wrangler's runtime (workerd) is its child and outlives it otherwise.
+	for c in $(ps -eo pid,ppid | awk -v p=$WPID '$2==p {print $1}'); do kill $c 2>/dev/null || true; done
+	kill $WPID 2>/dev/null || true
+else
+	echo "  skip the Worker rendezvous (npm install in tools/rendezvous/worker)"
+fi
+
 pair wrong UDLRABXX 300
 grep -q 'passkey refused' "$OUT/wrong-client.log"; say $? "a wrong passkey is refused"
 ! grep -q 'connected over ENet' "$OUT/wrong-host.log" "$OUT/wrong-client.log"; say $? "and nothing connects"
