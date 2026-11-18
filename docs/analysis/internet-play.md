@@ -282,8 +282,8 @@ control on protected inputs and control (control p50 208 ms during a
 transfer, against 191 idle) but collapsed its throughput: 700 KB in 25 s, and
 4.4 MB did not finish in 120 s.
 
-The two best so far, four runs each (the spread is the result - single runs
-mislead):
+The two best on that profile, four runs each (the spread is the result -
+single runs mislead; and see below: real cellular ranked them the other way):
 
 | | 14 KB | 700 KB | 4.4 MB | wire | control during transfers, p50 / max | inputs lost |
 |---|---|---|---|---|---|---|
@@ -312,8 +312,40 @@ delta only (the shim's block deltas already cut Crash Team Racing's resync to
 never whole - so control is not stuck behind them. Inputs stay outside the
 reliable library, which is what kept them intact once KCP's flooding stopped.
 
-Next: KCP window 32 and 128, interval 20; ENet with chunks of 32 KB and a
-retransmit floor; then the same matrix on a real cellular link.
+**On a real cellular link the order reverses (later the same day).** The
+purple Brick on the phone's hotspot (cellular, 172.56.x, its NAT one mapping
+per socket for every destination) and the other on house WiFi
+(158.120.39.141), paired by a hole punch of our own: each side asked
+Cloudflare's STUN server from its relcheck socket, the test script handed
+each the other's address (`relpair.sh ... punch`), both sent at once. It
+connected directly on every attempt, 7 of 7, with no relay. Idle round trip
+115 ms median. Three runs each:
+
+| | 14 KB | 700 KB | 4.4 MB | wire | control during transfers, p50 / max | inputs lost |
+|---|---|---|---|---|---|---|
+| ENet: 64 KB chunks | 0.13-0.14 s | 1.6-2.4 s | 11.7-13.1 s | 1.24-1.26x | 218-226 / 625-1457 ms | none |
+| KCP: window 64, congestion control off, no fast resend, 64 KB chunks | 0.14-0.20 s | 2.2-6.9 s | 15-36 s | 1.24-1.32x | 136-354 / 620-2466 ms | none |
+
+ENet with chunked states is faster, steadier from run to run, and its control
+messages wait less in the worst case; KCP's control median is sometimes lower.
+Nothing was lost in either. A 4.4 MB state in about 12 s is ENet's 64 KB
+protocol window over this round trip, so its throughput ceiling is now the
+window, not the link.
+
+**delaylink misranked them.** Its per-packet exponential jitter with no
+overtaking makes every burst wait for its slowest packet and swings the round
+trip far more than this cellular link did (105-380 ms against 115 ms with a
+p95 near 150), which punished ENet's timers hardest. It is still the right
+tool for checking that things work at a high round trip with no phone; it is
+not yet a tuning tool. Before ranking anything on it again, its jitter needs
+modelling on measured paths (bursts and slow drift, not independent
+per-packet draws) and checking against a run like this one.
+
+Next: ENet as the reliable channel to wire into `netlink.c` first, with
+states chunked by its queue; on cellular, ENet with 32 and 128 KB chunks and
+KCP with window 128; a cellular run with real games once the shim speaks it;
+a second carrier and a second house network, since one pair of networks is
+one data point.
 
 ## Rollback over the internet
 
