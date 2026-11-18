@@ -7,6 +7,9 @@
 # menu step waits for its screen, so a lost press stops the test instead of
 # ending in two 1-P races.
 
+# NextUI: armGBA.pak with the ROM in its "(armGBA)" folder, and Link Mode set
+# before arming - on the host, `ctl.sh core-option armgba_link_mode together`
+# (joining agrees it into both sessions).
 all:WAIT_FOR devbridge 30000
 #spruce all:TRM sh {helpers}/spruce-core.sh set GBA "Mario Kart - Super Circuit (USA).zip" armgba
 #spruce all:TRM sh {helpers}/armgba-setup.sh together
@@ -15,9 +18,11 @@ all:WAIT_FOR devbridge 30000
 # Together before either device opens the game: armGBA reads them only then.
 #spruce guest:TRM sh {helpers}/ctl.sh sync
 #spruce all:TRM sh {helpers}/check.sh armgba together
-host:OPEN_GAME GBA "Game Boy Advance (GBA)/Mario Kart - Super Circuit (USA).zip"
+host:OPEN_GAME armGBA "Game Boy Advance (armGBA)/Mario Kart - Super Circuit (USA).zip" # not-spruce
+#spruce host:OPEN_GAME GBA "Game Boy Advance (GBA)/Mario Kart - Super Circuit (USA).zip"
 WAIT 3000
-guest:OPEN_GAME GBA "Game Boy Advance (GBA)/Mario Kart - Super Circuit (USA).zip"
+guest:OPEN_GAME armGBA "Game Boy Advance (armGBA)/Mario Kart - Super Circuit (USA).zip" # not-spruce
+#spruce guest:OPEN_GAME GBA "Game Boy Advance (GBA)/Mario Kart - Super Circuit (USA).zip"
 all:WAIT_FOR game 30000
 # The game opened in the agreed mode (and, Together, on this device's own
 # console with the cores agreeing): stop here, not after the race, if not.

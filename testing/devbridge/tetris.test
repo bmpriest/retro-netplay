@@ -40,7 +40,7 @@ WAIT 9000
 # by one lit box: less than the cursor blink, so this check cannot tell them
 # apart. MARIO VS. LUIGI below is what proves the link.
 host:VERIFY_WAIT {host_refs}/tetris-music.png 20000 threshold=5
-guest:VERIFY_WAIT {guest_refs}/tetris-music.png 20000 threshold=5
+guest:VERIFY_WAIT {guest_refs}/tetris-music-guest.png 20000 threshold=5
 
 # Pressed until the VS screen shows, so one lost press does not end the test.
 host:VERIFY_UNTIL {host_refs}/tetris-vs-host.png 24000 every=4000 threshold=5 :: sh {helpers}/keys.sh start:0.3:0
