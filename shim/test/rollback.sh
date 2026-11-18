@@ -98,7 +98,7 @@ run() { # <label> <shaped 0|1> <input_delay> <host lines> <client lines> <env>
 		netem="delay ${DELAY_MS}ms ${JITTER_MS}ms loss ${LOSS}%"
 	fi
 	PAIR_LABEL=$label PAIR_DELAY=$3 PAIR_HOST_LINES=$4 PAIR_CLIENT_LINES=$5 PAIR_ENV=$6 \
-	PAIR_OUT=$OUT PAIR_SHIM=$SHIM PAIR_PORT=$PORT PAIR_FRAMES=$FRAMES PAIR_FRAME_MS=$FRAME_MS \
+	PAIR_OUT=$OUT PAIR_SHIM=$SHIM PAIR_PORT=$PORT PAIR_FRAMES=${RUN_FRAMES:-$FRAMES} PAIR_FRAME_MS=$FRAME_MS \
 	NETEM=$netem $wrap sh "$OUT/pair.sh"
 	PORT=$((PORT + 2))
 }
@@ -109,7 +109,11 @@ run lockstep  1 "$LOCKSTEP_DELAY" "" "" ""
 run short     1 2 "" "" ""
 run rollback  1 "$LOCKSTEP_DELAY" "$RB" "$RB" ""
 run one-sided 0 3 "$RB" "" ""
-run inexact   1 "$LOCKSTEP_DELAY" "$RB" "$RB" "FAKE_LOAD_RESETS=1"
+# Twice the frames: rollback ends near frame 1700 here, and the claim below
+# needs a check after that; at the default length whether one landed before
+# the run stopped was luck ("0 checks", three times on 2026-11-17).
+RUN_FRAMES=$((FRAMES * 2)) run inexact 1 "$LOCKSTEP_DELAY" "$RB" "$RB" "FAKE_LOAD_RESETS=1"
+RUN_FRAMES=
 run canon     1 "$LOCKSTEP_DELAY" "$RB" "$RB" "FAKE_LOAD_RESETS=1 NETPLAY_ROLLBACK_CANON=1"
 run too-large 0 3 "$RB" "$RB" "FAKE_STATE_PAD=3000000"
 

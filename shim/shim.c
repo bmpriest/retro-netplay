@@ -360,6 +360,7 @@ static int rb_demoted;        /* it was tried this session and given up */
 static int rb_canon;          /* every frame loads the state it just saved */
 static int rb_canon_forced = -1;
 static int rb_delay = 2;      /* our proposal; both adopt the higher */
+static int rb_delay_floor = 2;  /* the session's rollback_delay */
 static int rb_delay_agreed;
 static int rb_window_max = 6;
 static int rb_budget_pct = 80;
@@ -369,6 +370,7 @@ static int rb_host_leave_pending;
 static int rb_leave_requested;
 static void rb_reset_timeline(uint32_t frame);
 static void rb_consider_offer(void);
+static void rb_delay_from_link(void);
 static void rb_leave(const char* who);
 static uint32_t rb_resync_frame(uint32_t frame);
 static void rb_report(void);
@@ -1388,7 +1390,7 @@ static int rtt_proposed_delay(void) {
 
 /* Internet sessions wait for a percentile's worth: about 1.5 s of probes. */
 #define RTT_MIN_SAMPLES_INET 12
-#define RTT_SETTLE_MS_INET   3000
+#define RTT_SETTLE_MS_INET   6000   /* 3 s settled on 2 samples of a 752 ms startup spike */
 
 static bool rtt_settled(const struct timeval* since) {
 	unsigned samples = 0;
@@ -1455,6 +1457,7 @@ static void rb_read_session(const char* path) {
 	if ((e = getenv("NETPLAY_ROLLBACK_BUDGET")) && *e) budget = atoi(e);
 	if ((e = getenv("NETPLAY_ROLLBACK_CANON")) && *e) rb_canon_forced = atoi(e) != 0;
 	rb_delay = delay >= 1 && delay <= 8 ? delay : (input_delay <= 3 ? 1 : 2);
+	rb_delay_floor = rb_delay;
 	if (window >= 1 && window <= RB_MAX_WINDOW) rb_window_max = window;
 	if (budget >= 10 && budget <= 200) rb_budget_pct = budget;
 }
@@ -2872,6 +2875,15 @@ static void netplay_handshake(void) {
 		 * set at the generation change, so it dates the connection. */
 		if (!input_delay_pinned) {
 			if (!rtt_settled(&recovery_started)) return;
+			/* Internet sessions start every connection from the floor: a
+			 * delay sized on an earlier connection's spike stayed at 20 after
+			 * a reconnect measured 112 ms (Streets of Rage 2, 2026-11-17),
+			 * because a handshake only ever raises it. */
+			if (NetLink_isInternet()) {
+				input_delay = input_delay_floor;
+				delay_change_pending = 0;
+				delay_changed_at.tv_sec = delay_changed_at.tv_usec = 0;
+			}
 			adopt_measured_delay(rtt_proposed_delay());
 		}
 		NetLinkSessionIdentity mine;
@@ -2879,6 +2891,7 @@ static void netplay_handshake(void) {
 		memcpy(mine.rom_sha256, rom_sha256, 32);
 		mine.mode = 1;
 		rb_consider_offer();
+		rb_delay_from_link();
 		if (rb_offer && !rb_demoted)
 			mine.mode |= RB_MODE_OFFER | (rb_canon ? RB_MODE_CANON : 0) |
 			             ((uint32_t)rb_delay << 16);
@@ -5796,6 +5809,10 @@ static void ra_tick(void) {
 /* Pacing reports in a row with no room to replay, or mostly waiting. */
 #define RB_POOR_REPORTS 2
 #define RB_POOR_STALL_PCT 15
+/* Internet sessions tolerate more before leaving: lockstep there stalls 8-11%
+ * of frames at about twice rollback's input delay (cellular, 2026-11-17), so
+ * rollback at 15% is still the better trade. */
+#define RB_POOR_STALL_PCT_INET 25
 
 static uint8_t* rb_slot[RB_RING];       /* state | save RAM | RTC, before that frame ran */
 static uint32_t rb_slot_frame[RB_RING];
@@ -5943,6 +5960,24 @@ static bool rb_core_skips_video(void) {
  * the identity is built: the guest is held until the host's state replaces
  * its own, and the host loads the state it sends, so the saves timed here
  * leave nothing behind on either. */
+/* Internet sessions: rollback's delay from the link, about one way of the
+ * median round trip plus a frame, so prediction covers the jitter rather than
+ * the whole trip; the session's rollback_delay (the app writes 2 for Wi-Fi)
+ * is the floor. Every connection, from that connection's measurement. */
+static void rb_delay_from_link(void) {
+	if (!NetLink_isInternet()) return;
+	rb_delay = rb_delay_floor;
+	uint32_t median = 0;
+	if (!NetLink_rttStats(&median, NULL, NULL)) return;
+	int link = (int)((median / 2 + 16700 - 1) / 16700) + 1;
+	if (link > RB_MAX_WINDOW) link = RB_MAX_WINDOW;
+	if (link > rb_delay) {
+		shim_log("rollback delay %d from the link (median round trip %u.%ums)\n",
+		         link, median / 1000, (median % 1000) / 100);
+		rb_delay = link;
+	}
+}
+
 static void rb_consider_offer(void) {
 	if (rb_probed) return;
 	rb_probed = 1;
@@ -5960,23 +5995,6 @@ static void rb_consider_offer(void) {
 			if (t < best) best = t;
 		}
 		if (!why && best > RB_SAVE_LIMIT_US) why = "a save takes too long on this device";
-		if (!why && NetLink_isInternet()) {
-			/* Over the internet the delay comes from the link: about one
-			 * way of the median round trip, plus a frame, so prediction
-			 * covers the jitter rather than the whole trip. The session's
-			 * value (the app writes 2 for Wi-Fi) stays the floor. Measured
-			 * already: this runs once the handshake's round trips settled. */
-			uint32_t median = 0;
-			if (NetLink_rttStats(&median, NULL, NULL)) {
-				int link = (int)((median / 2 + 16700 - 1) / 16700) + 1;
-				if (link > RB_MAX_WINDOW) link = RB_MAX_WINDOW;
-				if (link > rb_delay) {
-					shim_log("rollback delay %d from the link (median round trip %u.%ums)\n",
-					         link, median / 1000, (median % 1000) / 100);
-					rb_delay = link;
-				}
-			}
-		}
 		if (!why) {
 			rb_canon = rb_canon_forced >= 0 ? rb_canon_forced : rb_core_wants_canon();
 			rb_skip_video = rb_core_skips_video();
@@ -6205,7 +6223,8 @@ static void rb_report(void) {
 	         rb_stat_rollbacks, rb_stat_replayed, rb_stat_deepest, rb_stat_predicted,
 	         rb_stat_holds, window, rb_us_run, rb_us_replay, rb_us_save, rb_us_load,
 	         rb_stat_tick_max);
-	bool waiting = total && stat_stalls * 100u / total >= RB_POOR_STALL_PCT;
+	unsigned poor = NetLink_isInternet() ? RB_POOR_STALL_PCT_INET : RB_POOR_STALL_PCT;
+	bool waiting = total && stat_stalls * 100u / total >= poor;
 	if (window == 0 || waiting) {
 		if (++rb_poor_reports >= RB_POOR_REPORTS)
 			rb_request_leave(window == 0 ? "no time left in a frame to replay"
