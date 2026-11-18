@@ -27,6 +27,7 @@ echo "== netlink over ENet through the encrypted pipe"
 (cd .. && make native >/dev/null 2>&1) || { echo "  FAIL shim build"; exit 1; }
 $CC fake_core.c -o "$OUT/fake_libretro.so" -shared -fPIC -I../include -O0 -std=gnu99
 $CC harness.c   -o "$OUT/harness"          -I../include -O0 -std=gnu99 -ldl
+$CC fake_core.c -o "$OUT/gambatte_libretro.so" -shared -fPIC -I../include -O0 -std=gnu99 -DFAKE_DUAL
 SHIM=../../bin/native/netplay_shim.so
 
 # One pair, in the current network namespace or (with NETEM) a fresh one
@@ -45,11 +46,13 @@ printf 'role=client\nport=%s\nmode=%s\ninput_delay=8\ntransport=enet\ninet_passk
 	"$P_PORT" "${P_MODE:-netplay}" "$P_KEY" "$P_PORT" > "$P_OUT/$P_LABEL-client.session"
 # P_AUTO: the delay is measured, the session's value a floor - as the app writes it.
 [ -n "${P_AUTO:-}" ] && printf 'input_delay=5\ninput_delay_auto=1\n' | tee -a "$P_OUT/$P_LABEL-host.session" >> "$P_OUT/$P_LABEL-client.session"
-env $P_ENV HARNESS_BUTTONS=17 NETPLAY_REAL_CORE="$P_OUT/fake_libretro.so" NETPLAY_SESSION="$P_OUT/$P_LABEL-host.session" \
+# P_EXTRA: more session lines for both; P_CORE: another core than the fake one.
+[ -n "${P_EXTRA:-}" ] && printf '%b' "$P_EXTRA" | tee -a "$P_OUT/$P_LABEL-host.session" >> "$P_OUT/$P_LABEL-client.session"
+env $P_ENV HARNESS_BUTTONS=17 NETPLAY_REAL_CORE="$P_OUT/${P_CORE:-fake_libretro.so}" NETPLAY_SESSION="$P_OUT/$P_LABEL-host.session" \
 	"$P_OUT/harness" "$P_SHIM" "$P_FRAMES" "$P_FRAME_MS" > "$P_OUT/$P_LABEL-host.log" 2>&1 &
 h=$!
 sleep 0.5
-env $P_ENV HARNESS_BUTTONS=34 NETPLAY_REAL_CORE="$P_OUT/fake_libretro.so" NETPLAY_SESSION="$P_OUT/$P_LABEL-client.session" \
+env $P_ENV HARNESS_BUTTONS=34 NETPLAY_REAL_CORE="$P_OUT/${P_CORE:-fake_libretro.so}" NETPLAY_SESSION="$P_OUT/$P_LABEL-client.session" \
 	"$P_OUT/harness" "$P_SHIM" "$P_FRAMES" "$P_FRAME_MS" > "$P_OUT/$P_LABEL-client.log" 2>&1 &
 c=$!
 wait $h; wait $c
@@ -60,7 +63,7 @@ pair() { # <label> <guest passkey> <frames> [netem spec]
 	NETEM=${4:-} ${4:+unshare -rn} sh "$OUT/pair.sh"
 	PORT=$((PORT + 2))
 }
-export P_LABEL P_KEY P_FRAMES P_OUT P_SHIM P_PORT P_FRAME_MS NETEM P_MODE P_ENV NETEM_LATER NETEM_AT P_AUTO
+export P_LABEL P_KEY P_FRAMES P_OUT P_SHIM P_PORT P_FRAME_MS NETEM P_MODE P_ENV NETEM_LATER NETEM_AT P_AUTO P_EXTRA P_CORE
 
 fail=0
 say() { if [ "$1" -eq 0 ]; then echo "  ok   $2"; else echo "  FAIL $2"; fail=1; fi; }
@@ -129,6 +132,32 @@ if command -v unshare >/dev/null && \
 	say $? "when the link improved both sides lowered the delay together (${first:-?} at the handshake, then ${change:-no change})"
 	! grep -q DESYNC "$OUT/adapt-host.log" "$OUT/adapt-client.log" && grep -q "pacing:.*delay ${change#* }\$" "$OUT/adapt-client.log"
 	say $? "and kept playing in sync at the new delay"
+
+	# Paired cores have no resync: they switch delay at a frame both agree in
+	# advance. Lowered (150 ms each way, then 10 ms) and raised (10 ms, then
+	# 150 ms - the frames a rise leaves unscheduled play neutral on both):
+	# each side must log the same switch frame and the consoles stay agreed.
+	for dir in lower raise; do
+		if [ $dir = lower ]; then first="delay 150ms" later="delay 10ms"; else first="delay 10ms" later="delay 150ms"; fi
+		P_AUTO=1 P_MODE=link P_CORE=gambatte_libretro.so P_EXTRA='instanced_gambatte=1\n' \
+		NETEM_LATER="$later" NETEM_AT=8 \
+		P_ENV="NETPLAY_DELAY_ADAPT_MS=3000 FAKE_CORE_NAME=Gambatte FAKE_CORE_NO_NETPACKET=1 HARNESS_EXPECT_CORE_NAME=Gambatte" \
+			pair paired-$dir UDLRABXY 4500 "$first"
+		P_AUTO= P_MODE= P_CORE= P_EXTRA= NETEM_LATER= P_ENV=
+		hs=$(sed -n 's/.*input delay \([0-9]*\) -> \([0-9]*\) at frame \([0-9]*\).*/\1 \2 \3/p' "$OUT/paired-$dir-host.log" | head -1)
+		gs=$(sed -n 's/.*input delay \([0-9]*\) -> \([0-9]*\) at frame \([0-9]*\).*/\1 \2 \3/p' "$OUT/paired-$dir-client.log" | head -1)
+		from=$(echo "$hs" | cut -d' ' -f1) to=$(echo "$hs" | cut -d' ' -f2)
+		moved=1
+		if [ -n "$hs" ]; then
+			if [ $dir = lower ]; then [ "$to" -lt "$from" ] && moved=0
+			else [ "$to" -gt "$from" ] && moved=0; fi
+		fi
+		[ -n "$hs" ] && [ "$hs" = "$gs" ] && [ $moved -eq 0 ]
+		say $? "paired cores, link $dir: both switched delay at the same frame (${hs:-no switch}; guest ${gs:-none})"
+		agreed=$(grep -c "paired consoles agree" "$OUT/paired-$dir-client.log")
+		! grep -q "PAIRED DESYNC" "$OUT/paired-$dir-host.log" "$OUT/paired-$dir-client.log" && [ "$agreed" -gt 5 ]
+		say $? "and the consoles stayed agreed ($agreed checks)"
+	done
 else
 	echo "  SKIP burst loss and delay changes: unshare/netem unavailable"
 fi

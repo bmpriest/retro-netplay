@@ -138,6 +138,9 @@ enum {
 	CMD_INPUT_REQUEST  = 0x14, /* {frame} - resend this input over TCP */
 	CMD_INPUT_DELAY    = 0x15, /* {epoch, delay} - internet: the resync with this
 	                            * epoch switches both sides to this input delay */
+	CMD_DELAY_SWITCH   = 0x16, /* {frame, delay} - internet, paired cores: from this
+	                            * frame on, this input delay (no resync there) */
+	CMD_DELAY_SWITCH_ACK = 0x17, /* {frame, accepted} - the guest's answer */
 };
 
 /* Round-trip probes, for sizing input delay from what the link actually does
@@ -270,6 +273,8 @@ static struct {
 	bool     resync_commit_ready;
 	uint32_t delay_change_epoch, delay_change_value;
 	bool     delay_change_ready;
+	uint32_t switch_frame, switch_delay, switch_ack_frame;
+	bool     switch_ready, switch_ack_ready, switch_ack_ok;
 
 	/* Recent round trips. Kept as a small ring so the median can describe the
 	 * normal link while the maximum sizes the jitter-tolerance window. */
@@ -1016,6 +1021,7 @@ static void drop_connection(const char* reason) {
 		nl.resync_request_ready = nl.resync_begin_ready = false;
 		nl.resync_ack_ready = nl.resync_commit_ready = false;
 		nl.delay_change_ready = false;
+		nl.switch_ready = nl.switch_ack_ready = false;
 		nl_log("peer lost: %s (rx %ldms ago, tx %ldms ago, %u pkts in, %u dropped)\n",
 		       reason, ms_since(&nl.last_rx), ms_since(&nl.last_tx),
 		       nl.rx_count, nl.dropped);
@@ -1445,6 +1451,22 @@ static void* worker(void* arg) {
 			nl.resync_ack_epoch = ntohl(*(uint32_t*)buf);
 			nl.resync_ack_loaded = ntohl(*(uint32_t*)(buf + 4)) != 0;
 			nl.resync_ack_ready = true;
+			pthread_mutex_unlock(&nl.lock);
+		}
+
+		if (hdr.cmd == CMD_DELAY_SWITCH && size == 8) {
+			pthread_mutex_lock(&nl.lock);
+			nl.switch_frame = ntohl(*(uint32_t*)buf);
+			nl.switch_delay = ntohl(*(uint32_t*)(buf + 4));
+			nl.switch_ready = true;
+			pthread_mutex_unlock(&nl.lock);
+		}
+
+		if (hdr.cmd == CMD_DELAY_SWITCH_ACK && size == 8) {
+			pthread_mutex_lock(&nl.lock);
+			nl.switch_ack_frame = ntohl(*(uint32_t*)buf);
+			nl.switch_ack_ok = ntohl(*(uint32_t*)(buf + 4)) != 0;
+			nl.switch_ack_ready = true;
 			pthread_mutex_unlock(&nl.lock);
 		}
 
@@ -2199,6 +2221,32 @@ bool NetLink_takeDelayChange(uint32_t* epoch, uint32_t* delay) {
 	pthread_mutex_lock(&nl.lock);
 	bool ok = nl.delay_change_ready;
 	if (ok) { *epoch = nl.delay_change_epoch; *delay = nl.delay_change_value; nl.delay_change_ready = false; }
+	pthread_mutex_unlock(&nl.lock);
+	return ok;
+}
+
+bool NetLink_sendDelaySwitch(uint32_t frame, uint32_t delay) {
+	uint32_t wire[2] = { htonl(frame), htonl(delay) };
+	return send_command(CMD_DELAY_SWITCH, wire, sizeof(wire));
+}
+
+bool NetLink_takeDelaySwitch(uint32_t* frame, uint32_t* delay) {
+	pthread_mutex_lock(&nl.lock);
+	bool ok = nl.switch_ready;
+	if (ok) { *frame = nl.switch_frame; *delay = nl.switch_delay; nl.switch_ready = false; }
+	pthread_mutex_unlock(&nl.lock);
+	return ok;
+}
+
+bool NetLink_sendDelaySwitchAck(uint32_t frame, bool accepted) {
+	uint32_t wire[2] = { htonl(frame), htonl(accepted ? 1u : 0u) };
+	return send_command(CMD_DELAY_SWITCH_ACK, wire, sizeof(wire));
+}
+
+bool NetLink_takeDelaySwitchAck(uint32_t* frame, bool* accepted) {
+	pthread_mutex_lock(&nl.lock);
+	bool ok = nl.switch_ack_ready;
+	if (ok) { *frame = nl.switch_ack_frame; *accepted = nl.switch_ack_ok; nl.switch_ack_ready = false; }
 	pthread_mutex_unlock(&nl.lock);
 	return ok;
 }
