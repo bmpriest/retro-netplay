@@ -370,11 +370,20 @@ retransmission backs off far more than TCP's (ENet doubles its timeout from
 a round trip plus four deviations; Linux TCP retries from about 200 ms). The
 5 s silence was the same thing at its worst.
 
+**Fixed the same day:** internet sessions carry 8 entries per input datagram
+instead of 3, and ask for a lost input by sealed datagram - repeated every
+100 ms until it arrives, answered by datagram with up to 32 frames - with the
+stream request kept as a backstop. Under netem burst loss on loopback (~10%
+in runs of ~11 packets, `shim/test/inet.sh`) the old build ran 865 of 1200
+frames with 582 stalled and failed; the new one 1082 with 147. The same game
+over cellular again: no disconnect, 53.6 fps, 12% of frames stalled (longest
+67), against 49.8 fps, a reconnect and windows of 15-33%. It still asked for
+245 inputs, but with 8 copies only 1.8% of datagrams were lost the worse way
+round: the shim asks on the first frame an input is late, so most requests
+were for inputs still in flight. What stalls now is cellular jitter beyond
+a 150 ms delay - a matter for the delay and for rollback, not the transport.
+
 Next, in order:
-1. Inputs never wait on the reliable stream: CMD_INPUT_REQUEST and its
-   answer go as sealed datagrams, repeated until answered.
-2. More redundancy on internet sessions (8 entries instead of 3 costs ~50
-   bytes a datagram) so a burst rarely needs a request at all.
 3. ENet's retransmission bounds for the stream (initial round trip, the
    backoff cap) set from the measured link; then the silence timeout, which
    should not fire before ENet itself gives up.

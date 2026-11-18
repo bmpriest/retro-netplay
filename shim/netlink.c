@@ -96,9 +96,23 @@
  * flow control is the backpressure the worker relies on below. */
 #define UDP_MAGIC      0x4E505544u /* 'NPUD' */
 #define UDP_REDUNDANCY 3
+/* Internet sessions (transport=enet) carry 8: cellular loss comes in bursts
+ * longer than 3 frames, and every input a burst kills outright costs a
+ * request and a stall (2026-11-17: 295 requests in one River City Ransom
+ * session over cellular). Receivers accept up to the maximum from anyone;
+ * LAN senders still send 3. */
+#define INET_REDUNDANCY    8
+#define UDP_REDUNDANCY_MAX 8
 /* {magic, token, cmd, count, client_id} then count x {frame, value}. */
 #define UDP_HEADER     12
-#define UDP_MAX_PACKET (UDP_HEADER + UDP_REDUNDANCY * 8)
+#define UDP_MAX_PACKET (UDP_HEADER + UDP_REDUNDANCY_MAX * 8)
+/* Internet sessions ask for a lost input by datagram as well as over the
+ * stream, again every INPUT_REQUEST_REPEAT_MS until it arrives, and are
+ * answered by datagram: the stream's retransmission backs off far longer
+ * than one frame can wait. */
+#define INPUT_REQUEST_REPEAT_MS 100
+/* Frames answered per request (the stream answer has always sent 32). */
+#define INPUT_RESEND_WINDOW 32
 
 enum {
 	CMD_HELLO = 0x00,
@@ -185,7 +199,13 @@ static struct {
 	uint32_t peer_udp_token; /* token we present to the peer */
 	uint16_t peer_udp_port;  /* host order; 0 until CMD_UDP_ENDPOINT */
 	uint32_t peer_ip;        /* TCP peer's IPv4, network order */
-	TxEntry tx_inputs[UDP_REDUNDANCY], tx_hashes[UDP_REDUNDANCY];
+	TxEntry tx_inputs[UDP_REDUNDANCY_MAX], tx_hashes[UDP_REDUNDANCY_MAX];
+	unsigned redundancy;     /* entries per datagram: UDP_REDUNDANCY, INET_REDUNDANCY over inet */
+	/* A datagram request for a lost input, repeated until it arrives
+	 * (inet only). */
+	uint32_t req_frame;
+	bool     req_pending;
+	struct timeval req_sent;
 	/* Every input we sent, kept so a peer whose redundant copies were
 	 * all lost can ask for one again. Frame-indexed like the receive
 	 * ring; 256 frames is ~4 s of history at 60 fps. */
@@ -414,6 +434,7 @@ static void store_peer_input(uint32_t frame, uint32_t buttons) {
 		nl.inputs_newest = frame;
 		nl.inputs_any = true;
 	}
+	if (nl.req_pending && frame == nl.req_frame) nl.req_pending = false;
 	pthread_mutex_unlock(&nl.lock);
 }
 
@@ -502,6 +523,65 @@ static void setup_udp(void) {
 	nl.udp_port = ntohs(addr.sin_port);
 }
 
+/* Caller holds the lock. One datagram of count {frame, value} entries. */
+static size_t build_udp_locked(uint8_t* pkt, uint8_t cmd, const uint32_t (*entries)[2], unsigned count) {
+	uint32_t w = htonl(UDP_MAGIC);
+	memcpy(pkt, &w, 4);
+	w = htonl(nl.peer_udp_token);
+	memcpy(pkt + 4, &w, 4);
+	pkt[8] = cmd;
+	pkt[9] = (uint8_t)count;
+	uint16_t id = htons(NetLink_localClientId());
+	memcpy(pkt + 10, &id, 2);
+	for (unsigned i = 0; i < count; i++) {
+		uint32_t f = htonl(entries[i][0]), v = htonl(entries[i][1]);
+		memcpy(pkt + UDP_HEADER + i * 8, &f, 4);
+		memcpy(pkt + UDP_HEADER + i * 8 + 4, &v, 4);
+	}
+	return UDP_HEADER + count * 8;
+}
+
+/* Caller holds the lock. False when there is no datagram path (yet). */
+static bool send_udp_locked(const uint8_t* pkt, size_t len) {
+	if (!(nl.udp_fd >= 0 || nl.inet) || !nl.peer_udp_port || !nl.peer_ip) return false;
+	if (nl.inet) return Inet_sendDatagram(pkt, len);
+	struct sockaddr_in dst;
+	memset(&dst, 0, sizeof(dst));
+	dst.sin_family = AF_INET;
+	dst.sin_addr.s_addr = nl.peer_ip;
+	dst.sin_port = htons(nl.peer_udp_port);
+	return sendto(nl.udp_fd, pkt, len, 0, (struct sockaddr*)&dst, sizeof(dst)) == (ssize_t)len;
+}
+
+/* Caller holds the lock. */
+static void send_input_request_dgram_locked(uint32_t frame) {
+	uint32_t e[1][2] = { { frame, 0 } };
+	uint8_t pkt[UDP_MAX_PACKET];
+	send_udp_locked(pkt, build_udp_locked(pkt, CMD_INPUT_REQUEST, e, 1));
+	gettimeofday(&nl.req_sent, NULL);
+}
+
+/* The peer lost every copy of frame f: send it, and the frames after it we
+ * still hold, as ordinary input datagrams. Loss that kills one frame is
+ * usually a burst that killed its neighbours too. */
+static void answer_input_request_dgram(uint32_t f) {
+	pthread_mutex_lock(&nl.lock);
+	uint32_t e[UDP_REDUNDANCY_MAX][2];
+	uint8_t pkt[UDP_MAX_PACKET];
+	unsigned n = 0, total = 0;
+	for (uint32_t k = 0; k < INPUT_RESEND_WINDOW; k++) {
+		unsigned slot = (f + k) % INPUT_RING;
+		if (!nl.tx_sent[slot].valid || nl.tx_sent[slot].frame != f + k) break;
+		e[n][0] = f + k;
+		e[n][1] = nl.tx_sent[slot].value;
+		n++; total++;
+		if (n == UDP_REDUNDANCY_MAX) { send_udp_locked(pkt, build_udp_locked(pkt, CMD_INPUT, e, n)); n = 0; }
+	}
+	if (n) send_udp_locked(pkt, build_udp_locked(pkt, CMD_INPUT, e, n));
+	pthread_mutex_unlock(&nl.lock);
+	if (total) nl_log("resent %u input(s) from frame %u by datagram on request\n", total, f);
+}
+
 /* One datagram's payload, once its source is known to be the session peer:
  * drain_udp() checks address and port; over inet the encrypted pipe has
  * already proven it. The magic and this connection's token are checked here
@@ -515,10 +595,16 @@ static void handle_udp_payload(const uint8_t* buf, size_t n) {
 		return;
 	uint8_t cmd = buf[8];
 	unsigned count = buf[9];
-	if ((cmd != CMD_INPUT && cmd != CMD_HASH) ||
-	    count < 1 || count > UDP_REDUNDANCY ||
+	if ((cmd != CMD_INPUT && cmd != CMD_HASH && cmd != CMD_INPUT_REQUEST) ||
+	    count < 1 || count > UDP_REDUNDANCY_MAX ||
 	    n != (size_t)(UDP_HEADER + count * 8))
 		return;
+	if (cmd == CMD_INPUT_REQUEST) {
+		uint32_t frame;
+		memcpy(&frame, buf + UDP_HEADER, 4);
+		if (count == 1) answer_input_request_dgram(ntohl(frame));
+		return;
+	}
 	for (unsigned i = 0; i < count; i++) {
 		uint32_t frame, value;
 		memcpy(&frame, buf + UDP_HEADER + i * 8, 4);
@@ -562,7 +648,7 @@ static bool send_expiring(uint8_t cmd, uint32_t frame, uint32_t value) {
 		return false;
 	}
 	TxEntry* hist = cmd == CMD_INPUT ? nl.tx_inputs : nl.tx_hashes;
-	memmove(&hist[1], &hist[0], (UDP_REDUNDANCY - 1) * sizeof(hist[0]));
+	memmove(&hist[1], &hist[0], (UDP_REDUNDANCY_MAX - 1) * sizeof(hist[0]));
 	hist[0].frame = frame;
 	hist[0].value = value;
 	hist[0].valid = true;
@@ -581,15 +667,10 @@ static bool send_expiring(uint8_t cmd, uint32_t frame, uint32_t value) {
 			pthread_mutex_unlock(&nl.lock);
 			return true;
 		}
-		uint8_t pkt[UDP_MAX_PACKET];
-		uint32_t w = htonl(UDP_MAGIC);
-		memcpy(pkt, &w, 4);
-		w = htonl(nl.peer_udp_token);
-		memcpy(pkt + 4, &w, 4);
-		pkt[8] = cmd;
+		uint32_t e[UDP_REDUNDANCY_MAX][2];
 		unsigned count = 0;
-		for (unsigned i = 0; i < UDP_REDUNDANCY; i++) {
-			/* Inputs: only frame, frame-1, frame-2 - after a timeline
+		for (unsigned i = 0; i < nl.redundancy && i < UDP_REDUNDANCY_MAX; i++) {
+			/* Inputs: only frame, frame-1, frame-2... - after a timeline
 			 * jump the older entries belong to an abandoned timeline.
 			 * Hashes are 300 frames apart, so for them the previous
 			 * entries are simply the previous hashes sent. The sender
@@ -597,25 +678,12 @@ static bool send_expiring(uint8_t cmd, uint32_t frame, uint32_t value) {
 			if (!hist[i].valid) break;
 			if (cmd == CMD_INPUT && hist[i].frame != frame - i) break;
 			if (cmd == CMD_HASH && i && hist[i].frame >= hist[i - 1].frame) break;
-			uint32_t f = htonl(hist[i].frame), v = htonl(hist[i].value);
-			memcpy(pkt + UDP_HEADER + count * 8, &f, 4);
-			memcpy(pkt + UDP_HEADER + count * 8 + 4, &v, 4);
+			e[count][0] = hist[i].frame;
+			e[count][1] = hist[i].value;
 			count++;
 		}
-		pkt[9] = (uint8_t)count;
-		uint16_t id = htons(NetLink_localClientId());
-		memcpy(pkt + 10, &id, 2);
-		struct sockaddr_in dst;
-		memset(&dst, 0, sizeof(dst));
-		dst.sin_family = AF_INET;
-		dst.sin_addr.s_addr = nl.peer_ip;
-		dst.sin_port = htons(nl.peer_udp_port);
-		size_t len = UDP_HEADER + count * 8;
-		if (nl.inet)
-			sent = Inet_sendDatagram(pkt, len);
-		else
-			sent = sendto(nl.udp_fd, pkt, len, 0,
-			              (struct sockaddr*)&dst, sizeof(dst)) == (ssize_t)len;
+		uint8_t pkt[UDP_MAX_PACKET];
+		sent = send_udp_locked(pkt, build_udp_locked(pkt, cmd, e, count));
 	}
 	if (!sent) {
 		uint32_t payload[2] = { htonl(frame), htonl(value) };
@@ -638,6 +706,7 @@ bool NetLink_configure(const char* session_path) {
 	nl.udp_fd = -1;
 	nl.port = NETLINK_DEFAULT_PORT;
 	nl.hybrid_network = true;
+	nl.redundancy = UDP_REDUNDANCY;
 	{ const char* v = getenv("NETLINK_TEST_DROP_FIRST_UDP");
 	  if (v) nl.udp_test_drop = (unsigned)atoi(v); }
 	pthread_mutex_init(&nl.lock, NULL);
@@ -686,6 +755,7 @@ bool NetLink_configure(const char* session_path) {
 	/* An internet session that cannot be set up must not quietly become a
 	 * LAN one: it would wait for a peer that can never reach it. */
 	nl.inet = want_inet && Inet_enabled();
+	if (nl.inet) nl.redundancy = INET_REDUNDANCY;
 	if (want_inet && !nl.inet) {
 		nl_log("transport=enet asked for but not usable\n");
 		return false;
@@ -914,6 +984,7 @@ static void drop_connection(const char* reason) {
 		memset(nl.tx_inputs, 0, sizeof(nl.tx_inputs));
 		memset(nl.tx_hashes, 0, sizeof(nl.tx_hashes));
 		memset(nl.tx_sent, 0, sizeof(nl.tx_sent));
+		nl.req_pending = false;
 		nl.rtt_count = nl.rtt_next = 0;
 		nl.rtt_outstanding = false;
 		/* Everything the departed peer told us dies with it, so a reconnecting
@@ -1012,7 +1083,14 @@ static void* worker(void* arg) {
 			{ .fd = nl.fd,     .events = POLLIN, .revents = 0 },
 			{ .fd = nl.udp_fd, .events = POLLIN, .revents = 0 },
 		};
-		int pr = poll(pfd, nl.udp_fd >= 0 ? 2 : 1, POLL_WAIT_MS);
+		int pr = poll(pfd, nl.udp_fd >= 0 ? 2 : 1,
+		              nl.inet ? INPUT_REQUEST_REPEAT_MS / 2 : POLL_WAIT_MS);
+		if (nl.inet) {
+			pthread_mutex_lock(&nl.lock);
+			if (nl.connected && nl.req_pending && ms_since(&nl.req_sent) >= INPUT_REQUEST_REPEAT_MS)
+				send_input_request_dgram_locked(nl.req_frame);
+			pthread_mutex_unlock(&nl.lock);
+		}
 
 		if (pr < 0 && errno != EINTR) {
 			char why[64];
@@ -1503,6 +1581,7 @@ static void reset_timeline_locked(void) {
 	memset(nl.tx_inputs, 0, sizeof(nl.tx_inputs));
 	memset(nl.tx_hashes, 0, sizeof(nl.tx_hashes));
 	memset(nl.tx_sent, 0, sizeof(nl.tx_sent));
+	nl.req_pending = false;
 	nl.peer_hash_head = nl.peer_hash_count = 0;
 	nl.checkpoint_ack_ready = false;
 }
@@ -1551,6 +1630,15 @@ bool NetLink_sendInput(uint32_t frame, uint32_t buttons) {
  * enough. Retransmit turns a frame redundancy could not save from a
  * 30 s timeout into a one-round-trip stall. */
 bool NetLink_requestInput(uint32_t frame) {
+	if (nl.inet) {
+		/* By datagram first, repeated by the worker until it arrives; the
+		 * stream request below stays as the backstop. */
+		pthread_mutex_lock(&nl.lock);
+		nl.req_frame = frame;
+		nl.req_pending = true;
+		send_input_request_dgram_locked(frame);
+		pthread_mutex_unlock(&nl.lock);
+	}
 	uint32_t wire = htonl(frame);
 	if (!send_command(CMD_INPUT_REQUEST, &wire, sizeof(wire))) return false;
 	nl_log("requested missing input frame %u\n", frame);

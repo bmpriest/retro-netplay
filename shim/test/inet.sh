@@ -29,22 +29,34 @@ $CC fake_core.c -o "$OUT/fake_libretro.so" -shared -fPIC -I../include -O0 -std=g
 $CC harness.c   -o "$OUT/harness"          -I../include -O0 -std=gnu99 -ldl
 SHIM=../../bin/native/netplay_shim.so
 
-pair() { # <label> <guest passkey> <frames>
-	label=$1 guest_key=$2 frames=$3
-	printf 'role=host\nport=%s\nmode=netplay\ninput_delay=8\ntransport=enet\ninet_passkey=UDLRABXY\ninet_room=4821\n' \
-		"$PORT" > "$OUT/$label-host.session"
-	printf 'role=client\nport=%s\nmode=netplay\ninput_delay=8\ntransport=enet\ninet_passkey=%s\ninet_room=4821\ninet_peer=127.0.0.1:%s\n' \
-		"$PORT" "$guest_key" "$PORT" > "$OUT/$label-client.session"
-	HARNESS_BUTTONS=17 NETPLAY_REAL_CORE="$OUT/fake_libretro.so" NETPLAY_SESSION="$OUT/$label-host.session" \
-		"$OUT/harness" "$SHIM" "$frames" "$FRAME_MS" > "$OUT/$label-host.log" 2>&1 &
-	h=$!
-	sleep 0.5
-	HARNESS_BUTTONS=34 NETPLAY_REAL_CORE="$OUT/fake_libretro.so" NETPLAY_SESSION="$OUT/$label-client.session" \
-		"$OUT/harness" "$SHIM" "$frames" "$FRAME_MS" > "$OUT/$label-client.log" 2>&1 &
-	c=$!
-	wait $h; wait $c
+# One pair, in the current network namespace or (with NETEM) a fresh one
+# whose loopback netem shapes - unshare -rn, no privileges needed.
+cat > "$OUT/pair.sh" <<'EOF'
+#!/bin/sh
+if [ -n "${NETEM:-}" ]; then
+	ip link set lo up || exit 3
+	tc qdisc add dev lo root netem $NETEM || exit 3
+fi
+printf 'role=host\nport=%s\nmode=netplay\ninput_delay=8\ntransport=enet\ninet_passkey=UDLRABXY\ninet_room=4821\n' \
+	"$P_PORT" > "$P_OUT/$P_LABEL-host.session"
+printf 'role=client\nport=%s\nmode=netplay\ninput_delay=8\ntransport=enet\ninet_passkey=%s\ninet_room=4821\ninet_peer=127.0.0.1:%s\n' \
+	"$P_PORT" "$P_KEY" "$P_PORT" > "$P_OUT/$P_LABEL-client.session"
+HARNESS_BUTTONS=17 NETPLAY_REAL_CORE="$P_OUT/fake_libretro.so" NETPLAY_SESSION="$P_OUT/$P_LABEL-host.session" \
+	"$P_OUT/harness" "$P_SHIM" "$P_FRAMES" "$P_FRAME_MS" > "$P_OUT/$P_LABEL-host.log" 2>&1 &
+h=$!
+sleep 0.5
+HARNESS_BUTTONS=34 NETPLAY_REAL_CORE="$P_OUT/fake_libretro.so" NETPLAY_SESSION="$P_OUT/$P_LABEL-client.session" \
+	"$P_OUT/harness" "$P_SHIM" "$P_FRAMES" "$P_FRAME_MS" > "$P_OUT/$P_LABEL-client.log" 2>&1 &
+c=$!
+wait $h; wait $c
+EOF
+
+pair() { # <label> <guest passkey> <frames> [netem spec]
+	P_LABEL=$1 P_KEY=$2 P_FRAMES=$3 P_OUT=$OUT P_SHIM=$SHIM P_PORT=$PORT P_FRAME_MS=$FRAME_MS \
+	NETEM=${4:-} ${4:+unshare -rn} sh "$OUT/pair.sh"
 	PORT=$((PORT + 2))
 }
+export P_LABEL P_KEY P_FRAMES P_OUT P_SHIM P_PORT P_FRAME_MS NETEM
 
 fail=0
 say() { if [ "$1" -eq 0 ]; then echo "  ok   $2"; else echo "  FAIL $2"; fail=1; fi; }
@@ -66,6 +78,25 @@ say $? "inputs crossed as sealed datagrams outside ENet ($dg out/in on the guest
 pair wrong UDLRABXX 300
 grep -q 'passkey refused' "$OUT/wrong-client.log"; say $? "a wrong passkey is refused"
 ! grep -q 'connected over ENet' "$OUT/wrong-host.log" "$OUT/wrong-client.log"; say $? "and nothing connects"
+
+# Burst loss, the shape cellular showed: netem's Gilbert model, ~10% lost in
+# runs of ~11 packets, plus 40 ms each way. Bursts longer than the 8 entries
+# each input datagram carries must come back by datagram request, without
+# waiting on ENet's retransmission.
+SPEC="loss gemodel 1% 9% 100% 0% delay 40ms 5ms"
+if command -v unshare >/dev/null && \
+   unshare -rn sh -c 'ip link set lo up && tc qdisc add dev lo root netem loss 0% && tc qdisc del dev lo root' 2>/dev/null; then
+	pair burst UDLRABXY "$FRAMES" "$SPEC"
+	frames=$(sed -n 's/.*session totals: \([0-9]*\) frames.*/\1/p' "$OUT/burst-host.log" | tail -1)
+	[ "${frames:-0}" -ge $((FRAMES * 3 / 4)) ] && ! grep -q DESYNC "$OUT/burst-host.log" "$OUT/burst-client.log"
+	say $? "under burst loss the session runs ${frames:-0} of $FRAMES frames in sync"
+	resent=$(cat "$OUT/burst-host.log" "$OUT/burst-client.log" | grep -c 'by datagram on request')
+	reqs=$(cat "$OUT/burst-host.log" "$OUT/burst-client.log" | grep -c 'requested missing input')
+	stalled=$(sed -n 's/.*session totals: [0-9]* frames, stalled \([0-9]*\).*/\1/p' "$OUT/burst-host.log" "$OUT/burst-client.log" | awk '{t+=$1} END {print t+0}')
+	[ "$resent" -gt 0 ]; say $? "lost inputs came back by datagram ($reqs requests, $resent datagram answers, $stalled frames stalled)"
+else
+	echo "  SKIP burst loss: unshare/netem unavailable"
+fi
 
 if [ $fail -ne 0 ]; then
 	for f in "$OUT"/good-*.log; do echo "--- $f"; grep -E '\[inet\]|netlink|DESYNC' "$f" | head -20; done
