@@ -15,7 +15,7 @@ TARGET  = netplay_shim.so
 SOURCES = shim.c netlink.c raproto.c overlay.c sha256.c romscan.c
 # Internet sessions (transport=enet): inet.c over ENet, sealed by pipe.c.
 # enet_unix.c is ENet's unix.c with its socket send/receive renamed.
-SOURCES += inet.c pipe.c enet_unix.c vendor/monocypher/monocypher.c \
+SOURCES += inet.c turn.c pipe.c enet_unix.c vendor/monocypher/monocypher.c \
 	vendor/enet/callbacks.c vendor/enet/compress.c vendor/enet/host.c \
 	vendor/enet/list.c vendor/enet/packet.c vendor/enet/peer.c vendor/enet/protocol.c
 INCDIR  = -Iinclude -Ivendor/enet/include

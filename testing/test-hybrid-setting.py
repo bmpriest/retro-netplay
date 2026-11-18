@@ -19,7 +19,7 @@ class HybridSettingTests(unittest.TestCase):
         cls.binary=cls.folder/'test'
         # netlink.c carries the internet transport (inet.c over ENet, sealed by pipe.c).
         shim=ROOT/'shim'
-        inet=[shim/'inet.c',shim/'pipe.c',shim/'enet_unix.c',shim/'vendor/monocypher/monocypher.c']+\
+        inet=[shim/'inet.c',shim/'turn.c',shim/'pipe.c',shim/'enet_unix.c',shim/'vendor/monocypher/monocypher.c']+\
             [shim/'vendor/enet'/f for f in ('callbacks.c','compress.c','host.c','list.c','packet.c','peer.c','protocol.c')]
         subprocess.run(['cc','-O1','-I'+str(shim),'-I'+str(shim/'vendor/enet/include'),str(main),str(shim/'netlink.c'),str(shim/'sha256.c')]+
                        [str(f) for f in inet]+['-lpthread','-lz','-o',str(cls.binary)],check=True)

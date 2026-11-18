@@ -63,7 +63,7 @@ endif
 # Internet play: the app's join and the broker's serving run over the shim's
 # encrypted transport (inet.c on ENet, sealed by pipe.c). Only these two
 # link it; the quick menu and the cable daemon do not.
-INTERNET_SOURCE = internet.c ../shim/inet.c ../shim/pipe.c ../shim/enet_unix.c \
+INTERNET_SOURCE = internet.c ../shim/inet.c ../shim/turn.c ../shim/pipe.c ../shim/enet_unix.c \
            ../shim/vendor/monocypher/monocypher.c \
            $(addprefix ../shim/vendor/enet/,callbacks.c compress.c host.c list.c packet.c peer.c protocol.c)
 INCDIR  += -I../shim -I../shim/vendor/enet/include

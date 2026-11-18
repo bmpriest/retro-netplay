@@ -9,7 +9,8 @@
  * Protocol, text lines over TCP, one exchange per connection:
  *   client: NETPLAY-RDV 1
  *           HOST <room> <purpose> <token>    or    JOIN <room> <purpose>
- *           CAND <ipv4> <port>               1 to 4 of them
+ *           CAND <ipv4> <port> [relay]       1 to 5 of them; "relay" marks a
+ *                                            TURN relay address, tried last
  *           END
  *   host:   <- OK waiting        then, when a guest joins:
  *           <- PEER <ipv4> <port> ... <- END     (the guest's candidates)
@@ -40,7 +41,7 @@
 #include <unistd.h>
 
 #define MAX_CONN   256
-#define MAX_CANDS  4
+#define MAX_CANDS  5
 #define LINE_MAX_  128
 #define HELLO_S    10      /* to send the whole registration */
 #define ROOM_TTL_S 600     /* a host waits this long for its guest */
@@ -159,11 +160,11 @@ static void line(Conn* c, char* l) {
 		snprintf(c->purpose, sizeof(c->purpose), "%.15s", d);
 		return;
 	}
-	if (c->host >= 0 && !strcmp(a, "CAND") && n == 3 && c->ncand < MAX_CANDS) {
+	if (c->host >= 0 && !strcmp(a, "CAND") && (n == 3 || (n == 4 && !strcmp(e, "relay"))) && c->ncand < MAX_CANDS) {
 		struct in_addr ia;
 		int port = atoi(d);
 		if (inet_pton(AF_INET, b, &ia) == 1 && port > 0 && port < 65536) {
-			snprintf(c->cand[c->ncand++], sizeof(c->cand[0]), "%.15s %d", b, port);
+			snprintf(c->cand[c->ncand++], sizeof(c->cand[0]), "%.15s %d%s", b, port, n == 4 ? " relay" : "");
 			return;
 		}
 	}

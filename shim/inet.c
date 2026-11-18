@@ -14,6 +14,7 @@
 #define _GNU_SOURCE
 #include "inet.h"
 #include "pipe.h"
+#include "turn.h"
 
 #include <arpa/inet.h>
 #include <dlfcn.h>
@@ -40,6 +41,9 @@
 #define CONNECT_MS  10000
 #define RESEND_MS   250
 #define KNOCK_MS    200
+#define RELAY_AFTER_MS  2000     /* a guest tries the host's relay once direct paths stay quiet this long */
+#define TURN_TICK_MS    30000    /* in play over the relay: refresh the allocation, then the permission */
+#define TURN_KEEP_MS    240000   /* a waiting host refreshes its allocation (lifetime 600 s) */
 
 static struct {
 	bool requested, enet_ready;
@@ -56,6 +60,16 @@ static struct {
 	bool      paired;
 	struct sockaddr_in peer_addr;
 	struct sockaddr_in stun_addr;
+
+	/* TURN (host only): a relay address offered as a last candidate. */
+	Turn   turn;
+	bool   turn_have;            /* a login from the rendezvous server */
+	double turn_fetched, turn_kept, turn_next;
+	bool   turn_permit_next;     /* in play: which request the next tick sends */
+	bool   via_relay;            /* the paired peer is reached through our relay */
+	struct sockaddr_in permitted[4];
+	int    npermitted;
+	bool   target_relay[5];      /* find_peers: which targets are a relay address */
 
 	int stream;                    /* the bridge's end of netlink's stream */
 	pthread_t bridge;
@@ -132,6 +146,46 @@ static bool parse_addr(const char* text, struct sockaddr_in* out) {
 int enet_socket_send_plain(ENetSocket, const ENetAddress*, const ENetBuffer*, size_t);
 int enet_socket_receive_plain(ENetSocket, ENetAddress*, ENetBuffer*, size_t);
 
+static bool same_addr(const struct sockaddr_in* a, const struct sockaddr_in* b) {
+	return a->sin_addr.s_addr == b->sin_addr.s_addr && a->sin_port == b->sin_port;
+}
+
+/* To the peer, through our relay when that is how it reaches us. */
+static ssize_t send_to(int fd, const void* buf, size_t len, const struct sockaddr_in* to, bool relay) {
+	if (!relay) return sendto(fd, buf, len, MSG_NOSIGNAL, (const struct sockaddr*)to, sizeof(*to));
+	uint8_t wrapped[TURN_MAX];
+	size_t n = turn_send(&in.turn, to, buf, len, wrapped);
+	if (!n) return -1;
+	ssize_t r = sendto(fd, wrapped, n, MSG_NOSIGNAL, (const struct sockaddr*)&in.turn.server, sizeof(in.turn.server));
+	return r < 0 ? r : (ssize_t)len;
+}
+
+/* Something from our TURN server: a relayed datagram is unwrapped in place
+ * (*from becomes the peer, *relayed true); anything else is consumed here.
+ * Returns false when there is nothing left for the caller. */
+static bool turn_unwrap(uint8_t* buf, size_t* len, struct sockaddr_in* from, bool* relayed) {
+	*relayed = false;
+	if (!in.turn_have || !same_addr(from, &in.turn.server)) return true;
+	struct sockaddr_in peer;
+	const uint8_t* data = NULL;
+	size_t dl = 0;
+	int code = 0;
+	TurnResult r = turn_input(&in.turn, buf, *len, &peer, &data, &dl, &code);
+	if (r == TURN_DATA) {
+		memmove(buf, data, dl);
+		*len = dl;
+		*from = peer;
+		*relayed = true;
+		return true;
+	}
+	if (r == TURN_RETRY) {   /* in play: send that same request again, signed, now */
+		in.turn_permit_next = !in.turn_permit_next;
+		in.turn_next = 0;
+	}
+	if (r == TURN_FAILED) inet_log("turn: request refused (%d %s)\n", code, in.turn.reason);
+	return false;
+}
+
 static int seal_and_send(int fd, const struct sockaddr_in* to, uint8_t tag,
                          const ENetBuffer* parts, size_t count) {
 	uint8_t plain[INET_MTU], out[INET_MTU + 64];
@@ -146,7 +200,7 @@ static int seal_and_send(int fd, const struct sockaddr_in* to, uint8_t tag,
 	int m = np_seal(&in.pipe, plain, len, out, sizeof(out));
 	pthread_mutex_unlock(&in.pipe_lock);
 	if (m < 0) return -1;
-	ssize_t r = sendto(fd, out, (size_t)m, MSG_NOSIGNAL, (const struct sockaddr*)to, sizeof(*to));
+	ssize_t r = send_to(fd, out, (size_t)m, to, in.via_relay && same_addr(to, &in.peer_addr));
 	if (r < 0) return (errno == EAGAIN || errno == EWOULDBLOCK) ? 0 : -1;
 	return (int)(len - 1);
 }
@@ -166,14 +220,19 @@ int enet_socket_receive(ENetSocket s, ENetAddress* a, ENetBuffer* b, size_t coun
 		int r = enet_socket_receive_plain(s, a, &rb, 1);
 		if (r <= 0) return r;
 		if (a->host == in.stun_addr.sin_addr.s_addr && htons(a->port) == in.stun_addr.sin_port) continue;
+		struct sockaddr_in src = { .sin_family = AF_INET, .sin_port = htons(a->port) };
+		src.sin_addr.s_addr = a->host;
+		size_t rl = (size_t)r;
+		bool relayed;
+		if (!turn_unwrap(raw, &rl, &src, &relayed)) continue;
+		r = (int)rl;
+		a->host = src.sin_addr.s_addr;
+		a->port = ntohs(src.sin_port);
 		size_t rn = 0;
 		pthread_mutex_lock(&in.pipe_lock);
 		int m = np_recv(&in.pipe, raw, (size_t)r, plain, sizeof(plain), reply, &rn);
 		pthread_mutex_unlock(&in.pipe_lock);
-		if (rn) {   /* a late handshake retransmit: answer it */
-			ENetBuffer ob = { reply, rn };
-			enet_socket_send_plain(s, a, &ob, 1);
-		}
+		if (rn) send_to(s, reply, rn, &src, relayed);   /* a late handshake retransmit: answer it */
 		if (m <= 0) { if (m < 0) in.dropped++; continue; }
 		if (plain[0] == TAG_DGRAM) {
 			in.dgram_rx++;
@@ -300,6 +359,11 @@ static int rdv_message(bool host, int fd, char* msg, size_t cap) {
 		char a[INET_ADDRSTRLEN];
 		inet_ntop(AF_INET, &mine[i].sin_addr, a, sizeof(a));
 		len += snprintf(msg + len, cap - (size_t)len, "CAND %s %u\n", a, ntohs(mine[i].sin_port));
+	}
+	if (host && in.turn.allocated) {
+		char a[INET_ADDRSTRLEN];
+		inet_ntop(AF_INET, &in.turn.relayed.sin_addr, a, sizeof(a));
+		len += snprintf(msg + len, cap - (size_t)len, "CAND %s %u relay\n", a, ntohs(in.turn.relayed.sin_port));
 	}
 	len += snprintf(msg + len, cap - (size_t)len, "END\n");
 	return len;
@@ -443,6 +507,8 @@ static int http_post(const char* url, const char* body, int len, char* out, size
 	return (int)strlen(out);
 }
 
+static void turn_keep(int fd);
+
 /* The rendezvous over HTTP: a host's request is held until a guest comes
  * or the server says WAIT, and it asks again at once; a guest retries a
  * missing room for RDV_JOIN_MS. Same results as rendezvous(). */
@@ -453,6 +519,7 @@ static int rendezvous_http(bool host, int fd, struct sockaddr_in* peers, int max
 	snprintf(url, sizeof(url), "%s%s", in.rendezvous, strstr(in.rendezvous + 8, "/") ? "" : "/v1/rdv");
 	while (*running) {
 		char msg[512], out[1024];
+		if (host) turn_keep(fd);
 		int len = rdv_message(host, fd, msg, sizeof(msg));
 		if (len <= 0) return -1;
 		int got = http_post(url, msg, len, out, sizeof(out), host ? 40000 : 10000, running);
@@ -488,10 +555,12 @@ static int rendezvous_http(bool host, int fd, struct sockaddr_in* peers, int max
 				          : strstr(line, "busy") ? "too many tries; wait a minute" : "the rendezvous server refused");
 				return strstr(line, "taken") ? -2 : -1;
 			}
-			if (sscanf(line, "PEER %63s %u", ip, &p) == 2 && n < max && p && p < 65536) {
+			char kind[16] = "";
+			if (sscanf(line, "PEER %63s %u %15s", ip, &p, kind) >= 2 && n < max && p && p < 65536) {
 				memset(&peers[n], 0, sizeof(peers[n]));
 				peers[n].sin_family = AF_INET;
 				peers[n].sin_port = htons((uint16_t)p);
+				in.target_relay[n] = !strcmp(kind, "relay");
 				if (inet_pton(AF_INET, ip, &peers[n].sin_addr) == 1) n++;
 				continue;
 			}
@@ -500,6 +569,118 @@ static int rendezvous_http(bool host, int fd, struct sockaddr_in* peers, int max
 		if (!again) return -1;
 	}
 	return -1;
+}
+
+/* ---- TURN: a relay address for a host the guest cannot reach directly ----
+ * The login comes from the rendezvous Worker (POST /v1/turn), which keeps the
+ * Metered key; a waiting host keeps one allocation alive and offers its
+ * address as a last candidate. See turn.h. */
+
+static bool turn_fetch(void) {
+	if (strncmp(in.rendezvous, "http://", 7) && strncmp(in.rendezvous, "https://", 8)) return false;
+	double now = now_ms();
+	if (in.turn_have) return true;
+	if (in.turn_fetched && now - in.turn_fetched < 300000) return false;   /* failed lately */
+	in.turn_fetched = now;
+	char url[160], out[512];
+	const char* scheme_end = strstr(in.rendezvous, "://") + 3;
+	const char* path = strchr(scheme_end, '/');
+	snprintf(url, sizeof(url), "%.*s/v1/turn", path ? (int)(path - in.rendezvous) : (int)strlen(in.rendezvous), in.rendezvous);
+	volatile bool go = true;
+	if (http_post(url, "", 0, out, sizeof(out), 8000, &go) < 0) { inet_log("turn: no login (rendezvous unreachable)\n"); return false; }
+	char host[128], user[128], pass[128];
+	unsigned port;
+	if (sscanf(out, "TURN %127s %u %127s %127s", host, &port, user, pass) != 4 || !port || port > 65535) {
+		inet_log("turn: no relay offered (%.40s)\n", out);
+		return false;
+	}
+	char ps[8];
+	snprintf(ps, sizeof(ps), "%u", port);
+	struct addrinfo hints = { .ai_family = AF_INET, .ai_socktype = SOCK_DGRAM }, *res;
+	if (getaddrinfo(host, ps, &hints, &res)) { inet_log("turn: cannot resolve %s\n", host); return false; }
+	struct sockaddr_in server;
+	memcpy(&server, res->ai_addr, sizeof(server));
+	freeaddrinfo(res);
+	turn_init(&in.turn, user, pass, &server);
+	in.turn_have = true;
+	return true;
+}
+
+enum { TX_ALLOCATE, TX_REFRESH, TX_PERMIT };
+
+/* One request, waiting for its answer (up to ~4 s); a 401/438 is answered by
+ * sending it again signed. Packets from anyone else meanwhile are dropped:
+ * this runs before pairing, and the pipe's handshake resends. */
+static bool turn_transact(int fd, int kind, const struct sockaddr_in* peers, int n, uint32_t lifetime) {
+	for (int attempt = 0; attempt < 4; attempt++) {
+		uint8_t m[TURN_MAX];
+		size_t len = kind == TX_ALLOCATE ? turn_allocate(&in.turn, m)
+		           : kind == TX_REFRESH ? turn_refresh(&in.turn, lifetime, m)
+		           : turn_permit(&in.turn, peers, n, m);
+		sendto(fd, m, len, 0, (struct sockaddr*)&in.turn.server, sizeof(in.turn.server));
+		double end = now_ms() + 1000;
+		bool again = false;
+		while (!again && now_ms() < end) {
+			struct pollfd pf = { fd, POLLIN, 0 };
+			if (poll(&pf, 1, 50) <= 0) continue;
+			uint8_t b[1500];
+			struct sockaddr_in from;
+			socklen_t fl = sizeof(from);
+			ssize_t r = recvfrom(fd, b, sizeof(b), 0, (struct sockaddr*)&from, &fl);
+			if (r <= 0 || !same_addr(&from, &in.turn.server)) continue;
+			struct sockaddr_in peer;
+			const uint8_t* data;
+			size_t dl;
+			int code = 0;
+			TurnResult t = turn_input(&in.turn, b, (size_t)r, &peer, &data, &dl, &code);
+			if (t == TURN_OK) return true;
+			if (t == TURN_RETRY) again = true;
+			if (t == TURN_FAILED) { inet_log("turn: request refused (%d %s)\n", code, in.turn.reason); return false; }
+		}
+	}
+	inet_log("turn: no answer from the relay\n");
+	return false;
+}
+
+/* A waiting host: hold one allocation, refreshed as the registration is. */
+static void turn_keep(int fd) {
+	if (!turn_fetch()) return;
+	double now = now_ms();
+	if (!in.turn.allocated) {
+		if (turn_transact(fd, TX_ALLOCATE, NULL, 0, 0)) {
+			char a[INET_ADDRSTRLEN];
+			inet_ntop(AF_INET, &in.turn.relayed.sin_addr, a, sizeof(a));
+			inet_log("turn: relay address %s:%u\n", a, ntohs(in.turn.relayed.sin_port));
+			in.turn_kept = now;
+		} else {
+			in.turn_have = false;   /* fetch a fresh login next time */
+		}
+		return;
+	}
+	if (now - in.turn_kept > TURN_KEEP_MS) {
+		if (turn_transact(fd, TX_REFRESH, NULL, 0, 600)) in.turn_kept = now;
+		else in.turn.allocated = false;
+	}
+}
+
+/* Give the allocation back (paired directly, or done). No answer awaited. */
+static void turn_release(int fd) {
+	if (!in.turn.allocated) return;
+	uint8_t m[TURN_MAX];
+	size_t len = turn_refresh(&in.turn, 0, m);
+	sendto(fd, m, len, 0, (struct sockaddr*)&in.turn.server, sizeof(in.turn.server));
+	in.turn.allocated = false;
+}
+
+/* In play over the relay: keep the allocation and the permission alive. */
+static void turn_tick(int fd) {
+	if (!in.via_relay || !in.turn.allocated || now_ms() < in.turn_next) return;
+	uint8_t m[TURN_MAX];
+	size_t len = in.turn_permit_next ? turn_permit(&in.turn, in.permitted, in.npermitted, m)
+	                                 : turn_refresh(&in.turn, 600, m);
+	sendto(fd, m, len, 0, (struct sockaddr*)&in.turn.server, sizeof(in.turn.server));
+	in.turn_permit_next = !in.turn_permit_next;
+	in.turn_next = now_ms() + TURN_TICK_MS;
 }
 
 /* One registration with the rendezvous server: connect, send who we are and
@@ -549,6 +730,7 @@ static int rendezvous(bool host, int fd, struct sockaddr_in* peers, int max, vol
 	double join_end = now_ms() + RDV_JOIN_MS;
 	bool held = false;
 	while (*running) {
+		if (host) turn_keep(fd);
 		int fresh = rdv_register(host, fd);
 		if (fresh < 0) {
 			if (s >= 0) { usleep(1000 * 1000); continue; }   /* the old one still holds the room */
@@ -577,10 +759,12 @@ static int rendezvous(bool host, int fd, struct sockaddr_in* peers, int max, vol
 				close(s);
 				return strstr(line, "taken") ? -2 : -1;
 			}
-			if (sscanf(line, "PEER %63s %u", ip, &p) == 2 && n < max && p && p < 65536) {
+			char kind[16] = "";
+			if (sscanf(line, "PEER %63s %u %15s", ip, &p, kind) >= 2 && n < max && p && p < 65536) {
 				memset(&peers[n], 0, sizeof(peers[n]));
 				peers[n].sin_family = AF_INET;
 				peers[n].sin_port = htons((uint16_t)p);
+				in.target_relay[n] = !strcmp(kind, "relay");
 				if (inet_pton(AF_INET, ip, &peers[n].sin_addr) == 1) n++;
 				continue;
 			}
@@ -608,6 +792,7 @@ static int rendezvous(bool host, int fd, struct sockaddr_in* peers, int max, vol
 /* Where to send: the rendezvous server's candidates, a fixed inet_peer, or
  * the stand-in's file (tests). Fills targets; returns how many. */
 static int find_peers(bool host, struct sockaddr_in* targets, int max, volatile bool* running) {
+	memset(in.target_relay, 0, sizeof(in.target_relay));
 	if (in.rendezvous[0]) {
 		int n = rendezvous(host, in.host->socket, targets, max, running);
 		return n < 0 ? 0 : n;
@@ -646,6 +831,7 @@ static void forget_session(void) {
 		for (size_t i = 0; i < in.host->peerCount; i++)
 			if (in.host->peers[i].state != ENET_PEER_STATE_DISCONNECTED) enet_peer_reset(&in.host->peers[i]);
 	in.peer = NULL;
+	in.via_relay = false;
 }
 
 static bool pair(bool host, volatile bool* running) {
@@ -658,8 +844,8 @@ static bool pair(bool host, volatile bool* running) {
 
 	/* Every candidate at once: the guest sends its HELLO to each, the host
 	 * knocks on each, and whichever path answers is the one kept. */
-	struct sockaddr_in targets[4];
-	int nt = find_peers(host, targets, 4, running);
+	struct sockaddr_in targets[5];
+	int nt = find_peers(host, targets, 5, running);
 	/* A host's rendezvous already waited out the pairing window. */
 	if (host && !nt && in.rendezvous[0]) return false;
 	if (!host && !nt) {
@@ -673,16 +859,44 @@ static bool pair(bool host, volatile bool* running) {
 		inet_log("%s %s:%u\n", host ? "knocking on" : "pairing with", a, ntohs(targets[i].sin_port));
 	}
 	memset(&in.peer_addr, 0, sizeof(in.peer_addr));
+	in.via_relay = false;
+	/* Our relay lets in only addresses we name: the guest's public ones. A
+	 * relay will not serve private addresses (and refuses the whole request
+	 * if one is named), and a guest on our own LAN never needs it. */
+	if (host && in.turn.allocated && nt) {
+		in.npermitted = 0;
+		for (int i = 0; i < nt && in.npermitted < 4; i++) {
+			uint32_t a = ntohl(targets[i].sin_addr.s_addr);
+			bool private_ = (a >> 24) == 10 || (a >> 20) == (172u << 4 | 1) || (a >> 16) == (192u << 8 | 168) ||
+			                (a >> 22) == (100u << 2 | 1) || (a >> 16) == (169u << 8 | 254) || (a >> 24) == 127;
+			if (!private_) in.permitted[in.npermitted++] = targets[i];
+		}
+		if (!in.npermitted || !turn_transact(fd, TX_PERMIT, in.permitted, in.npermitted, 0)) turn_release(fd);
+	}
 
-	uint8_t msg[NP_HANDSHAKE_MAX], buf[INET_MTU + 128], plain[INET_MTU + 128];
+	uint8_t msg[NP_HANDSHAKE_MAX], buf[INET_MTU + 256], plain[INET_MTU + 128];
+	double started = now_ms();
+	bool relay_tried = false;
+	/* Test switch: a guest that reaches the host only through its relay, as
+	 * if no direct path existed (NETPLAY_INET_RELAY_ONLY=1, or the file
+	 * /tmp/netplay-inet-relay-only on a device). */
+	const char* ro = getenv("NETPLAY_INET_RELAY_ONLY");
+	bool relay_only = !host && ((ro && *ro == '1') || access("/tmp/netplay-inet-relay-only", F_OK) == 0);
 	if (!host) np_start(&in.pipe, msg);
 	double end = now_ms() + PAIR_MS, resend = 0, knock = 0;
 	while (*running && now_ms() < end) {
 		if (in.pipe.state == NP_ESTABLISHED || (host && in.pipe.state == NP_REPLIED)) break;
 		if (!host && in.pipe.state == NP_HELLO_SENT && now_ms() >= resend) {
 			size_t mn = np_resend(&in.pipe, msg);
-			for (int i = 0; mn && i < nt; i++)
+			/* The host's relay only once the direct paths have had their
+			 * chance: it costs relay traffic and a longer path. */
+			bool relay_now = now_ms() - started >= RELAY_AFTER_MS || relay_only;
+			for (int i = 0; mn && i < nt; i++) {
+				if (in.target_relay[i] && !relay_now) continue;
+				if (!in.target_relay[i] && relay_only) continue;
+				if (in.target_relay[i] && !relay_tried) { inet_log("no direct answer yet: trying the host's relay\n"); relay_tried = true; }
 				sendto(fd, msg, mn, 0, (struct sockaddr*)&targets[i], sizeof(targets[i]));
+			}
 			resend = now_ms() + RESEND_MS;
 		}
 		if (host && nt && in.pipe.state == NP_WAITING && now_ms() >= knock) {
@@ -698,13 +912,17 @@ static bool pair(bool host, volatile bool* running) {
 		ssize_t r = recvfrom(fd, buf, sizeof(buf), 0, (struct sockaddr*)&from, &fl);
 		if (r <= 0) continue;
 		if (from.sin_addr.s_addr == in.stun_addr.sin_addr.s_addr && from.sin_port == in.stun_addr.sin_port) continue;
+		size_t rl = (size_t)r;
+		bool relayed;
+		if (!turn_unwrap(buf, &rl, &from, &relayed)) continue;
 		size_t rn = 0;
 		NP_State before = in.pipe.state;
-		int m = np_recv(&in.pipe, buf, (size_t)r, plain, sizeof(plain), msg, &rn);
+		int m = np_recv(&in.pipe, buf, rl, plain, sizeof(plain), msg, &rn);
 		/* The peer is wherever its handshake came from - for the guest, the
-		 * candidate whose REPLY arrived first. */
-		if (rn || in.pipe.state != before) in.peer_addr = from;
-		if (rn) sendto(fd, msg, rn, 0, (struct sockaddr*)&from, sizeof(from));
+		 * candidate whose REPLY arrived first; for the host, through its
+		 * relay if that is how the guest got in. */
+		if (rn || in.pipe.state != before) { in.peer_addr = from; in.via_relay = relayed; }
+		if (rn) send_to(fd, msg, rn, &from, relayed);
 		if (m == NP_E_PASSKEY) { inet_log("passkey refused by the host\n"); set_error("passkey refused"); return false; }
 		if (m == NP_E_LOCKED) { inet_log("too many wrong passkeys: this room is locked\n"); set_error("room locked"); return false; }
 	}
@@ -712,9 +930,16 @@ static bool pair(bool host, volatile bool* running) {
 	if (ok) {
 		char a[INET_ADDRSTRLEN];
 		inet_ntop(AF_INET, &in.peer_addr.sin_addr, a, sizeof(a));
-		if (host) inet_log("paired with %s:%u (attempt %d of %d)\n", a, ntohs(in.peer_addr.sin_port), in.pipe.attempts, in.pipe.max_attempts);
-		else inet_log("paired with %s:%u\n", a, ntohs(in.peer_addr.sin_port));
+		bool through = in.via_relay;
+		for (int i = 0; !host && i < nt; i++)
+			if (in.target_relay[i] && same_addr(&targets[i], &in.peer_addr)) through = true;
+		if (host) inet_log("paired with %s:%u%s (attempt %d of %d)\n", a, ntohs(in.peer_addr.sin_port),
+		                   through ? " through our relay" : "", in.pipe.attempts, in.pipe.max_attempts);
+		else inet_log("paired with %s:%u%s\n", a, ntohs(in.peer_addr.sin_port), through ? " (the host's relay)" : "");
 		in.paired = true;
+		/* Reached directly: the relay is not needed this time. */
+		if (host && !in.via_relay) turn_release(fd);
+		in.turn_next = now_ms() + TURN_TICK_MS;
 	}
 	return ok;
 }
@@ -826,6 +1051,7 @@ static void* bridge(void* arg) {
 		if (r < 0) { why = "ENet service failed"; gone = true; }
 		if (gone) break;
 		if (toward_netlink.len && !flush_toward_netlink()) { why = "netlink's end of the stream failed"; break; }
+		turn_tick(in.host->socket);
 		enet_host_flush(in.host);
 	}
 	if (in.peer) {
@@ -895,6 +1121,7 @@ void Inet_disconnect(void) {
 
 void Inet_shutdown(void) {
 	Inet_disconnect();
+	if (in.host) turn_release(in.host->socket);
 	if (in.host) { enet_host_destroy(in.host); in.host = NULL; }
 	if (in.enet_ready) { enet_deinitialize(); in.enet_ready = false; }
 }

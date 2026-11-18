@@ -18,6 +18,15 @@
  * gets the host's candidates and the host's next request gets the guest's.
  * One guest per registration. It never sees game traffic or the passkey.
  *
+ *   POST /v1/turn     (empty body) a relay login for a host that wants one:
+ *       TURN <host> <port> <username> <password>     or    ERR noturn
+ *   From Metered (METERED_APP, and the METERED_KEY secret - its read-only API
+ *   key, which never leaves Cloudflare), cached for an hour. A host offers the
+ *   relay address it allocates as one more candidate; see shim/turn.h.
+ *
+ * Candidates may carry a third word, "relay": CAND <ip> <port> relay, passed
+ * on as PEER <ip> <port> relay, so a guest tries it only after the direct ones.
+ *
  * One Durable Object per room+purpose keeps the state; another per client
  * address counts joins (60 a minute), so walking the 10000 room numbers is slow.
  */
@@ -40,11 +49,11 @@ function parse(body) {
 		if (!w[0] || w[0] === "NETPLAY-RDV") continue;
 		if (w[0] === "HOST" && w.length === 4 && !req.kind) Object.assign(req, { kind: "host", room: w[1], purpose: w[2], token: w[3] });
 		else if (w[0] === "JOIN" && w.length === 3 && !req.kind) Object.assign(req, { kind: "join", room: w[1], purpose: w[2] });
-		else if (w[0] === "CAND" && w.length === 3 && req.cands.length < 4) {
+		else if (w[0] === "CAND" && (w.length === 3 || (w.length === 4 && w[3] === "relay")) && req.cands.length < 5) {
 			const port = Number(w[2]);
 			if (!/^(\d{1,3}\.){3}\d{1,3}$/.test(w[1]) || w[1].split(".").some((o) => Number(o) > 255) ||
 			    !Number.isInteger(port) || port < 1 || port > 65535) return null;
-			req.cands.push(`${w[1]} ${port}`);
+			req.cands.push(w.length === 4 ? `${w[1]} ${port} relay` : `${w[1]} ${port}`);
 		} else if (w[0] === "END") { req.end = true; break; }
 		else return null;
 	}
@@ -54,10 +63,39 @@ function parse(body) {
 	return req;
 }
 
+let turnCache = null;   // { line, until }
+
+async function turnLogin(env) {
+	if (turnCache && Date.now() < turnCache.until) return turnCache.line;
+	if (!env.METERED_APP || !env.METERED_KEY) return null;
+	const r = await fetch(`https://${env.METERED_APP}.metered.live/api/v1/turn/credentials?apiKey=${encodeURIComponent(env.METERED_KEY)}`);
+	if (!r.ok) return null;
+	const servers = await r.json();
+	// The first plain UDP turn: URL, on port 80 when there is one.
+	let best = null;
+	for (const s of Array.isArray(servers) ? servers : []) {
+		for (const u of [].concat(s.urls || s.url || [])) {
+			const m = /^turn:([A-Za-z0-9.-]+):(\d+)$/.exec(u);
+			if (!m || !s.username || !s.credential) continue;
+			const cand = `TURN ${m[1]} ${m[2]} ${s.username} ${s.credential}\n`;
+			if (!best || m[2] === "80") best = cand;
+		}
+	}
+	if (best) turnCache = { line: best, until: Date.now() + 3600 * 1000 };
+	return best;
+}
+
 export default {
 	async fetch(request, env) {
 		const url = new URL(request.url);
 		if (request.method === "GET" && url.pathname === "/") return text("netplay rendezvous\n");
+		if (request.method === "POST" && url.pathname === "/v1/turn") {
+			const ip = request.headers.get("cf-connecting-ip") || "unknown";
+			const limiter = env.LIMITS.get(env.LIMITS.idFromName(ip));
+			if (!(await limiter.allow(JOINS_PER_MIN))) return text("ERR busy\n", 429);
+			const line = await turnLogin(env).catch(() => null);
+			return text(line || "ERR noturn\n", line ? 200 : 503);
+		}
 		if (request.method !== "POST" || url.pathname !== "/v1/rdv") return text("ERR bad\n", 404);
 		const body = await request.text();
 		if (body.length > 1024) return text("ERR bad\n", 413);
