@@ -12,6 +12,7 @@
 #include <unistd.h>
 
 #include "control.h"
+#include "engines.h"
 #include "internet.h"
 
 char   status[256] = "";
@@ -541,7 +542,7 @@ int NC_ctlMain(int argc, char* argv[]) {
 	NS_init();
 	/* Core inspection is safe to warm in the background while PyUI starts.
 	 * It only reads spruce's emulator choices and needs no network recovery. */
-	if (strcmp(cmd, "cores") && strcmp(cmd, "core-option")) {
+	if (strcmp(cmd, "cores") && strcmp(cmd, "core-option") && strcmp(cmd, "engine")) {
 		NS_cleanupStaleSession();
 		NS_wifiRecoverIfStranded();
 		NS_cableRecover();
@@ -601,6 +602,42 @@ int NC_ctlMain(int argc, char* argv[]) {
 		if (argc == 3 && NS_setLinkOption(arg, argv[2])) return ctl_result(true);
 		snprintf(status, sizeof(status), "Could not save core option");
 		return ctl_result(false);
+	}
+
+	/* engine                  the pins, one "pin SYS ENGINE" line each
+	 * engine SYS ENGINE       as host, run ENGINE for SYS whatever the table
+	 *                         ranks first (testing a particular core)
+	 * engine SYS auto         back to the table; "engine clear" for all
+	 * The host decides at join, so arm (or re-arm) after changing a pin. */
+	if (!strcmp(cmd, "engine")) {
+		if (!strcmp(arg, "clear")) {
+			NS_enginePinsClear();
+			snprintf(status, sizeof(status), "engine pins cleared");
+			return ctl_result(true);
+		}
+		if (!arg[0]) {
+			char name[48];
+			for (int s = 0; s < NS_engineSystemCount(); s++)
+				if (NS_enginePinGet(NS_engineSystemAt(s), name, sizeof(name)))
+					printf("pin\t%s\t%s\n", NS_engineSystemAt(s), name);
+			return 0;
+		}
+		const char* sys = NS_engineSystem(arg);
+		if (!sys || argc < 3) {
+			snprintf(status, sizeof(status), "engine SYS ENGINE|auto, or engine clear");
+			return ctl_result(false);
+		}
+		bool cleared = !strcmp(argv[2], "auto");
+		if (!cleared && !NS_engineServes(sys, argv[2])) {
+			snprintf(status, sizeof(status), "%s has no engine %s", sys, argv[2]);
+			return ctl_result(false);
+		}
+		if (!NS_enginePinSet(sys, cleared ? NULL : argv[2])) {
+			snprintf(status, sizeof(status), "could not save the pin");
+			return ctl_result(false);
+		}
+		snprintf(status, sizeof(status), "%s=%s", sys, cleared ? "auto" : argv[2]);
+		return ctl_result(true);
 	}
 
 	if (!strcmp(cmd, "peers")) {

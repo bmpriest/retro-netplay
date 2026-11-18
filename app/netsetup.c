@@ -1657,6 +1657,60 @@ static const NS_Engine* chosen_engine(const char* system) {
 	return NS_engineAt(NS_engineIndex(name));
 }
 
+/* Pins (ctl engine SYS ENGINE): the host runs the named engine for a system
+ * instead of the table's pick, when both devices have it. For testing a
+ * particular core; one "SYS=ENGINE" line each in <state>/engine-pins. */
+static void engine_pins_path(char* out, size_t len) {
+	snprintf(out, len, "%s/engine-pins", ns_state);
+}
+
+static bool engine_pin(const char* sys, char* name, size_t cap) {
+	char path[512], line[96];
+	engine_pins_path(path, sizeof(path));
+	FILE* f = fopen(path, "r");
+	if (!f) return false;
+	size_t sl = strlen(sys);
+	bool found = false;
+	while (!found && fgets(line, sizeof(line), f)) {
+		line[strcspn(line, "\r\n")] = '\0';
+		if (!strncmp(line, sys, sl) && line[sl] == '=' && line[sl + 1]) {
+			snprintf(name, cap, "%s", line + sl + 1);
+			found = true;
+		}
+	}
+	fclose(f);
+	return found;
+}
+
+bool NS_enginePinSet(const char* sys, const char* name) {
+	char path[512], tmp[520], line[96];
+	engine_pins_path(path, sizeof(path));
+	snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+	FILE* out = fopen(tmp, "w");
+	if (!out) return false;
+	FILE* in = fopen(path, "r");
+	size_t sl = strlen(sys);
+	int kept = 0;
+	while (in && fgets(line, sizeof(line), in)) {
+		if (!strncmp(line, sys, sl) && line[sl] == '=') continue;
+		fputs(line, out);
+		kept++;
+	}
+	if (in) fclose(in);
+	if (name) { fprintf(out, "%s=%s\n", sys, name); kept++; }
+	if (fclose(out) != 0) { remove(tmp); return false; }
+	if (!kept) { remove(tmp); remove(path); return true; }
+	return rename(tmp, path) == 0;
+}
+
+void NS_enginePinsClear(void) {
+	char path[512];
+	engine_pins_path(path, sizeof(path));
+	remove(path);
+}
+
+bool NS_enginePinGet(const char* sys, char* name, size_t cap) { return engine_pin(sys, name, cap); }
+
 /* Host: the guest's capabilities came with its manifest. */
 static void decide_engines(void) {
 	engine_choice[0] = engine_hints[0] = '\0';
@@ -1674,6 +1728,17 @@ static void decide_engines(void) {
 		const char* sys = NS_engineSystemAt(s);
 		char hint[64];
 		int e = NS_engineResolve(sys, &host, &guest, hint, sizeof(hint));
+		char pin[48];
+		if (engine_pin(sys, pin, sizeof(pin))) {
+			int p = NS_enginePinned(sys, pin, &host, &guest);
+			if (p >= 0) {
+				ns_log("engines: %s pinned to %s (table: %s)\n", sys, pin, e >= 0 ? NS_engineAt(e)->name : "none");
+				e = p;
+			} else
+				ns_log("engines: %s pinned to %s, which %s; running the table's %s\n", sys, pin,
+				       NS_engineServes(sys, pin) ? "a device here lacks" : "does not serve it",
+				       e >= 0 ? NS_engineAt(e)->name : "none");
+		}
 		if (e >= 0 && n < sizeof(engine_choice))
 			n += (size_t)snprintf(engine_choice + n, sizeof(engine_choice) - n, "%s%s:%s",
 			                      n ? "," : "", sys, NS_engineAt(e)->name);

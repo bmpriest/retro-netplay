@@ -150,6 +150,28 @@ int main(int argc, char** argv) {
 	printf("  %s unknown engine names are ignored\n", same ? "ok  " : "FAIL");
 	if (!same) failures++;
 
+	printf("== pins (ctl engine)\n");
+	{
+		NS_EngineCaps sp = caps_of(&PROFILES[find("spruce 64-bit")]);
+		NS_EngineCaps nx = caps_of(&PROFILES[find("NextUI 64-bit")]);
+		NS_EngineCaps a30 = caps_of(&PROFILES[find("spruce A30")]);
+		struct { const char* sys; const char* pin; NS_EngineCaps* h; NS_EngineCaps* g; const char* want; } P[] = {
+			{ "GB",  "armgba-together", &sp, &sp,  "armgba-together" },  /* below Gambatte, still pinnable */
+			{ "GBC", "armgba-separate", &sp, &sp,  "armgba-separate" },
+			{ "GBA", "mgba-dual",       &sp, &sp,  "mgba-dual" },        /* outranked by armGBA */
+			{ "GBA", "armgba-together", &sp, &a30, "armgba-together" },  /* tier ignored */
+			{ "GB",  "armgba-together", &sp, &nx,  "-" },                /* the guest lacks it */
+			{ "FC",  "pcsx_rearmed",    &sp, &sp,  "-" },                /* not an FC engine */
+		};
+		for (size_t i = 0; i < sizeof(P) / sizeof(P[0]); i++) {
+			int e = NS_enginePinned(P[i].sys, P[i].pin, P[i].h, P[i].g);
+			const char* got = e < 0 ? "-" : NS_engineAt(e)->name;
+			bool ok = !strcmp(got, P[i].want);
+			printf("  %s %s pinned %s: %s\n", ok ? "ok  " : "FAIL", P[i].sys, P[i].pin, got);
+			if (!ok) failures++;
+		}
+	}
+
 	printf("%s (%d failures)\n", failures ? "FAILED" : "ok", failures);
 	return failures != 0;
 }

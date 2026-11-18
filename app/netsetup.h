@@ -293,6 +293,10 @@ void NS_linkOptions(char* text, size_t cap);
  * a session with a device like it); false where the table leaves the system
  * to the firmware. tag is a firmware tag (GB, MGBA, SMS, ...). */
 bool NS_engineCore(const char* tag, char* core, int len);
+/* Testing: pin a system's engine on this device as host (name NULL clears). */
+bool NS_enginePinSet(const char* sys, const char* name);
+bool NS_enginePinGet(const char* sys, char* name, size_t cap);
+void NS_enginePinsClear(void);
 bool NS_setLinkOption(const char* key, const char* value);
 
 /* Is this core present anywhere we would load it from? Used to grey out an

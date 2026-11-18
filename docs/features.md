@@ -187,6 +187,15 @@ session ends. See [analysis/core-options.md](analysis/core-options.md).
   family), and loads it in place of the firmware's choice. Players don't pick
   cores. The full table is [engine-matrix.md](engine-matrix.md); peers on
   builds before v1.0.0 keep each device's own core.
+- **Engine pins** (testing only, decided 2026-11-18): `ctl engine SYS ENGINE`
+  on the host runs that engine for a system in the sessions it arms,
+  whatever the table ranks first, tier and word size included, as long as
+  both devices have it and the table lists it for that system (armGBA is
+  listed for GB and GBC below Gambatte for this). `ctl engine` lists the
+  pins, `ctl engine SYS auto` and `ctl engine clear` remove them; the host's
+  broker.log says when a pin was used or why not. No menu shows them: the
+  table stays what players get. `testing/internet/campaign.sh` pins mGBA
+  Dual for GBA and armGBA Together for GB/GBC in those phases.
 - **Compatibility cores** (Stable): when two devices' installed cores would
   compute differently, both load the same packaged build for that session, and
   the game shows "Starting with compatibility core..." for two seconds. When no

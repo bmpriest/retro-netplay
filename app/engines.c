@@ -32,8 +32,14 @@ static const NS_Engine ENGINES[] = {
 	{ "GG",     "picodrive",       "picodrive",          NULL,       1, true,  ENG_GATE_NONE },
 	{ "GB",     "gambatte-dual",   "gambatte",           "paired",   1, true,  ENG_GATE_NONE },
 	{ "GB",     "gambatte-link",   "gambatte",           "link",     1, true,  ENG_GATE_NONE },
+	/* armGBA plays GB and GBC too. Below Gambatte, which every device has,
+	 * so the table never reaches it: here so a pin can choose it. */
+	{ "GB",     "armgba-together", "armgba",             "together", 2, true,  ENG_GATE_NONE },
+	{ "GB",     "armgba-separate", "armgba",             "separate", 1, true,  ENG_GATE_NONE },
 	{ "GBC",    "gambatte-dual",   "gambatte",           "paired",   1, true,  ENG_GATE_NONE },
 	{ "GBC",    "gambatte-link",   "gambatte",           "link",     1, true,  ENG_GATE_NONE },
+	{ "GBC",    "armgba-together", "armgba",             "together", 2, true,  ENG_GATE_NONE },
+	{ "GBC",    "armgba-separate", "armgba",             "separate", 1, true,  ENG_GATE_NONE },
 	{ "GBA",    "armgba-together", "armgba",             "together", 2, true,  ENG_GATE_NONE },
 	{ "GBA",    "armgba-separate", "armgba",             "separate", 1, true,  ENG_GATE_NONE },
 	{ "GBA",    "mgba-dual",       "mgba",               "paired",   3, true,  ENG_GATE_NONE },
@@ -130,6 +136,23 @@ int NS_engineResolve(const char* system, const NS_EngineCaps* host,
 		}
 	}
 	return -1;
+}
+
+int NS_enginePinned(const char* system, const char* name,
+                    const NS_EngineCaps* host, const NS_EngineCaps* guest) {
+	if (!system || !name || !host || !guest) return -1;
+	for (int r = 0; r < ROWS; r++) {
+		if (strcmp(ENGINES[r].system, system) || strcmp(ENGINES[r].name, name)) continue;
+		int i = NS_engineIndex(name);
+		return host->have[i] && guest->have[i] ? i : -1;
+	}
+	return -1;
+}
+
+bool NS_engineServes(const char* system, const char* name) {
+	for (int r = 0; system && name && r < ROWS; r++)
+		if (!strcmp(ENGINES[r].system, system) && !strcmp(ENGINES[r].name, name)) return true;
+	return false;
 }
 
 void NS_engineCapsEncode(const NS_EngineCaps* caps, char* out, size_t len) {

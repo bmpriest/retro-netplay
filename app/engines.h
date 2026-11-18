@@ -66,6 +66,13 @@ const char* NS_engineSystemAt(int i);
 int NS_engineResolve(const char* system, const NS_EngineCaps* host,
                      const NS_EngineCaps* guest, char* hint, size_t hint_len);
 
+/* A pin (ctl engine, for testing): the named engine for a system when it is
+ * one of that system's rows and both devices have it, whatever its rank, tier
+ * or word size; else -1. */
+int NS_enginePinned(const char* system, const char* name,
+                    const NS_EngineCaps* host, const NS_EngineCaps* guest);
+bool NS_engineServes(const char* system, const char* name);
+
 /* Encodes a device's caps as "tier=N;arch=32|64|64+32;have=a,b;install=c",
  * and back. Unknown engine names are ignored, so tables can grow. */
 void NS_engineCapsEncode(const NS_EngineCaps* caps, char* out, size_t len);
