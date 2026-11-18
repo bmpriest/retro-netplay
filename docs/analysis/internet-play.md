@@ -341,11 +341,49 @@ not yet a tuning tool. Before ranking anything on it again, its jitter needs
 modelling on measured paths (bursts and slow drift, not independent
 per-packet draws) and checking against a run like this one.
 
-Next: ENet as the reliable channel to wire into `netlink.c` first, with
-states chunked by its queue; on cellular, ENet with 32 and 128 KB chunks and
-KCP with window 128; a cellular run with real games once the shim speaks it;
-a second carrier and a second house network, since one pair of networks is
-one data point.
+### netlink over ENet (transport=enet, `shim/inet.c`)
+
+Built as the plan above has it, with one simplification: netlink's protocol
+is untouched. `Inet_connect()` pairs through the pipe (STUN and a knock when
+there is a peer address), connects ENet on the same socket, and hands the
+worker one end of a socketpair in place of its TCP connection; a bridge
+thread carries that stream over ENet's reliable channel. Input and hash
+datagrams keep their own redundant path, sealed beside ENet, through the
+same token check as on a LAN. `shim/test/inet.sh` pairs two harnesses on
+loopback in `make test`.
+
+**First real game, 2026-11-17.** River City Ransom, house WiFi and the
+phone's cellular hotspot; armed over Tailscale (the broker still speaks only
+LAN), then played over our own path: `testing/internet/inetplay.sh` added the
+inet lines and stood in for the rendezvous server. Both shims got their STUN
+mapping, the host knocked, the pipe paired on the first attempt, ENet
+connected, netlink measured the link and agreed delay 9. 5790 frames, every
+checkpoint agreed. Once the stream went silent for 5 s; netlink dropped,
+re-punched, re-paired and resynced in half a second and play went on.
+
+But play was poor: 15-33% of frames stalled in some 10 s windows, the longest
+stalls 1-2 s, against 3.4% for the same game over Tailscale's TCP that
+morning. The cause is in the logs: cellular loss came in bursts longer than
+the three copies each input datagram carries, 295 inputs had to be asked
+for again, and the request and the resend both cross the ENet stream - whose
+retransmission backs off far more than TCP's (ENet doubles its timeout from
+a round trip plus four deviations; Linux TCP retries from about 200 ms). The
+5 s silence was the same thing at its worst.
+
+Next, in order:
+1. Inputs never wait on the reliable stream: CMD_INPUT_REQUEST and its
+   answer go as sealed datagrams, repeated until answered.
+2. More redundancy on internet sessions (8 entries instead of 3 costs ~50
+   bytes a datagram) so a burst rarely needs a request at all.
+3. ENet's retransmission bounds for the stream (initial round trip, the
+   backoff cap) set from the measured link; then the silence timeout, which
+   should not fire before ENet itself gives up.
+4. The same game again on cellular, then Street Fighter II and Streets of
+   Rage 2, with the input delay played reported beside fps.
+5. The broker's exchange (55439) over the same path, so arming needs no
+   Tailscale; then a real rendezvous server.
+A second carrier and a second house network remain owed: one pair of
+networks is one data point.
 
 ## Rollback over the internet
 
