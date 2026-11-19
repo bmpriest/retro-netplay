@@ -315,12 +315,15 @@ for test in "$@"; do
 	# outlives a clean exit (a relaunched host resumes from it), so without
 	# clearing it a test would start where the previous run of the game ended.
 	# A game already running (--play-only) keeps its checkpoint.
+	# The marker lists the game logs already there, so check.sh takes only a
+	# new one, whatever the files' dates and the shell's time zone say.
+	mark="{ echo '# netplay game logs before this test'; find /mnt/SDCARD/.userdata/*/logs/netplay-games /mnt/SDCARD/Saves/netplay/logs/netplay-games -name '*.log' 2>/dev/null; } > $HELPERS/started"
 	if [ $play_only = 1 ]; then
-		sshd "$host" "touch $HELPERS/started"
+		sshd "$host" "$mark"
 	else
-		sshd "$host" "touch $HELPERS/started; rm -f /tmp/netplay-host-*.state"
+		sshd "$host" "$mark; rm -f /tmp/netplay-host-*.state"
 	fi
-	sshd "$guest" "touch $HELPERS/started"
+	sshd "$guest" "$mark"
 
 	# spruce stops a core-changing launch to ask about transferring the
 	# save; no test can answer it mid-run, so the question is off for the

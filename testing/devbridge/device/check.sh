@@ -27,9 +27,21 @@ MARK=/tmp/netplay-devbridge/started
 
 fail() { echo "FAIL: $*"; exit 1; }
 
+# A log not listed in the marker (run.sh writes there the logs that existed
+# when the test began), newest by the time in its name. Not by the files'
+# dates: FAT keeps local time, so a card written under another time zone
+# (the spruce RG35XXH after a repair) holds logs dated hours ahead; and not
+# by comparing names with the marker's time, as DevBridge's SSH shell on the
+# Mini Flip has no TZ and reads that time as UTC.
 find_log() {
-	log=$(ls -t $(find /mnt/SDCARD/.userdata/*/logs/netplay-games /mnt/SDCARD/Saves/netplay/logs/netplay-games -name '*.log' -newer "$MARK" 2>/dev/null) 2>/dev/null |
-		grep -F "$1" | head -1)
+	if head -1 "$MARK" 2>/dev/null | grep -q '^# netplay game logs'; then
+		log=$(find /mnt/SDCARD/.userdata/*/logs/netplay-games /mnt/SDCARD/Saves/netplay/logs/netplay-games \
+			-name '*.log' 2>/dev/null | grep -F "$1" | grep -vxF -f "$MARK" |
+			awk -F/ '{ print substr($NF, 1, 15) " " $0 }' | sort -r | head -1 | cut -d' ' -f2-)
+	else
+		log=$(ls -t $(find /mnt/SDCARD/.userdata/*/logs/netplay-games /mnt/SDCARD/Saves/netplay/logs/netplay-games -name '*.log' -newer "$MARK" 2>/dev/null) 2>/dev/null |
+			grep -F "$1" | head -1)
+	fi
 	[ -n "$log" ] || fail "no netplay log for $1 since this test started (per-game logs need: ctl.sh set verbose_logs 1)"
 	echo "log: $log"
 }
