@@ -317,7 +317,7 @@ for test in "$@"; do
 	# A game already running (--play-only) keeps its checkpoint.
 	# The marker lists the game logs already there, so check.sh takes only a
 	# new one, whatever the files' dates and the shell's time zone say.
-	mark="{ echo '# netplay game logs before this test'; find /mnt/SDCARD/.userdata/*/logs/netplay-games /mnt/SDCARD/Saves/netplay/logs/netplay-games -name '*.log' 2>/dev/null; } > $HELPERS/started"
+	mark="{ echo '# netplay game logs before this test'; find /mnt/SDCARD/.userdata/*/logs/netplay-games /mnt/SDCARD/Saves/netplay/logs/netplay-games -name '*.log' 2>/dev/null; true; } > $HELPERS/started"
 	if [ $play_only = 1 ]; then
 		sshd "$host" "$mark"
 	else

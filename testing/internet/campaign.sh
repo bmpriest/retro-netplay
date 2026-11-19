@@ -244,7 +244,9 @@ phase() {
 	else printf '%s\t%s\tnot armed\n' "$ph_pass" "$ph_name" >> "$SUM"; fi
 }
 
-trap 'ctl "$H" "engine clear" >/dev/null; inputs_back; [ -n "$ASKPASS" ] && rm -f "$ASKPASS"' EXIT INT TERM
+# Cleanup on the way out; INT and TERM exit (a trap alone would carry on).
+trap 'ctl "$H" "engine clear" >/dev/null; inputs_back; [ -n "$ASKPASS" ] && rm -f "$ASKPASS"' EXIT
+trap 'exit 130' INT TERM
 
 push_helpers
 battery_start
