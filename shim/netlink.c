@@ -152,6 +152,12 @@ enum {
  * it in any case. Probes are cheap - 5 header bytes and 4 payload, a few times
  * a second - and are what the delay negotiation is derived from. */
 #define RTT_PROBE_MS   100
+/* A probe still unanswered after this is lost, and the next one goes out. A
+ * peer can miss one while it is still connecting (it echoes only once it
+ * counts itself connected); without this the prober waited on that echo for
+ * the whole connection, and spruce sessions on the Mini Flip and RG35XXH
+ * never measured the link, running at the floor (2026-11-18). */
+#define RTT_LOST_MS    1500
 /* 64 at one probe per 100 ms is ~6 s of history: long enough for an internet
  * session to judge its delay during play, not just at the handshake. */
 #define RTT_SAMPLES    64
@@ -1142,6 +1148,12 @@ static void* worker(void* arg) {
 
 		/* One probe in flight at a time: a lost echo costs one sample rather
 		 * than corrupting the estimate with a mismatched pair. */
+		if (nl.rtt_outstanding && ms_since(&nl.rtt_sent_at) > RTT_LOST_MS) {
+			/* A late echo then carries an old token and is ignored. */
+			pthread_mutex_lock(&nl.lock);
+			nl.rtt_outstanding = false;
+			pthread_mutex_unlock(&nl.lock);
+		}
 		if (!nl.rtt_outstanding && ms_since(&nl.rtt_last_probe) > RTT_PROBE_MS) {
 			pthread_mutex_lock(&nl.lock);
 			uint32_t token = ++nl.rtt_token;
@@ -1359,6 +1371,13 @@ static void* worker(void* arg) {
 		}
 
 		if (hdr.cmd == CMD_RTT_PROBE && size == 4) {
+			/* Test hook: this process never answers its first probe, as a
+			 * peer can miss one while it is still connecting. */
+			static bool first_echo_dropped;
+			if (!first_echo_dropped && getenv("NETLINK_TEST_DROP_FIRST_ECHO")) {
+				first_echo_dropped = true;
+				goto rtt_probe_done;
+			}
 			/* Echo verbatim and immediately - this runs on the worker thread, so
 			 * the turnaround does not wait on the frontend and the number stays
 			 * a measure of the link rather than of the peer's frame loop. */
@@ -1368,6 +1387,7 @@ static void* worker(void* arg) {
 			pthread_mutex_unlock(&nl.lock);
 			if (!sent && nl.connected) drop_connection("rtt echo send failed");
 		}
+		rtt_probe_done:
 
 		if (hdr.cmd == CMD_RTT_ECHO && size == 4) {
 			uint32_t token = ntohl(*(uint32_t*)buf);

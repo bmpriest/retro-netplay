@@ -758,6 +758,30 @@ for side in h32 c32; do
 done
 
 echo
+echo "== a lost echo does not end the link measurement"
+# One probe is in flight at a time. A peer still connecting can miss the
+# first; with no timeout the prober waited on it for the whole connection, so
+# spruce sessions never measured the link and ran at the floor (2026-11-18).
+PORT33=$((PORT + 61))
+printf 'role=host\nport=%s\nmode=netplay\ninput_delay=3\ninput_delay_auto=1\n' "$PORT33" > "$OUT/h33.session"
+printf 'role=client\nport=%s\npeer=127.0.0.1\nmode=netplay\ninput_delay=3\ninput_delay_auto=1\n' "$PORT33" > "$OUT/c33.session"
+NETLINK_TEST_DROP_FIRST_ECHO=1 NETPLAY_REAL_CORE="$OUT/fake_libretro.so" \
+	NETPLAY_SESSION="$OUT/h33.session" "$OUT/harness" "$SHIM" 400 5 > "$OUT/h33.log" 2>&1 &
+H33=$!
+sleep 0.2
+NETLINK_TEST_DROP_FIRST_ECHO=1 NETPLAY_REAL_CORE="$OUT/fake_libretro.so" \
+	NETPLAY_SESSION="$OUT/c33.session" "$OUT/harness" "$SHIM" 400 5 > "$OUT/c33.log" 2>&1 &
+C33=$!
+wait $H33 2>/dev/null || true
+wait $C33 2>/dev/null || true
+for side in h33 c33; do
+	n=$(sed -n 's/.*link rtt over \([0-9]*\) samples.*/\1/p' "$OUT/$side.log" | head -1)
+	[ -n "$n" ] && [ "$n" -ge 2 ] \
+		&& echo "  ok   $side measured the link ($n samples) after a lost echo" \
+		|| { echo "  MISS $side measured '${n:-no}' samples after a lost echo"; fail=1; }
+done
+
+echo
 echo "== a checkpoint the relaunched core cannot load is discarded, not fatal"
 PORT31=$((PORT + 30))
 SID31=$(printf '%032x' "$PORT31")

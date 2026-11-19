@@ -1400,13 +1400,13 @@ static int rtt_proposed_delay(void) {
 	return (int)delay;
 }
 
-/* How long to let probes accumulate before proposing. At one probe per 100ms
- * this is around ten samples, which is enough for a maximum to have seen a
- * spike, and short enough to disappear behind the bootstrap overlay. */
-#define RTT_SETTLE_MS 1000
-/* ...or until this many have arrived, whichever is first. A maximum needs more
- * than one sample to mean anything; three keeps startup well under a second. */
+/* Propose once this many round trips have arrived. A maximum needs more than
+ * one sample to mean anything; three keeps startup well under a second. */
 #define RTT_MIN_SAMPLES 3
+/* ...or give up after this. It was 1 s, but a lost probe holds the next for
+ * netlink's RTT_LOST_MS (1.5 s), so a link that lost its first had no samples
+ * yet and kept the floor; on a healthy link three arrive in ~300 ms. */
+#define RTT_SETTLE_MS 4000
 
 /* Internet sessions wait for a percentile's worth: about 1.5 s of probes. */
 #define RTT_MIN_SAMPLES_INET 12
@@ -1415,9 +1415,10 @@ static int rtt_proposed_delay(void) {
 static bool rtt_settled(const struct timeval* since) {
 	unsigned samples = 0;
 	NetLink_rttStats(NULL, NULL, &samples);
+	long ms = elapsed_ms(since);
 	if (NetLink_isInternet())
-		return samples >= RTT_MIN_SAMPLES_INET || elapsed_ms(since) >= RTT_SETTLE_MS_INET;
-	return samples >= RTT_MIN_SAMPLES || elapsed_ms(since) >= RTT_SETTLE_MS;
+		return samples >= RTT_MIN_SAMPLES_INET || ms >= RTT_SETTLE_MS_INET;
+	return samples >= RTT_MIN_SAMPLES || ms >= RTT_SETTLE_MS;
 }
 
 /* Both sides adopt the higher proposal. Order-independent and needs no extra
