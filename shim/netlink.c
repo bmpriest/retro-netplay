@@ -1153,6 +1153,20 @@ static void* worker(void* arg) {
 			if (!sent) { drop_connection("heartbeat send failed"); continue; }
 		}
 
+		/* Test hook: drop this process's connection once, this long after it
+		 * came up, as a link loss mid-game does. */
+		{
+			static bool test_dropped;
+			static struct timeval test_since;
+			const char* v = getenv("NETLINK_TEST_DROP_AT_MS");
+			if (v && !test_since.tv_sec) gettimeofday(&test_since, NULL);
+			if (v && !test_dropped && ms_since(&test_since) > atol(v)) {
+				test_dropped = true;
+				drop_connection("test hook: dropped once");
+				continue;
+			}
+		}
+
 		/* One probe in flight at a time: a lost echo costs one sample rather
 		 * than corrupting the estimate with a mismatched pair. */
 		if (nl.rtt_outstanding && ms_since(&nl.rtt_sent_at) > RTT_LOST_MS) {

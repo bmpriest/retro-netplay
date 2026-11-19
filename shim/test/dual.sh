@@ -10,7 +10,7 @@ CC="${CC:-cc}"
 OUT=$(mktemp -d)
 PORT=${PORT:-$((42000 + ($$ % 18000)))}
 cleanup() {
-	kill "$HOST_PID" "$CLIENT_PID" "$HOST2_PID" "$CLIENT2_PID" "$HOST3_PID" "$CLIENT3_PID" 2>/dev/null || true
+	kill "$HOST_PID" "$CLIENT_PID" "$HOST2_PID" "$CLIENT2_PID" "$HOST3_PID" "$CLIENT3_PID" "$HOST4_PID" "$CLIENT4_PID" 2>/dev/null || true
 	if [ -n "$KEEP_TEST_OUTPUT" ]; then echo "test logs kept at $OUT"; else rm -rf "$OUT"; fi
 }
 trap cleanup EXIT
@@ -169,7 +169,44 @@ expect "$OUT/host3.log"   "PAIRED DESYNC at frame" "host detected the divergence
 expect "$OUT/client3.log" "PAIRED DESYNC at frame" "client detected the divergence"
 expect "$OUT/host3.log"   "Consoles have diverged" "host reported it to the player"
 
+echo "== a dropped link re-pairs the consoles and play goes on"
+# A paired game that lost its connection waited out the old link's inputs for
+# 30 s, then held the failure overlay although netlink had already reconnected
+# (Tetris on Gambatte Dual through the TURN relay, 2026-11-19). A new
+# connection must re-pair both consoles from the host's and keep playing.
+printf 'role=host\nport=%s\nmode=link\ninput_delay=3\ninstanced_gambatte=1\n' "$((PORT + 3))" \
+	> "$OUT/host4.session"
+printf 'role=client\nport=%s\npeer=127.0.0.1\nmode=link\ninput_delay=3\ninstanced_gambatte=1\n' \
+	"$((PORT + 3))" > "$OUT/client4.session"
+FAKE_CORE_NAME=Gambatte FAKE_CORE_NO_NETPACKET=1 HARNESS_EXPECT_CORE_NAME=Gambatte \
+	NETLINK_TEST_DROP_AT_MS=1500 NETPLAY_REAL_CORE="$OUT/gambatte_libretro.so" \
+	NETPLAY_SESSION="$OUT/host4.session" "$OUT/harness" "$SHIM" 1500 5 > "$OUT/host4.log" 2>&1 &
+HOST4_PID=$!
+sleep 0.3
+FAKE_CORE_NAME=Gambatte FAKE_CORE_NO_NETPACKET=1 HARNESS_EXPECT_CORE_NAME=Gambatte \
+	NETPLAY_REAL_CORE="$OUT/gambatte_libretro.so" \
+	NETPLAY_SESSION="$OUT/client4.session" "$OUT/harness" "$SHIM" 1500 5 > "$OUT/client4.log" 2>&1 &
+CLIENT4_PID=$!
+wait "$HOST4_PID" 2>/dev/null || true
+wait "$CLIENT4_PID" 2>/dev/null || true
+
+expect "$OUT/host4.log"   "test hook: dropped once" "host dropped its link mid-game"
+expect "$OUT/host4.log"   "connection 2 replaces 1: re-pairing" "host re-paired on the new connection"
+expect "$OUT/client4.log" "connection 2 replaces 1: re-pairing" "client re-paired on the new connection"
+for side in host4 client4; do
+	ready=$(grep -c "instanced paired core ready" "$OUT/$side.log" || true)
+	after=$(sed -n '/connection 2 replaces 1/,$p' "$OUT/$side.log" | grep -c "paired consoles agree at frame" || true)
+	[ "$ready" -ge 2 ] && [ "$after" -ge 1 ] \
+		&& echo "  ok   $side paired again and its consoles agree after the drop ($after checks)" \
+		|| { echo "  MISS $side: $ready bootstraps, $after agreeing checks after the drop"; fail=1; }
+	if grep -q "Peer stopped sending input" "$OUT/$side.log"; then
+		echo "  MISS $side waited out the old link (Peer stopped sending input)"; fail=1
+	fi
+done
+
 if [ "$fail" -ne 0 ]; then
+	echo "--- host4 ---"; grep -v "^core:" "$OUT/host4.log" | tail -n 40
+	echo "--- client4 ---"; grep -v "^core:" "$OUT/client4.log" | tail -n 40
 	echo "--- host3 ---"; tail -n 40 "$OUT/host3.log"
 	echo "--- client3 ---"; tail -n 40 "$OUT/client3.log"
 	echo "--- host ---"; tail -n 100 "$OUT/host.log"

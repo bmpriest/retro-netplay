@@ -77,6 +77,8 @@ static struct {
 	bool bridge_started;
 	void (*on_datagram)(const uint8_t*, size_t);
 	unsigned long dgram_tx, dgram_rx, enet_tx, enet_rx, dropped;
+	unsigned long send_errors;   /* datagrams the OS would not send, counted as lost */
+	int last_send_errno;
 } in = { .room = "0000", .purpose = "game", .stream = -1, .pipe_lock = PTHREAD_MUTEX_INITIALIZER };
 
 static char last_error[64];
@@ -201,7 +203,20 @@ static int seal_and_send(int fd, const struct sockaddr_in* to, uint8_t tag,
 	pthread_mutex_unlock(&in.pipe_lock);
 	if (m < 0) return -1;
 	ssize_t r = send_to(fd, out, (size_t)m, to, in.via_relay && same_addr(to, &in.peer_addr));
-	if (r < 0) return (errno == EAGAIN || errno == EWOULDBLOCK) ? 0 : -1;
+	if (r < 0) {
+		if (errno == EAGAIN || errno == EWOULDBLOCK) return 0;
+		/* Anything else the OS refuses for one datagram - a full driver queue
+		 * (ENOBUFS), a moment with no route while the radio re-associates -
+		 * is a lost packet on a lossy path, and ENet retransmits what was
+		 * reliable. Passing -1 up made enet_host_service fail and ended the
+		 * whole link (the Mini Flip, on the TURN relay, 2026-11-19); a path
+		 * that stays down is ENet's timeout to judge. */
+		int e = errno;
+		if (!in.send_errors || e != in.last_send_errno)
+			inet_log("send failed (%s); counting the datagram as lost\n", strerror(e));
+		in.send_errors++;
+		in.last_send_errno = e;
+	}
 	return (int)(len - 1);
 }
 
@@ -1074,7 +1089,7 @@ static void* bridge(void* arg) {
 				break;
 			}
 		}
-		if (r < 0) { why = "ENet service failed"; gone = true; }
+		if (r < 0) { why = in.send_errors ? "ENet service failed (after send errors)" : "ENet service failed"; gone = true; }
 		if (gone) { drain = false; break; }
 		if (toward_netlink.len && !flush_toward_netlink()) { why = "netlink's end of the stream failed"; break; }
 		turn_tick(in.host->socket);
@@ -1085,8 +1100,8 @@ static void* bridge(void* arg) {
 		enet_peer_disconnect_now(in.peer, 0);
 		in.peer = NULL;
 	}
-	inet_log("bridge ends: %s (ENet %lu out, %lu in; datagrams %lu out, %lu in; %lu refused)\n",
-	         why, in.enet_tx, in.enet_rx, in.dgram_tx, in.dgram_rx, in.dropped);
+	inet_log("bridge ends: %s (ENet %lu out, %lu in; datagrams %lu out, %lu in; %lu refused; %lu not sent)\n",
+	         why, in.enet_tx, in.enet_rx, in.dgram_tx, in.dgram_rx, in.dropped, in.send_errors);
 	/* What the peer sent before it left - often in the same service pass as
 	 * its disconnect - goes to netlink before the end-of-stream does. */
 	for (int waited = 0; toward_netlink.len && waited < 1000; waited += 10) {

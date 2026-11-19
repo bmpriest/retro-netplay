@@ -5089,6 +5089,23 @@ static bool dual_link_tick(void) {
 		dual_frame++;
 		return true;
 	}
+	/* A new connection replaces the one this pairing was built on: re-pair from
+	 * the host's consoles now. The bootstrap's own generation check sits behind
+	 * dual_bootstrapped and recovery_failed, so on its own a paired game that
+	 * lost its link waited out the old connection's inputs for 30 s, then held
+	 * the failure overlay over a link that was already back (Tetris on Gambatte
+	 * Dual through the TURN relay, 2026-11-19). Shared-screen sessions resync
+	 * on a new connection the same way (netplay_handshake). */
+	if (!dual_failed && (dual_bootstrapped || recovery_failed) && NetLink_isConnected() &&
+	    NetLink_connectionGeneration() != dual_generation) {
+		shim_log("connection %u replaces %u: re-pairing both consoles from the host's\n",
+		         NetLink_connectionGeneration(), dual_generation);
+		dual_reset_bootstrap();
+		recovery_failed = 0;
+		recovery_error[0] = '\0';
+		input_stall_since.tv_sec = input_stall_since.tv_usec = 0;
+		stall_run = 0;
+	}
 	/* dual_failed is terminal - the two builds or the two cartridges cannot be
 	 * paired at all. recovery_failed is the recoverable kind and shares the
 	 * shared-screen overlay, so a dropped link offers Wait / Solo / Exit. */
