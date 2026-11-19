@@ -2,6 +2,7 @@
 #include "engines.h"
 #include "usbnet.h"
 
+#include <limits.h>
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <dlfcn.h>
@@ -3622,10 +3623,12 @@ bool NS_stubsInstalled(void) {
 // discovery
 //////////////////////////////////////////////////////////////////////////////
 
+/* 64-bit and clamped, as netlink's: a zeroed time overflows a 32-bit long. */
 static long ms_since(const struct timeval* t) {
 	struct timeval now;
 	gettimeofday(&now, NULL);
-	return (now.tv_sec - t->tv_sec) * 1000L + (now.tv_usec - t->tv_usec) / 1000L;
+	long long ms = (long long)(now.tv_sec - t->tv_sec) * 1000LL + (now.tv_usec - t->tv_usec) / 1000;
+	return ms > LONG_MAX ? LONG_MAX : ms < LONG_MIN ? LONG_MIN : (long)ms;
 }
 
 void NS_announceStart(NS_Mode mode) {

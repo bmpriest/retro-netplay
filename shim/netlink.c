@@ -1,5 +1,6 @@
 #include "netlink.h"
 
+#include <limits.h>
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -338,10 +339,16 @@ static struct {
 /* Every line carries milliseconds since the link started. Without it a log
  * shows only ordering, which is not enough to tell a prompt failure from one
  * that happened half a minute in. */
+/* In 64 bits, clamped: from a zeroed "never" (the first RTT probe's
+ * rtt_last_probe) the seconds are ~1.8e9, and times 1000 overflowed a 32-bit
+ * long. On the A30, the Mini Flip and an H700 running 32-bit cores the result
+ * was garbage, often negative, so the first probe was never sent and no
+ * session measured its link (2026-11-18). */
 static long ms_since(const struct timeval* then) {
 	struct timeval now;
 	gettimeofday(&now, NULL);
-	return (now.tv_sec - then->tv_sec) * 1000L + (now.tv_usec - then->tv_usec) / 1000L;
+	long long ms = (long long)(now.tv_sec - then->tv_sec) * 1000LL + (now.tv_usec - then->tv_usec) / 1000;
+	return ms > LONG_MAX ? LONG_MAX : ms < LONG_MIN ? LONG_MIN : (long)ms;
 }
 
 static struct timeval nl_log_epoch;
