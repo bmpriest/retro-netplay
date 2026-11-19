@@ -205,6 +205,14 @@ static void report_options(const char* tag) {
 }
 
 static unsigned load_residue;
+/* FAKE_SAVE_ARMS_AFTER=N models picodrive's 68000 idle-loop detector: every
+ * save re-arms it to start N frames later, counted on the frame counter the
+ * state carries, and from then on it changes how the game runs (state byte
+ * 14). Where it starts is not in the state and a load leaves it alone, so
+ * two devices that saved at different frames run differently after loading
+ * the same state, until both save again. */
+static unsigned save_armed_at;
+static unsigned state_frame(void) { return state_blob[12] | (unsigned)state_blob[13] << 8; }
 
 void retro_run(void) {
 	HIT("run");
@@ -214,6 +222,12 @@ void retro_run(void) {
 			report_options("option-update");
 	}
 	state_blob[1]++;
+	if (getenv("FAKE_SAVE_ARMS_AFTER")) {
+		unsigned f = state_frame() + 1;
+		state_blob[12] = (unsigned char)f;
+		state_blob[13] = (unsigned char)(f >> 8);
+		if (save_armed_at && f >= save_armed_at) state_blob[14]++;
+	}
 	/* FAKE_LOAD_RESETS models a core whose load is not exact but is a function
 	 * of the bytes loaded (picodrive): something that is emulated state, and
 	 * shows in every save, is put back to a fixed value by a load instead of
@@ -393,6 +407,8 @@ bool retro_serialize(void* data, size_t size) {
 	if (size < sizeof(state_blob) + pad) return false;
 	memcpy(data, state_blob, sizeof(state_blob));
 	for (size_t i = 0; i < pad; i++) ((unsigned char*)data)[sizeof(state_blob) + i] = pad_byte(i);
+	if (getenv("FAKE_SAVE_ARMS_AFTER"))
+		save_armed_at = state_frame() + (unsigned)atoi(getenv("FAKE_SAVE_ARMS_AFTER"));
 	/* Byte 8 of the saved state records the savestate context the frontend
 	 * reported, so a test can see the shim answer it as RetroArch's netplay
 	 * does (ROLLBACK_NETPLAY) around its own serialize calls. */

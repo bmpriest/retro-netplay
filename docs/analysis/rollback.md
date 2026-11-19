@@ -275,6 +275,24 @@ rollback's delay loses a frame in nine. The windows the devices gave
 themselves were 3 (the spruce Brick, at 1416 MHz with a 3.2 ms frame) and 4;
 the worst rollback frame took 14.5 ms of work.
 
+**A save that arms the core (fixed 2026-11-19).** picodrive's save also
+re-arms its 68000 idle-loop detector (`SekInitIdleDet`) to start patching
+360 frames after the save, counted on the frame counter the state carries.
+That start is not saved and a load leaves it alone. The resync that leaves
+rollback has each device save at its own frame (the host what it sends, the
+guest the basis for a delta), so after loading the same state the two
+detectors began patching idle loops at different frames and the 68000s
+parted: Streets of Rage 2 between the RG35XXH and the Mini Flip desynced at
+every check after leaving rollback. The state dumps at the first bad check
+differed in picodrive's open-bus counter (`Pico.m.rotate`), the Z80 and FM
+timing a check earlier, then in 68000 registers and RAM. Lockstep's checks
+save on both at the same frames (every 300, under 360) and canon rollback
+saves every frame, which is why neither drifted on its own. Both devices now
+save once more, discarding the bytes, as they commit any resync
+(`equalise_after_resync` in `shim/shim.c`): one serialize per resync. Before:
+a desync on the first of three forced leaves on the devices; after: six of
+six clean. `rollback.sh` "save-arms" models it (`FAKE_SAVE_ARMS_AFTER`).
+
 An earlier picodrive run of 2400 frames mismatched once (frame 900), resynced
 and carried on in rollback; one more would have ended it. That is the pak
 build's drift from the table above, at the rollback rate of a real link

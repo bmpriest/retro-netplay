@@ -388,6 +388,7 @@ static uint32_t rb_resync_frame(uint32_t frame);
 static void rb_report(void);
 static void rb_read_session(const char* path);
 static const char* current_option_value(const char* key);
+static void equalise_after_resync(void);
 static void rb_frame(void);
 static uint64_t rb_now_us(void);
 
@@ -3374,6 +3375,7 @@ static bool netplay_recovery_tick(void) {
 				         recovery_kind == NETLINK_RECOVERY_RESET ? "reset" : "resync",
 				         epoch, recovery_count, recovery_count == 1 ? "recovery" : "recoveries");
 				recovery_kind = NETLINK_RECOVERY_SYNC;
+				equalise_after_resync();
 			}
 			return true;
 		}
@@ -3431,6 +3433,7 @@ static bool netplay_recovery_tick(void) {
 			         recovery_kind == NETLINK_RECOVERY_RESET ? "reset" : "resync",
 			         epoch, recovery_count, recovery_count == 1 ? "recovery" : "recoveries");
 			recovery_kind = NETLINK_RECOVERY_SYNC;
+			equalise_after_resync();
 			return true;
 		}
 	}
@@ -3693,6 +3696,44 @@ static void request_options_resync(void) {
 	recovery_phase = RECOVERY_CLIENT_WAIT_BEGIN;
 	recovery_clock_start();
 	shim_log("requested the host's state again now its core options are in effect\n");
+}
+
+/* One save, its bytes discarded, by both devices as they commit a resync.
+ *
+ * A core's save can arm things that are not in the state and that a load
+ * leaves alone. picodrive's re-arms its 68000 idle-loop detector to start
+ * patching 360 frames after the save (SekInitIdleDet), counted on the frame
+ * counter the state carries. Before a resync each device saves at its own
+ * frame - the host what it sends, the guest the basis for a delta - so after
+ * loading the same state the two detectors start at different frames, the
+ * 68000's timing parts, and the game with it: Streets of Rage 2 desynced at
+ * every check after leaving rollback, where the devices stand furthest apart
+ * (RG35XXH and Mini Flip over the TURN relay, 2026-11-19). Lockstep's checks
+ * save on both at the same frames and canon rollback saves every frame,
+ * which is why neither drifted. Saving once more here, on the same loaded
+ * state, re-arms both alike. It costs one serialize per resync, and nothing
+ * for a core whose save has no side effects. */
+static void equalise_after_resync(void) {
+	size_t n = core.serialize_size();
+	void* scratch = n ? malloc(n) : NULL;
+	if (!scratch) return;
+	if (!core.serialize(scratch, n))
+		shim_log("resync: the core would not save to equalise; a picodrive game may drift\n");
+	free(scratch);
+}
+
+/* Test hook: /tmp/netplay-test-resync on the guest asks for one authoritative
+ * resync mid-play, as a desync's recovery or leaving rollback would, then is
+ * removed. */
+static void test_resync_tick(void) {
+	if (NetLink_getRole() != NETLINK_ROLE_CLIENT || !netplay_synced ||
+	    recovery_phase != RECOVERY_IDLE || access("/tmp/netplay-test-resync", F_OK) != 0) return;
+	remove("/tmp/netplay-test-resync");
+	offer_state_basis();
+	if (!NetLink_requestResync(netplay_frame)) return;
+	recovery_phase = RECOVERY_CLIENT_WAIT_BEGIN;
+	recovery_clock_start();
+	shim_log("test hook: requested an authoritative resync at frame %u\n", netplay_frame);
 }
 
 /* Diagnosis: /tmp/netplay-trace holding "LAST [DUMP_FROM]" hashes the state
@@ -6352,6 +6393,19 @@ static void rb_report(void) {
  * run. Everything before it in retro_run (connection, handshake, recovery,
  * the peer's menu) is shared with lockstep. */
 static void rb_frame(void) {
+	/* Test hook: /tmp/netplay-test-leave-rollback makes this device ask to
+	 * continue in lockstep, as it does when it waits too much, then is
+	 * removed. */
+	if (rb_active && access("/tmp/netplay-test-leave-rollback", F_OK) == 0) {
+		remove("/tmp/netplay-test-leave-rollback");
+		rb_request_leave("test hook");
+	}
+	/* ...or NETPLAY_TEST_LEAVE_AT=FRAME, for the host suites. */
+	{
+		const char* at = getenv("NETPLAY_TEST_LEAVE_AT");
+		if (rb_active && at && *at && netplay_frame >= (uint32_t)atol(at))
+			rb_request_leave("test hook");
+	}
 	uint64_t tick_started = rb_now_us();
 	uint64_t frontend_us = 0;
 
@@ -6638,6 +6692,7 @@ void retro_run(void) {
 		session_frames++;
 		netplay_reportPacing();
 		if (options_resync_pending) request_options_resync();
+		test_resync_tick();
 	}
 	else if (session_active && !netplay_mode) {
 		NetLink_markFrame();

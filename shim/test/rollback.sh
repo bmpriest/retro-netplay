@@ -115,6 +115,11 @@ run one-sided 0 3 "$RB" "" ""
 RUN_FRAMES=$((FRAMES * 2)) run inexact 1 "$LOCKSTEP_DELAY" "$RB" "$RB" "FAKE_LOAD_RESETS=1"
 RUN_FRAMES=
 run canon     1 "$LOCKSTEP_DELAY" "$RB" "$RB" "FAKE_LOAD_RESETS=1 NETPLAY_ROLLBACK_CANON=1"
+# A core whose save arms something the state does not carry (picodrive's idle
+# loop detector, 360 frames after each save), leaving rollback mid-game: the
+# devices save at different frames for that resync, and unless both save again
+# on the loaded state they run differently afterwards.
+run save-arms 1 "$LOCKSTEP_DELAY" "$RB" "$RB" "FAKE_SAVE_ARMS_AFTER=30 NETPLAY_ROLLBACK_CANON=1 NETPLAY_TEST_LEAVE_AT=600"
 run too-large 0 3 "$RB" "$RB" "FAKE_STATE_PAD=3000000"
 
 both() { cat "$OUT/$1-host.log" "$OUT/$1-client.log" 2>/dev/null; }
@@ -130,7 +135,7 @@ skipped() { [ -f "$OUT/$1-skipped" ]; }
 
 echo
 printf '%-10s %7s %8s %10s %8s %8s\n' case frames stalled rollbacks in-sync desyncs
-for c in clean lockstep short rollback one-sided inexact canon too-large; do
+for c in clean lockstep short rollback one-sided inexact canon save-arms too-large; do
 	skipped $c && { printf '%-10s %7s\n' $c skipped; continue; }
 	printf '%-10s %7s %8s %10s %8s %8s\n' $c "$(frames_of $c)" "$(stalled_of $c)" \
 		"$(rollbacks_of $c)" "$(count $c 'in sync at frame')" "$(count $c 'DESYNC')"
@@ -169,6 +174,13 @@ if ! skipped inexact; then
 	ran canon && [ "$(count canon 'DESYNC')" -eq 0 ] && [ "$(count canon 'in sync at frame')" -ge 3 ] && \
 		[ "$(rollbacks_of canon)" -gt 0 ] && [ "$(count canon 'rollback ended')" -eq 0 ]
 	say $? "inexact load, loading every frame: rollback stays in sync"
+	if ran save-arms; then
+		last=$(grep -n "rollback ended" "$OUT/save-arms-client.log" | tail -1 | cut -d: -f1)
+		after=$(tail -n +"${last:-1}" "$OUT/save-arms-client.log" | grep -c "in sync at frame")
+		late=$(tail -n +"${last:-1}" "$OUT/save-arms-client.log" | grep -c "DESYNC")
+		[ -n "$last" ] && [ "$after" -ge 1 ] && [ "$late" -eq 0 ]
+	else false; fi
+	say $? "save arms the core: after leaving rollback, lockstep stays in sync"
 fi
 
 [ "$(count too-large 'rollback not offered: the state is too large')" -eq 2 ] && ran too-large && \
