@@ -325,8 +325,16 @@ flagged `DUAL_SWITCH_LEAVE` (a guest asks by the flagged resync request), each
 device stops there once every input before it is confirmed - both then hold
 the same consoles - and lockstep goes on at the session's lockstep delay, the
 frames the rise leaves without inputs neutral on both. mGBA Dual is not offered
-(one mGBA console already costs 6.8 ms on the Brick); armGBA Together is not
-measured yet. Link-cable cores (Gambatte link, gpSP, armGBA Separate) cannot
+(one mGBA console already costs 6.8 ms on the Brick).
+
+armGBA Together (1.8.1, Mario Kart Super Circuit, 2026-11-19) runs both GBAs in
+one core through the shared-screen path, and stays excluded. Correct with canon
+loading (full state identical at every check, final a3422c4b on x86, armv7 and
+aarch64), but the core exposes only console 1's game RAM (EWRAM), so checks
+would have to compare the 1.73 MB state, and on the RG35XXH a save is 1.7 ms
+and a load 3.7 ms (6.6 ms on its 32-bit build) beside a 4 ms paired frame:
+canon alone takes most of the frame, a window of 0. Worth revisiting if armGBA
+loads without discarding its recompiled code, or exposes console 2's RAM. Link-cable cores (Gambatte link, gpSP, armGBA Separate) cannot
 roll back: the other console exists only on the other device.
 
 `dual.sh` "paired rollback" runs both cases over a shaped link.
