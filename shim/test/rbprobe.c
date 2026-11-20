@@ -148,6 +148,7 @@ static uint32_t mix(uint32_t x) {
 
 /* Input held for 4..19 frames at a time, as a player holds buttons: Start
  * early on to get past title screens, then directions and face buttons. */
+static int no_y;   /* --no-y: Y is turbo B on Gambatte, a counter its state leaves out */
 static uint32_t input_for(unsigned frame, unsigned player) {
 	unsigned slot = frame / (4 + (mix(frame / 64 + player * 977u) & 15));
 	uint32_t r = mix(slot * 2654435761u + player * 40503u);
@@ -157,8 +158,49 @@ static uint32_t input_for(unsigned frame, unsigned player) {
 	if (r & 4)  b |= 1u << ((r & 8) ? RETRO_DEVICE_ID_JOYPAD_LEFT : RETRO_DEVICE_ID_JOYPAD_RIGHT);
 	if (r & 16) b |= 1u << ((r & 32) ? RETRO_DEVICE_ID_JOYPAD_UP : RETRO_DEVICE_ID_JOYPAD_DOWN);
 	if ((r & 0x3c0) == 0x3c0) b |= 1u << RETRO_DEVICE_ID_JOYPAD_START;
-	if ((r & 0x3c00) == 0x3c00) b |= 1u << RETRO_DEVICE_ID_JOYPAD_Y;
+	if ((r & 0x3c00) == 0x3c00 && !no_y) b |= 1u << RETRO_DEVICE_ID_JOYPAD_Y;
 	if (frame % 300 < 4) b |= 1u << RETRO_DEVICE_ID_JOYPAD_START;
+	return b;
+}
+
+/* RBPROBE_SCRIPT="FRAME:PLAYER:BUTTONS:LENGTH;..." scripts the warm-up, so a
+ * game can be walked into a mode random input never reaches (two consoles in a
+ * link game). BUTTONS is a list of a,b,x,y,l,r,up,down,left,right,start,select
+ * joined by '+'. Within the warm-up only; the paths still play randomly. */
+static struct { unsigned frame, player, length; uint32_t buttons; } script[128];
+static unsigned script_n;
+static void script_load(void) {
+	const char* e = getenv("RBPROBE_SCRIPT");
+	if (!e) return;
+	static const struct { const char* name; unsigned id; } names[] = {
+		{"a",RETRO_DEVICE_ID_JOYPAD_A},{"b",RETRO_DEVICE_ID_JOYPAD_B},{"x",RETRO_DEVICE_ID_JOYPAD_X},
+		{"y",RETRO_DEVICE_ID_JOYPAD_Y},{"l",RETRO_DEVICE_ID_JOYPAD_L},{"r",RETRO_DEVICE_ID_JOYPAD_R},
+		{"up",RETRO_DEVICE_ID_JOYPAD_UP},{"down",RETRO_DEVICE_ID_JOYPAD_DOWN},
+		{"left",RETRO_DEVICE_ID_JOYPAD_LEFT},{"right",RETRO_DEVICE_ID_JOYPAD_RIGHT},
+		{"start",RETRO_DEVICE_ID_JOYPAD_START},{"select",RETRO_DEVICE_ID_JOYPAD_SELECT},
+	};
+	char buf[4096];
+	snprintf(buf, sizeof(buf), "%s", e);
+	for (char* item = strtok(buf, ";"); item && script_n < 128; item = strtok(NULL, ";")) {
+		unsigned f, p, len; char btns[128];
+		if (sscanf(item, "%u:%u:%127[^:]:%u", &f, &p, btns, &len) != 4 || p > 1) continue;
+		uint32_t b = 0;
+		for (char* t = btns; *t; ) {
+			char* plus = strchr(t, '+');
+			size_t n = plus ? (size_t)(plus - t) : strlen(t);
+			for (size_t k = 0; k < sizeof(names) / sizeof(names[0]); k++)
+				if (strlen(names[k].name) == n && !strncmp(t, names[k].name, n)) b |= 1u << names[k].id;
+			t += n + (plus ? 1 : 0);
+		}
+		script[script_n].frame = f; script[script_n].player = p;
+		script[script_n].length = len; script[script_n].buttons = b; script_n++;
+	}
+}
+static uint32_t script_input(unsigned frame, unsigned player) {
+	uint32_t b = 0;
+	for (unsigned i = 0; i < script_n; i++)
+		if (script[i].player == player && frame >= script[i].frame && frame < script[i].frame + script[i].length)
+			b |= script[i].buttons;
 	return b;
 }
 
@@ -178,12 +220,27 @@ static bool (*core_unser)(const void*, size_t);
 static size_t state_size;
 static void* (*core_mem_data)(unsigned);
 static size_t (*core_mem_size)(unsigned);
+/* --dual: Netplay's paired cores (Gambatte Dual, mGBA Dual) run both consoles
+ * in one core and refuse the one-console retro_serialize; their own
+ * retro_dual_* entry points save, load and expose memory for the pair. */
+static int dual_mode;
+static void* (*dual_mem_data)(unsigned, unsigned);
+static size_t (*dual_mem_size)(unsigned, unsigned);
 
 /* The game's own memory, as the shim compares it under rollback: what the
  * console holds, without the emulator's audio output path. 0 if not exposed. */
 static uint32_t ram_hash(void) {
 	static const unsigned ids[] = { RETRO_MEMORY_SYSTEM_RAM, RETRO_MEMORY_SAVE_RAM };
 	uint32_t h = 2166136261u;
+	if (dual_mode) {
+		for (unsigned c = 0; c < 2; c++)
+			for (int r = 0; r < 2; r++) {
+				size_t n = dual_mem_size ? dual_mem_size(c, ids[r]) : 0;
+				const uint8_t* p = n ? dual_mem_data(c, ids[r]) : NULL;
+				for (size_t i = 0; p && i < n; i++) { h ^= p[i]; h *= 16777619u; }
+			}
+		return h ? h : 1;
+	}
 	if (!core_mem_data || !core_mem_size || !core_mem_size(RETRO_MEMORY_SYSTEM_RAM)) return 0;
 	for (int r = 0; r < 2; r++) {
 		size_t n = core_mem_size(ids[r]);
@@ -294,7 +351,7 @@ static void print_timing(const char* name) {
 int main(int argc, char** argv) {
 	if (argc < 3) {
 		fprintf(stderr, "usage: %s <core.so> <rom> [--frames N] [--warm N] [--window W] "
-		                "[--every K] [--check N] [--ra-context] [--avskip] [--dump prefix]\n", argv[0]);
+		                "[--every K] [--check N] [--ra-context] [--avskip] [--dual] [--dump prefix]\n", argv[0]);
 		return 2;
 	}
 	unsigned frames = 1800, warm = 600, window = 8, every = 7, check = 60;
@@ -308,6 +365,8 @@ int main(int argc, char** argv) {
 		else if (!strcmp(argv[i], "--dump") && i + 1 < argc) dump = argv[++i];
 		else if (!strcmp(argv[i], "--ra-context")) savestate_context = RETRO_SAVESTATE_CONTEXT_ROLLBACK_NETPLAY;
 		else if (!strcmp(argv[i], "--avskip")) av_skip = 1;
+		else if (!strcmp(argv[i], "--dual")) dual_mode = 1;
+		else if (!strcmp(argv[i], "--no-y")) no_y = 1;
 		else if (!strcmp(argv[i], "--no-context") || !strcmp(argv[i], "--no-avskip")) {}
 	}
 	if (window < 1) window = 1;
@@ -334,6 +393,17 @@ int main(int argc, char** argv) {
 	core_unser = SYM(bool(*)(const void*, size_t), "retro_unserialize");
 	core_mem_data = SYM(void*(*)(unsigned), "retro_get_memory_data");
 	core_mem_size = SYM(size_t(*)(unsigned), "retro_get_memory_size");
+	if (dual_mode) {
+		ser_size   = SYM(size_t(*)(void), "retro_dual_serialize_size");
+		core_ser   = SYM(bool(*)(void*, size_t), "retro_dual_serialize");
+		core_unser = SYM(bool(*)(const void*, size_t), "retro_dual_unserialize");
+		dual_mem_data = SYM(void*(*)(unsigned, unsigned), "retro_dual_get_memory_data");
+		dual_mem_size = SYM(size_t(*)(unsigned, unsigned), "retro_dual_get_memory_size");
+		if (!ser_size || !core_ser || !core_unser) {
+			fprintf(stderr, "--dual: core has no retro_dual_serialize\n");
+			return 1;
+		}
+	}
 	if (!set_env || !init || !load_game || !core_run || !ser_size || !core_ser || !core_unser) {
 		fprintf(stderr, "core is missing required entry points\n");
 		return 1;
@@ -374,7 +444,12 @@ int main(int argc, char** argv) {
 	if (!load_game(&game)) { fprintf(stderr, "retro_load_game failed\n"); return 1; }
 	if (set_port) { set_port(0, RETRO_DEVICE_JOYPAD); set_port(1, RETRO_DEVICE_JOYPAD); }
 
-	for (unsigned i = 0; i < warm; i++) { pad[0] = input_for(i, 0); pad[1] = 0; core_run(); }
+	script_load();
+	for (unsigned i = 0; i < warm; i++) {
+		if (script_n) { pad[0] = script_input(i, 0); pad[1] = script_input(i, 1); }
+		else { pad[0] = input_for(i, 0); pad[1] = 0; }
+		core_run();
+	}
 	state_size = ser_size();
 	printf("state  : %zu bytes; %u frames after %u warm-up, window %u, a rollback every %u, check every %u\n",
 	       state_size, frames, warm, window, every, check);
