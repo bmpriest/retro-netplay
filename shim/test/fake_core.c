@@ -376,6 +376,15 @@ void retro_run(void) {
 			h ^= (uint32_t)(uint16_t)p0; h *= 16777619u;
 			h ^= (uint32_t)(uint16_t)p1; h *= 16777619u;
 			for (int i = 0; i < 4; i++) state_blob[4 + i] = (unsigned char)(h >> (8 * i));
+#ifdef FAKE_DUAL
+			/* The paired consoles' game memory too (console A's cartridge RAM,
+			 * bytes 8..11), which is what paired rollback's checks compare. */
+			uint32_t g = (uint32_t)dual_save_ram[0][8] | ((uint32_t)dual_save_ram[0][9] << 8) |
+			             ((uint32_t)dual_save_ram[0][10] << 16) | ((uint32_t)dual_save_ram[0][11] << 24);
+			g ^= (uint32_t)(uint16_t)p0; g *= 16777619u;
+			g ^= (uint32_t)(uint16_t)p1; g *= 16777619u;
+			for (int i = 0; i < 4; i++) dual_save_ram[0][8 + i] = (unsigned char)(g >> (8 * i));
+#endif
 		}
 	}
 	if (core_runs <= 3)
@@ -514,9 +523,11 @@ bool retro_dual_is_checkpoint_safe(void) { return true; }
  * is precisely the bug that shipped: the host serialized twice (checkpoint,
  * then hash) and the guest once, so the two replicas differed at frame 0 with
  * nothing emulated. Model the mutation. */
+/* The pair's state holds both consoles' cartridge RAM as well, as real
+ * Gambatte's does: a load puts back the memory paired rollback compares. */
 size_t retro_dual_serialize_size(void) {
 	dual_state[0][15]++;   /* the size query runs the same path, so it mutates too */
-	return sizeof(dual_state);
+	return sizeof(dual_state) + sizeof(dual_save_ram);
 }
 
 /* Write the bytes, *then* move on. That ordering is the whole hazard: the
@@ -525,14 +536,16 @@ size_t retro_dual_serialize_size(void) {
  * sender no longer is, and the two disagree from that moment - which is only
  * visible to a protocol that performs the same operations on both sides. */
 bool retro_dual_serialize(void* data, size_t size) {
-	if (size != sizeof(dual_state)) return false;
-	memcpy(data, dual_state, size);
+	if (size != sizeof(dual_state) + sizeof(dual_save_ram)) return false;
+	memcpy(data, dual_state, sizeof(dual_state));
+	memcpy((unsigned char*)data + sizeof(dual_state), dual_save_ram, sizeof(dual_save_ram));
 	dual_state[0][14]++;
 	return true;
 }
 bool retro_dual_unserialize(const void* data, size_t size) {
-	if (size != sizeof(dual_state)) return false;
-	memcpy(dual_state, data, size);
+	if (size != sizeof(dual_state) + sizeof(dual_save_ram)) return false;
+	memcpy(dual_state, data, sizeof(dual_state));
+	memcpy(dual_save_ram, (const unsigned char*)data + sizeof(dual_state), sizeof(dual_save_ram));
 	return true;
 }
 #endif

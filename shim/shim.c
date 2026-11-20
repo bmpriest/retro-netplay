@@ -229,6 +229,9 @@ static uint32_t dual_generation;
 static uint32_t dual_primary_buttons;
 static uint32_t dual_shadow_buttons;
 #define DUAL_INPUT_RESET 0x80000000u
+/* In a delay switch's delay field: the switch also ends paired rollback, at
+ * that frame, with every input before it confirmed. */
+#define DUAL_SWITCH_LEAVE 0x100u
 static int dual_reset_pending;
 /* Over the internet the input delay changes at a frame both sides agreed in
  * advance - on paired cores and on a shared screen alike, so a change never
@@ -239,6 +242,7 @@ static int dual_reset_pending;
  * (dual_gap_lo..hi); both sides play them neutral for both players. */
 #define DUAL_SWITCH_LEAD 120   /* frames ahead the host proposes: ~2 s to answer */
 static int      dual_switch_state;
+static int      dual_switch_leave;   /* this switch also ends paired rollback */
 static uint32_t dual_switch_frame;
 static int      dual_switch_delay;
 static uint32_t dual_gap_lo = 1, dual_gap_hi = 0;
@@ -347,6 +351,11 @@ static struct timeval delay_changed_at;    /* when it last changed, or play bega
 static int      netplay_synced = 0;
 static uint32_t netplay_frame = 0;
 static uint32_t timeline_start_frame = 0;
+/* Rollback runs one timeline: shared screen's (netplay_frame) or, for a paired
+ * core, the pair's (dual_frame). RB_NOW is that timeline's frame. */
+static int rb_dual;
+static uint32_t* rb_fp = &netplay_frame;
+#define RB_NOW (*rb_fp)
 static uint32_t frame_buttons[2];      // [0] = host's, [1] = client's
 static uint32_t local_inputs[256];     // our own, kept for the delay window
 static uint32_t last_scheduled;        // highest frame we have already sent
@@ -388,6 +397,11 @@ static uint32_t rb_resync_frame(uint32_t frame);
 static void rb_report(void);
 static void rb_read_session(const char* path);
 static const char* current_option_value(const char* key);
+static bool dual_compare_hashes(void);
+static uint32_t rb_mem_hash(void);
+static void rb_propose_leave(void);
+static bool rb_leave_at(uint32_t frame);
+static void rb_agree(uint32_t peer_mode);
 static void equalise_after_resync(void);
 static void rb_frame(void);
 static uint64_t rb_now_us(void);
@@ -2681,22 +2695,7 @@ static bool identity_matches(const NetLinkSessionIdentity* peer) {
 	/* Rollback needs both: the same discipline on both devices, or their
 	 * states stop being comparable. Both adopt the higher delay, as for
 	 * lockstep, so the two arrive at the same number in either order. */
-	bool live = rb_offer && !rb_demoted;
-	bool peer_offers = (peer->mode & RB_MODE_OFFER) != 0;
-	bool peer_canon = (peer->mode & RB_MODE_CANON) != 0;
-	rb_agreed = live && peer_offers && peer_canon == (rb_canon != 0);
-	if (rb_agreed) {
-		int theirs = (int)((peer->mode >> 16) & 0xffu);
-		rb_delay_agreed = theirs > rb_delay ? theirs : rb_delay;
-		if (rb_delay_agreed < 1) rb_delay_agreed = 1;
-		shim_log("rollback agreed with the peer: delay %d, window up to %d%s\n",
-		         rb_delay_agreed, rb_window_max, rb_canon ? ", loading every frame" : "");
-	} else if (live || peer_offers) {
-		shim_log("rollback not used: %s\n",
-		         !live ? "this device does not offer it"
-		         : !peer_offers ? "the peer does not offer it"
-		         : "the two devices disagree on how states are saved");
-	}
+	rb_agree(peer->mode);
 	if (peer->core_identity != mine || peer->state_size != state_size ||
 	    peer->sram_size != sram_size || peer->rtc_size != rtc_size) {
 		shim_log("refusing peer: core/state/persistent-memory identity differs "
@@ -4392,6 +4391,8 @@ static void dual_reset_bootstrap(void) {
 	dual_hash_skips = 0;
 	dual_state_size = 0;
 	dual_switch_state = 0;
+	dual_switch_leave = 0;
+	rb_leave_requested = 0;
 	dual_gap_lo = 1;
 	dual_gap_hi = 0;
 	NetLink_resetSync();
@@ -4712,6 +4713,10 @@ static bool dual_bootstrap_tick(void) {
 		memset(&mine, 0, sizeof(mine));
 		memcpy(mine.rom_sha256, rom_sha256, sizeof(mine.rom_sha256));
 		mine.mode = 2; /* instanced link */
+		rb_consider_offer();
+		rb_delay_from_link();
+		if (rb_offer && !rb_demoted)
+			mine.mode |= RB_MODE_OFFER | (rb_canon ? RB_MODE_CANON : 0) | ((uint32_t)rb_delay << 16);
 		mine.input_delay = (uint32_t)input_delay;
 		mine.core_identity = core_identity();
 		mine.rom_size = dual_local_rom_size;
@@ -4735,11 +4740,12 @@ static bool dual_bootstrap_tick(void) {
 	if (!dual_identity_checked) {
 		NetLinkSessionIdentity peer;
 		if (!NetLink_takeSessionIdentity(&peer)) return false;
-		if (peer.mode != 2) {
+		if ((peer.mode & 0xffu) != 2) {
 			dual_fail("Peer is not set up for instanced link play.");
 			return false;
 		}
 		adopt_peer_delay(peer.input_delay, "peer");
+		rb_agree(peer.mode);
 		if (peer.core_identity != core_identity()) {
 			request_serial_fallback(NETLINK_LINK_CORE_MISMATCH);
 			return false;
@@ -4926,6 +4932,10 @@ static bool dual_bootstrap_tick(void) {
 	dual_wait_since.tv_sec = dual_wait_since.tv_usec = 0;
 	recovery_failed = 0;
 	recovery_error[0] = '\0';
+	if (rb_agreed && rb_dual) {
+		timeline_start_frame = 0;
+		rb_reset_timeline(0);
+	}
 	shim_log("instanced paired core ready; cable is local and Wi-Fi is input-only\n");
 	return true;
 }
@@ -4966,7 +4976,9 @@ static void dual_report_pacing(void) {
 	shim_log("instanced pacing: %u paired frames in %ldms (%u.%u fps), "
 	         "input stalls %u (%u%%), longest %u, waits %u, pauses %u, delay %d\n",
 	         stat_frames, ms, fps10 / 10, fps10 % 10, stat_stalls,
-	         stall_pct, stat_stall_max, stat_waits, stat_pauses, input_delay);
+	         stall_pct, stat_stall_max, stat_waits, stat_pauses,
+	         rb_active ? rb_delay_agreed : input_delay);
+	if (rb_active) rb_report();
 	if (stat_frames) {
 		shim_log("instanced core time: paired call avg %lluus max %uus "
 		         "(both consoles and the local cable)\n",
@@ -4977,7 +4989,7 @@ static void dual_report_pacing(void) {
 	dual_pair_run_max_us = 0;
 	stat_since = now;
 	if (NetLink_isInternet() && !input_delay_pinned && NetLink_getRole() == NETLINK_ROLE_HOST &&
-	    dual_bootstrapped && !dual_switch_state)
+	    dual_bootstrapped && !dual_switch_state && !rb_active)
 		propose_delay_switch(dual_frame);
 }
 
@@ -4986,20 +4998,26 @@ static void dual_report_pacing(void) {
  * reached the switch frame without the guest's answer, and running on could
  * leave the two on different delays. */
 static bool delay_switch_tick(uint32_t frame) {
-	if (!NetLink_isInternet()) return false;
+	/* LAN sessions switch only to leave paired rollback. */
+	if (!NetLink_isInternet() && !(rb_agreed && rb_dual)) return false;
 	uint32_t f, d;
 	bool ok;
 	if (NetLink_getRole() == NETLINK_ROLE_CLIENT && NetLink_takeDelaySwitch(&f, &d)) {
+		bool leave = (d & DUAL_SWITCH_LEAVE) != 0;
+		d &= 0xffu;
 		/* Only a frame we have not reached yet can be switched at by both. */
-		bool accept = !dual_switch_state && (int32_t)(f - frame) > 0 && d >= 1 && d <= 20;
+		bool accept = !dual_switch_state && (int32_t)(f - frame) > 0 && d >= 1 && d <= 20 &&
+		              (!leave || (rb_active && rb_dual));
 		NetLink_sendDelaySwitchAck(f, accept);
 		if (accept) {
 			dual_switch_state = 2;
 			dual_switch_frame = f;
 			dual_switch_delay = (int)d;
+			dual_switch_leave = leave;
 		}
-		shim_log("%s input delay %u from frame %u (at frame %u)\n",
-		         accept ? "accepted" : "refused, too late:", d, f, frame);
+		shim_log("%s input delay %u from frame %u (at frame %u)%s\n",
+		         accept ? "accepted" : "refused, too late:", d, f, frame,
+		         leave ? ", leaving rollback" : "");
 	}
 	if (NetLink_getRole() == NETLINK_ROLE_HOST && dual_switch_state == 1 &&
 	    NetLink_takeDelaySwitchAck(&f, &ok) && f == dual_switch_frame) {
@@ -5007,10 +5025,12 @@ static bool delay_switch_tick(uint32_t frame) {
 		if (!ok) {
 			shim_log("the guest was past frame %u; delay stays %d\n", f, input_delay);
 			gettimeofday(&delay_changed_at, NULL);
+			if (dual_switch_leave) { dual_switch_leave = 0; rb_leave_requested = 0; }
 		}
 	}
 	if (dual_switch_state == 1 && (int32_t)(frame - dual_switch_frame) >= 0) return true;
-	if (dual_switch_state == 2 && frame == dual_switch_frame) {
+	/* A leave is carried out by rollback itself (rb_leave_at). */
+	if (dual_switch_state == 2 && frame == dual_switch_frame && !dual_switch_leave) {
 		int old = input_delay;
 		if (dual_switch_delay > old) {
 			dual_gap_lo = dual_switch_frame + (uint32_t)old;
@@ -5066,7 +5086,14 @@ static bool dual_check_agreement(void) {
 			dual_hash_buf = malloc(dual_state_size);
 			dual_hash_buf_len = dual_hash_buf ? dual_state_size : 0;
 		}
-		if (dual_hash_buf) {
+		/* A session that agreed rollback keeps comparing game memory after
+		 * leaving it, as shared screen does (check_by_memory). */
+		if (rb_agreed && rb_dual) {
+			uint32_t mine = rb_mem_hash();
+			unsigned slot = (dual_frame / HASH_INTERVAL) % HASH_HISTORY;
+			own_hashes[slot] = (StateHash){ dual_frame, mine, 1 };
+			NetLink_sendHash(dual_frame, mine);
+		} else if (dual_hash_buf) {
 			memset(dual_hash_buf, 0, dual_hash_buf_len);
 			if (!core.dual_serialize(dual_hash_buf, dual_hash_buf_len)) {
 				static bool reported;
@@ -5086,6 +5113,13 @@ static bool dual_check_agreement(void) {
 		}
 	}
 
+	return dual_compare_hashes();
+}
+
+/* The comparison half, also what paired rollback calls: each peer hash against
+ * ours for the same frame, whichever arrived first. True if the session has
+ * been failed. */
+static bool dual_compare_hashes(void) {
 	uint32_t f, h;
 	while (NetLink_takeHash(&f, &h)) {
 		unsigned p = (f / HASH_INTERVAL) % HASH_HISTORY;
@@ -5176,6 +5210,22 @@ static bool dual_link_tick(void) {
 		present_paused_audio();
 		return true;
 	}
+	if (rb_active && rb_dual) {
+		/* A guest's request to leave reaches the host as shared screen's does. */
+		uint32_t req;
+		if (NetLink_getRole() == NETLINK_ROLE_HOST && NetLink_takeResyncRequest(&req) &&
+		    (req & RB_RESYNC_LEAVE))
+			rb_propose_leave();
+		if (delay_switch_tick(dual_frame)) {
+			if (fe_input_poll) fe_input_poll();
+			present_paused_frame(stall_run, NULL);
+			present_paused_audio();
+			stat_stalls++;
+			return true;
+		}
+		rb_frame();
+		return true;
+	}
 	if (delay_switch_tick(dual_frame)) {
 		if (fe_input_poll) fe_input_poll();
 		present_paused_frame(stall_run, NULL);
@@ -5252,8 +5302,10 @@ static bool dual_link_tick(void) {
 		shim_log("applied synchronized peer reset to console %c at frame %u\n",
 		         dual_peer_console ? 'B' : 'A', dual_frame);
 	}
-	dual_primary_buttons = mine & ~DUAL_INPUT_RESET;
-	dual_shadow_buttons = theirs & ~DUAL_INPUT_RESET;
+	/* Sixteen buttons: inputs scheduled under rollback carry its lead count in
+	 * bits 16-23 until those frames have passed. */
+	dual_primary_buttons = mine & 0xffffu;
+	dual_shadow_buttons = theirs & 0xffffu;
 	/* Before the advance, so dual_frame names the state being hashed and the
 	 * first check covers frame 0 - which is exactly the assertion that the
 	 * bootstrap checkpoint left both devices holding the same two consoles. */
@@ -6019,10 +6071,58 @@ static void rb_free(void) {
 	rb_slot_size = rb_state_size = 0;
 }
 
+/* The core's whole state for the timeline rollback runs: a paired core's
+ * holds both consoles, save memory included, so it has no separate SRAM. */
+static size_t rb_core_size(void) {
+	return rb_dual ? (core.dual_serialize_size ? core.dual_serialize_size() : 0) : core.serialize_size();
+}
+static bool rb_core_save(void* p, size_t n) {
+	return rb_dual ? core.dual_serialize(p, n) : core.serialize(p, n);
+}
+static bool rb_core_load(const void* p, size_t n) {
+	return rb_dual ? core.dual_unserialize(p, n) : core.unserialize(p, n);
+}
+
+/* The game's memory, what rollback's checks compare: for a paired core both
+ * consoles' system and cartridge RAM. */
+static uint32_t rb_mem_hash(void) {
+	if (!rb_dual) return memory_check_hash();
+	static const unsigned ids[] = { RETRO_MEMORY_SYSTEM_RAM, RETRO_MEMORY_SAVE_RAM };
+	uint32_t h = 2166136261u;
+	for (unsigned c = 0; c < 2; c++)
+		for (int r = 0; r < 2; r++) {
+			size_t n = core.dual_get_memory_size(c, ids[r]);
+			const uint8_t* m = n ? core.dual_get_memory_data(c, ids[r]) : NULL;
+			for (size_t i = 0; m && i < n; i++) { h ^= m[i]; h *= 16777619u; }
+		}
+	return h ? h : 1;
+}
+
+/* Both identities carry the offer; both devices reach the same verdict. */
+static void rb_agree(uint32_t peer_mode) {
+	bool live = rb_offer && !rb_demoted;
+	bool peer_offers = (peer_mode & RB_MODE_OFFER) != 0;
+	bool peer_canon = (peer_mode & RB_MODE_CANON) != 0;
+	rb_agreed = live && peer_offers && peer_canon == (rb_canon != 0);
+	if (rb_agreed) {
+		int theirs = (int)((peer_mode >> 16) & 0xffu);
+		rb_delay_agreed = theirs > rb_delay ? theirs : rb_delay;
+		if (rb_delay_agreed < 1) rb_delay_agreed = 1;
+		shim_log("rollback agreed with the peer: delay %d, window up to %d%s%s\n",
+		         rb_delay_agreed, rb_window_max, rb_canon ? ", loading every frame" : "",
+		         rb_dual ? ", paired consoles" : "");
+	} else if (live || peer_offers) {
+		shim_log("rollback not used: %s\n",
+		         !live ? "this device does not offer it"
+		         : !peer_offers ? "the peer does not offer it"
+		         : "the two devices disagree on how states are saved");
+	}
+}
+
 static bool rb_alloc(void) {
-	size_t state = core.serialize_size();
+	size_t state = rb_core_size();
 	uint32_t sram = 0, rtc = 0;
-	if (!state || state > RB_STATE_LIMIT || !persistent_memory_sizes(&sram, &rtc)) return false;
+	if (!state || state > RB_STATE_LIMIT || (!rb_dual && !persistent_memory_sizes(&sram, &rtc))) return false;
 	size_t total = state + sram + rtc;
 	if (rb_slot[0] && total == rb_slot_size && state == rb_state_size) return true;
 	rb_free();
@@ -6049,8 +6149,8 @@ static bool rb_save(uint32_t frame) {
 	uint64_t t = rb_now_us();
 	if (frame % HASH_INTERVAL == 0) memset(slot, 0, rb_state_size);
 	rb_slot_valid[s] = 0;
-	if (!core.serialize(slot, rb_state_size)) return false;
-	scrub_core_state(slot, rb_state_size);
+	if (!rb_core_save(slot, rb_state_size)) return false;
+	if (!rb_dual) scrub_core_state(slot, rb_state_size);
 	if (rb_sram_size) {
 		void* sram = core.get_memory_data(RETRO_MEMORY_SAVE_RAM);
 		if (!sram) return false;
@@ -6066,7 +6166,7 @@ static bool rb_save(uint32_t frame) {
 	rb_average(&rb_us_save, rb_now_us() - t);
 	/* Outside the average: once in HASH_INTERVAL frames. */
 	if (frame % HASH_INTERVAL == 0)
-		rb_slot_hash[s] = rb_hash_memory ? memory_check_hash() : rb_hash(slot, rb_slot_size);
+		rb_slot_hash[s] = rb_hash_memory ? rb_mem_hash() : rb_hash(slot, rb_slot_size);
 	return true;
 }
 
@@ -6075,7 +6175,7 @@ static bool rb_load(uint32_t frame) {
 	if (!rb_slot_valid[s] || rb_slot_frame[s] != frame) return false;
 	const uint8_t* slot = rb_slot[s];
 	uint64_t t = rb_now_us();
-	if (!core.unserialize(slot, rb_state_size)) return false;
+	if (!rb_core_load(slot, rb_state_size)) return false;
 	if (rb_sram_size) {
 		void* sram = core.get_memory_data(RETRO_MEMORY_SAVE_RAM);
 		if (sram) memcpy(sram, slot + rb_state_size, rb_sram_size);
@@ -6095,7 +6195,11 @@ static bool rb_core_wants_canon(void) {
 	memset(&info, 0, sizeof(info));
 	core.get_system_info(&info);
 	return info.library_name && (contains_ci(info.library_name, "picodrive") ||
-	                             contains_ci(info.library_name, "genesis plus gx"));
+	                             contains_ci(info.library_name, "genesis plus gx") ||
+	                             /* Gambatte Dual: canon replays identical in RAM and
+	                              * state across a versus game (rbprobe --dual,
+	                              * 2026-11-19); plain ones are not. */
+	                             contains_ci(info.library_name, "gambatte"));
 }
 
 /* Cores whose emulation does not depend on drawing, measured with
@@ -6137,13 +6241,18 @@ static void rb_consider_offer(void) {
 	rb_offer = 0;
 	if (!rb_requested) return;
 	const char* why = NULL;
-	if (ra_mode || dual_link_mode || armgba_together) why = "not a plain shared-screen session";
+	/* Paired: both consoles run here, so the pair rolls back as a shared
+	 * screen does. Only Gambatte Dual is measured (mGBA Dual is not). */
+	rb_dual = dual_link_mode && core.dual_serialize && core_is_gambatte();
+	rb_fp = rb_dual ? &dual_frame : &netplay_frame;
+	if (ra_mode || armgba_together || (dual_link_mode && !rb_dual))
+		why = dual_link_mode ? "rollback is not measured for this paired core" : "not a plain shared-screen session";
 	else if (!rb_alloc()) why = "the state is too large to save every frame";
 	if (!why) {
 		uint64_t best = UINT64_MAX;
 		for (int i = 0; i < 3; i++) {
 			uint64_t t = rb_now_us();
-			if (!core.serialize(rb_slot[0], rb_state_size)) { why = "the core could not save"; break; }
+			if (!rb_core_save(rb_slot[0], rb_state_size)) { why = "the core could not save"; break; }
 			t = rb_now_us() - t;
 			if (t < best) best = t;
 		}
@@ -6152,8 +6261,8 @@ static void rb_consider_offer(void) {
 			rb_canon = rb_canon_forced >= 0 ? rb_canon_forced : rb_core_wants_canon();
 			rb_skip_video = rb_core_skips_video();
 			rb_offer = 1;
-			rb_hash_memory = core.get_memory_size(RETRO_MEMORY_SYSTEM_RAM) > 0 &&
-			                 core.get_memory_data(RETRO_MEMORY_SYSTEM_RAM) != NULL;
+			rb_hash_memory = rb_dual || (core.get_memory_size(RETRO_MEMORY_SYSTEM_RAM) > 0 &&
+			                 core.get_memory_data(RETRO_MEMORY_SYSTEM_RAM) != NULL);
 			shim_log("rollback offered: state %zu bytes, save %u us, delay %d, window up to %d, "
 			         "checks compare %s%s\n",
 			         rb_slot_size, (unsigned)best, rb_delay, rb_window_max,
@@ -6208,12 +6317,21 @@ static uint32_t rb_resync_frame(uint32_t frame) {
 
 static void rb_request_leave(const char* why) {
 	if (!rb_active || rb_leave_requested || rb_host_leave_pending) return;
+	if (rb_dual) {
+		/* No state crosses: the host names a frame (rb_propose_leave), and a
+		 * guest asks it to by the same flagged request shared screen uses. */
+		if (NetLink_getRole() == NETLINK_ROLE_HOST) rb_propose_leave();
+		else if (!NetLink_requestResync(RB_NOW | RB_RESYNC_LEAVE)) return;
+		rb_leave_requested = 1;
+		shim_log("rollback: asking to continue in lockstep (%s)\n", why);
+		return;
+	}
 	if (NetLink_getRole() == NETLINK_ROLE_HOST) {
 		rb_host_leave_pending = 1;
 	} else {
 		if (recovery_phase != RECOVERY_IDLE) return;
 		offer_state_basis();
-		if (!NetLink_requestResync(netplay_frame | RB_RESYNC_LEAVE)) return;
+		if (!NetLink_requestResync(RB_NOW | RB_RESYNC_LEAVE)) return;
 		recovery_phase = RECOVERY_CLIENT_WAIT_BEGIN;
 		recovery_clock_start();
 	}
@@ -6241,11 +6359,13 @@ static bool rb_remote_input(uint32_t frame, uint32_t* out) {
 	if (frame - timeline_start_frame < (uint32_t)rb_delay_agreed) { *out = 0; return true; }
 	uint32_t v;
 	if (!NetLink_getRemoteInput(frame, &v)) return false;
-	int lead = (int8_t)(v >> 24);
-	v &= 0xffffu;
+	/* Shared screen sends its lead in the top byte; the paired path keeps bit
+	 * 31 for its console reset, so its lead rides in bits 16-23. */
+	int lead = rb_dual ? (int8_t)(uint8_t)(v >> 16) : (int8_t)(v >> 24);
+	v &= rb_dual ? (0xffffu | DUAL_INPUT_RESET) : 0xffffu;
 	if (!rb_predicted_valid || (int32_t)(frame - rb_predicted_frame) >= 0) {
 		rb_peer_lead = lead;
-		rb_predicted = v;
+		rb_predicted = v & 0xffffu;   /* a reset is never predicted */
 		rb_predicted_frame = frame;
 		rb_predicted_valid = 1;
 	}
@@ -6256,6 +6376,18 @@ static bool rb_remote_input(uint32_t frame, uint32_t* out) {
 static void rb_run(uint32_t frame, uint32_t theirs, bool replay) {
 	uint32_t mine = frame - timeline_start_frame < (uint32_t)rb_delay_agreed
 	              ? 0 : local_inputs[frame % 256];
+	if (rb_dual) {
+		/* Each player's input goes to their own console, and a console reset
+		 * is part of the frame: a replay applies it again. */
+		if ((mine & DUAL_INPUT_RESET) && core.dual_reset_console(dual_local_console) && !replay)
+			shim_log("applied synchronized reset to console %c at frame %u\n",
+			         dual_local_console ? 'B' : 'A', frame);
+		if ((theirs & DUAL_INPUT_RESET) && core.dual_reset_console(dual_peer_console) && !replay)
+			shim_log("applied synchronized peer reset to console %c at frame %u\n",
+			         dual_peer_console ? 'B' : 'A', frame);
+		dual_primary_buttons = mine & 0xffffu;
+		dual_shadow_buttons = theirs & 0xffffu;
+	}
 	int host = NetLink_getRole() == NETLINK_ROLE_HOST;
 	frame_buttons[0] = host ? mine : theirs;
 	frame_buttons[1] = host ? theirs : mine;
@@ -6264,9 +6396,13 @@ static void rb_run(uint32_t frame, uint32_t theirs, bool replay) {
 	rb_replaying = replay;
 	rb_frontend_us = 0;
 	uint64_t t = rb_now_us();
-	NetLink_setCoreRunning(true);
-	core.run();
-	NetLink_setCoreRunning(false);
+	if (rb_dual) {
+		run_dual_frame();
+	} else {
+		NetLink_setCoreRunning(true);
+		core.run();
+		NetLink_setCoreRunning(false);
+	}
 	t = rb_now_us() - t;
 	ra_suppress_av = 0;
 	rb_replaying = 0;
@@ -6275,9 +6411,9 @@ static void rb_run(uint32_t frame, uint32_t theirs, bool replay) {
 
 /* The peer's real input for `from` differs from what that frame ran on. */
 static bool rb_replay(uint32_t from) {
-	uint32_t depth = netplay_frame - from;
+	uint32_t depth = RB_NOW - from;
 	if (!rb_load(from)) return false;
-	for (uint32_t r = from; r != netplay_frame; r++) {
+	for (uint32_t r = from; r != RB_NOW; r++) {
 		if (r != from) {
 			if (!rb_save(r)) return false;
 			if (rb_canon && !rb_load(r)) return false;
@@ -6306,7 +6442,7 @@ static bool rb_replay(uint32_t from) {
  * Super Mario Bros. 3 and Super Mario Kart replay to the same game with a
  * few different bytes there, and comparing states would call that a desync. */
 static void rb_check_hashes(void) {
-	while ((int32_t)(rb_confirmed - rb_next_hash) >= 0 && rb_next_hash != netplay_frame) {
+	while ((int32_t)(rb_confirmed - rb_next_hash) >= 0 && rb_next_hash != RB_NOW) {
 		uint32_t f = rb_next_hash;
 		rb_next_hash += HASH_INTERVAL;
 		if (f < hash_quiet_until) continue;
@@ -6316,6 +6452,14 @@ static void rb_check_hashes(void) {
 			continue;
 		}
 		uint32_t mine = rb_slot_hash[s];
+		if (rb_dual) {
+			/* Paired checks are symmetric: both report and compare. The
+			 * paired checkpoint has its own format, so none is kept here. */
+			own_hashes[(f / HASH_INTERVAL) % HASH_HISTORY] = (StateHash){ f, mine, 1 };
+			NetLink_sendHash(f, mine);
+			if (!f) shim_log("paired state at frame 0: %08x (game memory)\n", mine);
+			continue;
+		}
 		if (NetLink_getRole() != NETLINK_ROLE_HOST) {
 			own_hashes[(f / HASH_INTERVAL) % HASH_HISTORY] = (StateHash){ f, mine, 1 };
 			continue;
@@ -6355,7 +6499,7 @@ static bool rb_hold_for_peer(void) {
 	if (rb_hold_frames) { rb_hold_frames--; return true; }
 	uint32_t newest;
 	if (!NetLink_remoteInputNewest(&newest)) return false;
-	int lead = (int)(netplay_frame + (uint32_t)rb_delay_agreed) - (int)newest;
+	int lead = (int)(RB_NOW + (uint32_t)rb_delay_agreed) - (int)newest;
 	rb_lead_now = lead > 100 ? 100 : lead < -100 ? -100 : lead;
 	if (!rb_sync_ticks) rb_sync_sum = rb_sync_peer_sum = 0;
 	rb_sync_sum += rb_lead_now;
@@ -6392,6 +6536,47 @@ static void rb_report(void) {
 /* One frontend frame of a rollback session, from input sampling to the core
  * run. Everything before it in retro_run (connection, handshake, recovery,
  * the peer's menu) is shared with lockstep. */
+/* Host: end paired rollback DUAL_SWITCH_LEAD frames from now, going on in
+ * lockstep at the session's lockstep delay. */
+static void rb_propose_leave(void) {
+	if (dual_switch_state || NetLink_getRole() != NETLINK_ROLE_HOST) return;
+	uint32_t at = RB_NOW + DUAL_SWITCH_LEAD;
+	if (!NetLink_sendDelaySwitch(at, (uint32_t)input_delay | DUAL_SWITCH_LEAVE)) return;
+	dual_switch_state = 1;
+	dual_switch_frame = at;
+	dual_switch_delay = input_delay;
+	dual_switch_leave = 1;
+	shim_log("rollback: proposed leaving at frame %u, lockstep delay %d\n", at, input_delay);
+}
+
+/* At the agreed frame: once every input before it is confirmed both devices
+ * hold the same two consoles, loaded at that frame. Rollback ends there and
+ * lockstep goes on at the agreed delay; frames the rise leaves without inputs
+ * play neutral on both. True while this frame must wait (or was the switch). */
+static bool rb_leave_at(uint32_t frame) {
+	if (dual_switch_state != 2 || !dual_switch_leave || frame != dual_switch_frame) return false;
+	if (rb_confirmed != frame) {
+		if (fe_input_poll) fe_input_poll();
+		present_paused_frame(stall_run, NULL);
+		present_paused_audio();
+		stat_stalls++;
+		return true;
+	}
+	int old = rb_delay_agreed;
+	if (dual_switch_delay > old) {
+		dual_gap_lo = frame + (uint32_t)old;
+		dual_gap_hi = frame + (uint32_t)dual_switch_delay - 1;
+	}
+	input_delay = dual_switch_delay;
+	dual_switch_state = 0;
+	dual_switch_leave = 0;
+	rb_active = 0;
+	rb_leave(NetLink_getRole() == NETLINK_ROLE_HOST ? "host" : "guest");
+	shim_log("rollback ended at frame %u; lockstep from here at delay %d (was %d)\n",
+	         frame, input_delay, old);
+	return true;
+}
+
 static void rb_frame(void) {
 	/* Test hook: /tmp/netplay-test-leave-rollback makes this device ask to
 	 * continue in lockstep, as it does when it waits too much, then is
@@ -6403,13 +6588,13 @@ static void rb_frame(void) {
 	/* ...or NETPLAY_TEST_LEAVE_AT=FRAME, for the host suites. */
 	{
 		const char* at = getenv("NETPLAY_TEST_LEAVE_AT");
-		if (rb_active && at && *at && netplay_frame >= (uint32_t)atol(at))
+		if (rb_active && at && *at && RB_NOW >= (uint32_t)atol(at))
 			rb_request_leave("test hook");
 	}
 	uint64_t tick_started = rb_now_us();
 	uint64_t frontend_us = 0;
 
-	uint32_t target = netplay_frame + (uint32_t)rb_delay_agreed;
+	uint32_t target = RB_NOW + (uint32_t)rb_delay_agreed;
 	if (!input_scheduled || target > last_scheduled) {
 		uint32_t local = fe_input_state
 			? (uint32_t)fe_input_state(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_MASK)
@@ -6417,16 +6602,28 @@ static void rb_frame(void) {
 		/* Sixteen buttons; the top byte tells the peer how far ahead of its
 		 * input we are running (rb_hold_for_peer). */
 		local &= 0xffffu;
+		uint32_t lead = (uint32_t)(uint8_t)(int8_t)rb_lead_now;
+		if (rb_dual) {
+			/* Gambatte's turbo A and B count presses in a counter its state
+			 * leaves out, so a replay across one diverges: not under rollback. */
+			local &= ~((1u << RETRO_DEVICE_ID_JOYPAD_X) | (1u << RETRO_DEVICE_ID_JOYPAD_Y));
+			if (dual_reset_pending) local |= DUAL_INPUT_RESET;
+		}
 		local_inputs[target % 256] = local;
-		NetLink_sendInput(target, local | ((uint32_t)(uint8_t)(int8_t)rb_lead_now << 24));
+		bool sent = NetLink_sendInput(target, local | (rb_dual ? lead << 16 : lead << 24));
+		if (rb_dual && !sent) {
+			dual_recoverable_fail("Lost contact with the other player.");
+			return;
+		}
+		if (rb_dual) dual_reset_pending = 0;
 		last_scheduled = target;
 		input_scheduled = 1;
 	}
 
 	/* What has arrived since the last frame: the first frame that ran on a
 	 * wrong guess, if any, and how far the confirmed frames now reach. */
-	divergence_host_acks();
-	for (uint32_t f = rb_confirmed; f != netplay_frame; f++) {
+	if (!rb_dual) divergence_host_acks();
+	for (uint32_t f = rb_confirmed; f != RB_NOW; f++) {
 		uint32_t real;
 		if (!rb_remote_input(f, &real) || real == rb_used[f % 256]) continue;
 		if (!rb_replay(f)) {
@@ -6435,23 +6632,27 @@ static void rb_frame(void) {
 		}
 		break;
 	}
-	while (rb_confirmed != netplay_frame) {
+	while (rb_confirmed != RB_NOW) {
 		uint32_t real;
 		if (!rb_remote_input(rb_confirmed, &real) || real != rb_used[rb_confirmed % 256]) break;
 		rb_confirmed++;
 	}
 
 	rb_check_hashes();
-	if (divergence_client_compare()) {
+	if (rb_dual ? dual_compare_hashes() : divergence_client_compare()) {
 		if (fe_input_poll) fe_input_poll();
-		present_paused_frame(0, "Desync detected - resynchronizing...");
+		present_paused_frame(0, rb_dual ? NULL : "Desync detected - resynchronizing...");
 		present_paused_audio();
 		return;
 	}
+	/* Paired: leave at the agreed frame, once every input before it is in -
+	 * both devices then hold the same two consoles and go on in lockstep with
+	 * no state crossing (rb_leave_at). */
+	if (rb_dual && rb_leave_at(RB_NOW)) return;
 
 	uint32_t theirs = 0;
-	bool known = rb_remote_input(netplay_frame, &theirs);
-	int ahead = (int)(netplay_frame - rb_confirmed) + (known ? 0 : 1);
+	bool known = rb_remote_input(RB_NOW, &theirs);
+	int ahead = (int)(RB_NOW - rb_confirmed) + (known ? 0 : 1);
 	if (ahead > rb_window()) {
 		/* The window is full: this is lockstep's stall, with the same limits. */
 		if (fe_input_poll) fe_input_poll();
@@ -6460,6 +6661,12 @@ static void rb_frame(void) {
 			NetLink_requestInput(rb_confirmed);
 		}
 		if (elapsed_ms(&input_stall_since) > peer_wait_timeout_ms()) {
+			if (rb_dual) {
+				dual_recoverable_fail(NetLink_isConnected()
+				                      ? "Peer stopped sending input."
+				                      : "Peer disconnected.");
+				return;
+			}
 			recovery_fail(NetLink_isConnected()
 			              ? "Peer stopped sending input."
 			              : "Peer disconnected.");
@@ -6487,8 +6694,8 @@ static void rb_frame(void) {
 		return;
 	}
 
-	if (!rb_save(netplay_frame) || (rb_canon && !rb_load(netplay_frame))) {
-		shim_log("rollback: could not save frame %u\n", netplay_frame);
+	if (!rb_save(RB_NOW) || (rb_canon && !rb_load(RB_NOW))) {
+		shim_log("rollback: could not save frame %u\n", RB_NOW);
 		rb_request_leave("the core would not save");
 	}
 	if (!known) {
@@ -6496,11 +6703,11 @@ static void rb_frame(void) {
 		rb_stat_predicted++;
 		rb_total_predicted++;
 	}
-	rb_run(netplay_frame, theirs, false);
+	rb_run(RB_NOW, theirs, false);
 	frontend_us = rb_frontend_us;
-	if (known && rb_confirmed == netplay_frame) rb_confirmed++;
+	if (known && rb_confirmed == RB_NOW) rb_confirmed++;
 
-	netplay_frame++;
+	RB_NOW++;
 	stat_frames++;
 	session_frames++;
 
@@ -6508,6 +6715,7 @@ static void rb_frame(void) {
 	tick = tick > frontend_us ? tick - frontend_us : 0;
 	if (tick > rb_stat_tick_max) rb_stat_tick_max = (uint32_t)tick;
 
+	if (rb_dual) { dual_report_pacing(); return; }
 	netplay_reportPacing();
 	if (options_resync_pending) request_options_resync();
 }

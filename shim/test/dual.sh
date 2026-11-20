@@ -204,6 +204,70 @@ for side in host4 client4; do
 	fi
 done
 
+echo "== paired rollback: both consoles predict, replay and agree"
+# Gambatte Dual rolls back the pair as shared screen rolls back one console:
+# predict the peer's input, replay both consoles when it differs, compare game
+# memory. Over a shaped link so predictions miss; FAKE_STATE_INPUTS folds both
+# inputs into the consoles' memory, so a replay on the wrong input shows.
+# Then the same with a leave at frame 600: at an agreed frame, with every input
+# before it in, both go on in lockstep and no state crosses.
+rb_shaping=0
+if command -v unshare >/dev/null && \
+   unshare -rn sh -c 'ip link set lo up && tc qdisc add dev lo root netem loss 0% && tc qdisc del dev lo root' 2>/dev/null; then
+	rb_shaping=1
+fi
+if [ "$rb_shaping" = 0 ]; then
+	echo "  SKIP unshare/netem unavailable"
+else
+	cat > "$OUT/rbpair.sh" <<'PAIR'
+#!/bin/sh
+ip link set lo up && tc qdisc add dev lo root netem delay 40ms 10ms loss 1% || exit 3
+printf 'role=host\nport=%s\nmode=link\ninput_delay=4\ninstanced_gambatte=1\nrollback=1\nrollback_delay=1\n' "$RB_PORT" > "$RB_OUT/$RB_LABEL-host.session"
+printf 'role=client\nport=%s\npeer=127.0.0.1\nmode=link\ninput_delay=4\ninstanced_gambatte=1\nrollback=1\nrollback_delay=1\n' "$RB_PORT" > "$RB_OUT/$RB_LABEL-client.session"
+env $RB_ENV FAKE_CORE_NAME=Gambatte FAKE_CORE_NO_NETPACKET=1 HARNESS_EXPECT_CORE_NAME=Gambatte \
+	HARNESS_BUTTONS=16 HARNESS_VARY_INPUT=1 FAKE_STATE_INPUTS=1 NETPLAY_REAL_CORE="$RB_OUT/gambatte_libretro.so" \
+	NETPLAY_SESSION="$RB_OUT/$RB_LABEL-host.session" "$RB_OUT/harness" "$RB_SHIM" 1500 12 > "$RB_OUT/$RB_LABEL-host.log" 2>&1 &
+H=$!
+sleep 0.4
+env $RB_ENV FAKE_CORE_NAME=Gambatte FAKE_CORE_NO_NETPACKET=1 HARNESS_EXPECT_CORE_NAME=Gambatte \
+	HARNESS_BUTTONS=32 HARNESS_VARY_INPUT=1 FAKE_STATE_INPUTS=1 NETPLAY_REAL_CORE="$RB_OUT/gambatte_libretro.so" \
+	NETPLAY_SESSION="$RB_OUT/$RB_LABEL-client.session" "$RB_OUT/harness" "$RB_SHIM" 1500 12 > "$RB_OUT/$RB_LABEL-client.log" 2>&1 &
+C=$!
+wait $H; wait $C
+PAIR
+	for label in rb rbleave; do
+		env_extra=; [ $label = rbleave ] && env_extra=NETPLAY_TEST_LEAVE_AT=600
+		RB_LABEL=$label RB_OUT=$OUT RB_SHIM=$SHIM RB_PORT=$((PORT + 5 + ${#label})) RB_ENV=$env_extra \
+			unshare -rn sh "$OUT/rbpair.sh" || true
+	done
+	for side in host client; do
+		expect "$OUT/rb-$side.log" "rollback agreed with the peer: .*paired consoles" "rb $side agreed paired rollback"
+		expect "$OUT/rb-$side.log" "rollback on from frame 0" "rb $side rolled back from the start"
+	done
+	rbs=$(cat "$OUT/rb-host.log" "$OUT/rb-client.log" | sed -n 's/.*rollback: \([0-9]*\) rollbacks.*/\1/p' | awk '{t+=$1} END {print t+0}')
+	agree=$(grep -c "paired consoles agree at frame" "$OUT/rb-client.log" || true)
+	desync=$(grep -c "PAIRED DESYNC" "$OUT/rb-host.log" "$OUT/rb-client.log" | awk -F: '{t+=$NF} END {print t+0}')
+	[ "$rbs" -gt 0 ] && [ "$agree" -ge 3 ] && [ "$desync" -eq 0 ] \
+		&& echo "  ok   rb: $rbs rollbacks, $agree paired checks agreed, no desync" \
+		|| { echo "  MISS rb: $rbs rollbacks, $agree agreed checks, $desync desyncs"; fail=1; }
+	for side in host client; do
+		expect "$OUT/rbleave-$side.log" "rollback ended at frame [0-9]*; lockstep from here" "rbleave $side left rollback at the agreed frame"
+	done
+	hl=$(sed -n 's/.*rollback ended at frame \([0-9]*\);.*/\1/p' "$OUT/rbleave-host.log" | head -1)
+	cl=$(sed -n 's/.*rollback ended at frame \([0-9]*\);.*/\1/p' "$OUT/rbleave-client.log" | head -1)
+	after=$(sed -n '/rollback ended at frame/,$p' "$OUT/rbleave-client.log" | grep -c "paired consoles agree at frame" || true)
+	ldesync=$(grep -c "PAIRED DESYNC" "$OUT/rbleave-host.log" "$OUT/rbleave-client.log" | awk -F: '{t+=$NF} END {print t+0}')
+	[ -n "$hl" ] && [ "$hl" = "$cl" ] && [ "$after" -ge 1 ] && [ "$ldesync" -eq 0 ] \
+		&& echo "  ok   rbleave: both left at frame $hl, $after checks agreed in lockstep after, no desync" \
+		|| { echo "  MISS rbleave: host left at '$hl', guest at '$cl', $after checks after, $ldesync desyncs"; fail=1; }
+	if grep -q "authoritative\|sent authoritative paired checkpoint" "$OUT/rbleave-host.log" && \
+	   [ "$(grep -c "sent authoritative paired checkpoint" "$OUT/rbleave-host.log")" -gt 1 ]; then
+		echo "  MISS rbleave: a state crossed after the start"; fail=1
+	else
+		echo "  ok   rbleave: no state crossed to leave"
+	fi
+fi
+
 if [ "$fail" -ne 0 ]; then
 	echo "--- host4 ---"; grep -v "^core:" "$OUT/host4.log" | tail -n 40
 	echo "--- client4 ---"; grep -v "^core:" "$OUT/client4.log" | tail -n 40

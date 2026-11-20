@@ -301,6 +301,36 @@ rather than the probe's.
 Supafaust was not run this way: the core aborts under the bare harness, in
 lockstep too.
 
+## Paired consoles (Gambatte Dual)
+
+A paired core runs both consoles and the cable between them on each device,
+fed both players' inputs, so the pair rolls back as a shared screen does:
+predict the peer's input, replay both consoles when it differs, compare game
+memory. `rbprobe --dual` (2026-11-19), Tetris walked into a versus game with
+the cable busy (up to 1701 exchanges a report): replays are not exact as is,
+and identical in RAM and state when every frame loads ("canon"), with the same
+final hash on x86, armv7 (Mini Flip, RG35XXH) and aarch64. A paired frame
+costs the Mini Flip 2.0 ms at 1.3 GHz, a save 0.17 and a load 0.3 ms: a window
+of about 4, where its SNES has none. The frame barrier leaves the cable idle at
+every frame boundary, so the pair can be saved every frame as it is.
+
+Gambatte's turbo A and B (X and Y) count in a counter the state leaves out, and
+a replay across a turbo press diverges (Mario Deluxe), so paired rollback
+strips them from the inputs. Inputs carry the lead count in bits 16-23, as bit
+31 is the paired console reset, which a replay applies again. Checks compare
+both consoles' system and cartridge RAM, and keep doing so after rollback.
+
+Leaving needs no state: the host names a frame 120 ahead in a delay switch
+flagged `DUAL_SWITCH_LEAVE` (a guest asks by the flagged resync request), each
+device stops there once every input before it is confirmed - both then hold
+the same consoles - and lockstep goes on at the session's lockstep delay, the
+frames the rise leaves without inputs neutral on both. mGBA Dual is not offered
+(one mGBA console already costs 6.8 ms on the Brick); armGBA Together is not
+measured yet. Link-cable cores (Gambatte link, gpSP, armGBA Separate) cannot
+roll back: the other console exists only on the other device.
+
+`dual.sh` "paired rollback" runs both cases over a shaped link.
+
 ## Open
 
 - **The frontend's share of a frame is not in these numbers.** The pair runs
