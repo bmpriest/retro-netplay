@@ -350,6 +350,11 @@ loads take 6.5-6.6 ms in all three):
 
 A frame of both GBAs is 3.8 ms (4.2-4.4 on armv7) at that clock: the ramping
 governor barely changed armGBA's figures, whose cost is copying the state.
+Threaded video does not apply: armGBA forces it off in Together mode ("linked
+consoles run in turns"), and telling it a replayed frame won't be shown
+(GET_AUDIO_VIDEO_ENABLE without video) only drops its LCD effects - it still
+draws, so replays cost the same. Measured on 1.4 and 1.6: no change in any of
+the four setups (1 or 2 video threads, video-off hint, both).
 
 Even 1.4's exact load leaves a window of 0: one 3.5 ms load per rollback
 beside a 4 ms frame and a 1.7 ms save every frame. Link-cable cores (Gambatte link, gpSP, armGBA Separate) cannot
