@@ -375,7 +375,8 @@ roll back: the other console exists only on the other device.
   will often be 0 or 1 there. Nothing breaks - the window is per device - but
   whether delay 2 with a window of 1 beats lockstep at 5 on those needs
   measuring.
-- **Paired and link modes** are untouched: only shared screen rolls back.
+- **Paired and link modes**: Gambatte Dual rolls back (see above); link-cable
+  cores (one console per device) cannot, and armGBA Together is too costly.
 - **Rollback cores are not selected by anything.** They are built and
   probed; a session still runs the installed or compatibility core. Using
   them means a third set the devices can agree on at arm time.
@@ -385,3 +386,44 @@ roll back: the other console exists only on the other device.
 - **Upstream.** Supafaust's DSP timestamp belongs upstream as it stands.
   Saving fceumm's sound output path would make its states comparable again;
   picodrive's load being exact would remove its per-frame load.
+
+## Levers for less latency (2026-11-19)
+
+The delay a player feels is the sum of four parts; each has its own levers,
+roughly in the order worth trying.
+
+1. **The device itself.** Display buffering, audio buffering and frame pacing
+   add lag before the network does, offline too. Not measured end to end yet;
+   if it is 3-4 frames, one frame cut there is worth one cut from the network.
+   Run-ahead belongs here: it competes with rollback for the same spare CPU,
+   so it only fits when rollback is off (a fast LAN).
+2. **Saving less often (shim only).** Rollback on the Mini Flip and for
+   PlayStation is limited by saving every frame. Saving every Kth frame cuts
+   that cost by K and replays up to K-1 more frames per rollback. Where a save
+   costs about a frame, that could open a window of 1-2 where there is none.
+   No core changes; the first thing to prototype.
+3. **The "fast savestates" hint.** GET_AUDIO_VIDEO_ENABLE bit 2 lets a core
+   leave out what a rollback does not need. rbprobe knows the flag; which of
+   our cores honour it is unmeasured.
+4. **The network path.**
+   - Internet: how often the rendezvous gets a direct path instead of the
+     relay (Tailscale managed one over cellular), and choosing the relay
+     region nearest both players rather than a fixed one.
+   - Loss and jitter: carrying the last few frames' inputs in every packet
+     makes a lost packet free and shrinks the jitter margin (check what the
+     shim sends today first).
+   - Local: Wi-Fi power save off (done; must survive reboots), ad hoc and the
+     USB cable skip the router - making them easy to choose may matter more
+     than tuning the router path.
+5. **Uneven delay.** The host at delay 0 and the guest taking the whole delay,
+   as an option for matches between unequal devices or players.
+6. **Delta save states.** Checks already hash game memory, so comparing is
+   not the cost; copying is (PCSX's 4.4 MB at 1-2 GB/s is 3-4 ms at any
+   clock). A delta made by comparing against the last state reads the same
+   megabytes and saves nothing. What would help is knowing what was written:
+   either the shim marks the core's RAM buffers read-only and notes the first
+   write to each page each frame (no core changes; cost scales with pages
+   touched - measure first), or the core keeps dirty pages or an undo log of
+   old values, which means tracking every write path including the
+   recompilers in PCSX and armGBA. The most powerful lever and the most
+   expensive to build and maintain; last, once 1-3 show it is still needed.
