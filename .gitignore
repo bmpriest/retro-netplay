@@ -27,6 +27,7 @@ wrapped/
 dist/
 logs/
 docs/evals
+docs/analysis/code-review.md
 devbridge-sessions/
 testing/results/*
 

@@ -360,7 +360,14 @@ Screen Layout to that player, keeps L2/R2 (which change the layout)
 from leaving the device, and turns the controller-switch combo off.
 Players should set Number of Players to the number of devices for
 netplay. On NextUI the core is not bundled;
-a pak that ships `armgba_libretro.so` is routed the same way. Both
+a pak that ships `armgba_libretro.so` is routed the same way.
+nextui-armgba-pak (armGBA.pak) is one, pinned to the armGBA build spruce
+ships so the two report the same version and state size; its ROM folders
+(`Game Boy Advance (armGBA)` and so on) name a pak rather than a system,
+so the launcher takes the system from the folder's name and a GB or GBC
+game there still runs the session's Gambatte engine. A Brick on
+armGBA.pak against a spruce RG35XXH played Mario Kart: Super Circuit
+Together (2026-11-17): every checkpoint agreed, 57 fps. Both
 modes are device-proven on two spruce handhelds: Separate carried a
 full Advance Wars 2 turn exchange and Tetris and Super Mario Bros.
 Deluxe matches. Together, with each device on its own console, played
