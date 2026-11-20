@@ -334,7 +334,17 @@ aarch64), but the core exposes only console 1's game RAM (EWRAM), so checks
 would have to compare the 1.73 MB state, and on the RG35XXH a save is 1.7 ms
 and a load 3.7 ms (6.6 ms on its 32-bit build) beside a 4 ms paired frame:
 canon alone takes most of the frame, a window of 0. Worth revisiting if armGBA
-loads without discarding its recompiled code, or exposes console 2's RAM. Link-cable cores (Gambatte link, gpSP, armGBA Separate) cannot
+loads without discarding its recompiled code, or exposes console 2's RAM.
+By version, on the RG35XXH (64-bit; 32-bit loads take 6.6 ms in all three):
+
+| armGBA | plain replays (full state) | save | load |
+|---|---|---|---|
+| 1.4 (spruce 4.6.0's) | identical: load exact, no canon needed | 1.7 ms | 3.5 ms |
+| 1.6 (v1.6, de50d04) | differ at 3 of 50 checks | 1.8 ms | 3.6 ms |
+| 1.8.1 | differ at 6 of 50 checks | 1.7 ms | 3.7 ms |
+
+Even 1.4's exact load leaves a window of 0: one 3.5 ms load per rollback
+beside a 4 ms frame and a 1.7 ms save every frame. Link-cable cores (Gambatte link, gpSP, armGBA Separate) cannot
 roll back: the other console exists only on the other device.
 
 `dual.sh` "paired rollback" runs both cases over a shaped link.
