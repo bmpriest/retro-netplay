@@ -311,7 +311,11 @@ the cable busy (up to 1701 exchanges a report): replays are not exact as is,
 and identical in RAM and state when every frame loads ("canon"), with the same
 final hash on x86, armv7 (Mini Flip, RG35XXH) and aarch64. A paired frame
 costs the Mini Flip 2.0 ms at 1.3 GHz, a save 0.17 and a load 0.3 ms: a window
-of about 4, where its SNES has none. The frame barrier leaves the cable idle at
+of about 4, where its SNES has none. The RG35XXH at 1.512 GHz (performance
+governor): 1.26 ms aarch64, 1.43 ms armv7, save 0.05, load 0.12-0.15 ms - a
+window of 6. (Probes from a spruce shell run under its locked conservative
+governor unless it is set by hand; the first RG35XXH figures, 4.1-4.6 ms, were
+taken that way and were three times too slow.) The frame barrier leaves the cable idle at
 every frame boundary, so the pair can be saved every frame as it is.
 
 Gambatte's turbo A and B (X and Y) count in a counter the state leaves out, and
@@ -335,13 +339,17 @@ would have to compare the 1.73 MB state, and on the RG35XXH a save is 1.7 ms
 and a load 3.7 ms (6.6 ms on its 32-bit build) beside a 4 ms paired frame:
 canon alone takes most of the frame, a window of 0. Worth revisiting if armGBA
 loads without discarding its recompiled code, or exposes console 2's RAM.
-By version, on the RG35XXH (64-bit; 32-bit loads take 6.6 ms in all three):
+By version, on the RG35XXH at 1.512 GHz (performance governor; 64-bit, 32-bit
+loads take 6.5-6.6 ms in all three):
 
 | armGBA | plain replays (full state) | save | load |
 |---|---|---|---|
-| 1.4 (spruce 4.6.0's) | identical: load exact, no canon needed | 1.7 ms | 3.5 ms |
-| 1.6 (v1.6, de50d04) | differ at 3 of 50 checks | 1.8 ms | 3.6 ms |
-| 1.8.1 | differ at 6 of 50 checks | 1.7 ms | 3.7 ms |
+| 1.4 (spruce 4.6.0's) | identical: load exact, no canon needed | 1.70 ms | 3.51 ms |
+| 1.6 (v1.6, de50d04) | differ at 3 of 50 checks | 1.68 ms | 3.59 ms |
+| 1.8.1 | differ at 6 of 50 checks | 1.71 ms | 3.66 ms |
+
+A frame of both GBAs is 3.8 ms (4.2-4.4 on armv7) at that clock: the ramping
+governor barely changed armGBA's figures, whose cost is copying the state.
 
 Even 1.4's exact load leaves a window of 0: one 3.5 ms load per rollback
 beside a 4 ms frame and a 1.7 ms save every frame. Link-cable cores (Gambatte link, gpSP, armGBA Separate) cannot
