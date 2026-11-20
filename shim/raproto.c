@@ -1063,6 +1063,7 @@ static void turn_away_extra_clients(void) {
 
 bool RaProto_start(const RaProtoConfig* config) {
 	if (ra.thread_started) return true;
+	memset(&ra, 0, sizeof(ra));
 	pthread_mutex_init(&ra.lock, NULL);
 	pthread_mutex_init(&ra.send_lock, NULL);
 	ra.cfg = *config;
@@ -1078,7 +1079,11 @@ bool RaProto_start(const RaProtoConfig* config) {
 	       config->role == RAPROTO_ROLE_CLIENT ? " of " : "",
 	       config->role == RAPROTO_ROLE_CLIENT ? config->peer : "",
 	       config->core_name, config->core_version, config->content_crc);
-	if (pthread_create(&ra.thread, NULL, worker_main, NULL) != 0) return false;
+	if (pthread_create(&ra.thread, NULL, worker_main, NULL) != 0) {
+		pthread_mutex_destroy(&ra.lock);
+		pthread_mutex_destroy(&ra.send_lock);
+		return false;
+	}
 	ra.thread_started = 1;
 	return true;
 }
@@ -1098,6 +1103,8 @@ void RaProto_stop(void) {
 	ra.connected = 0;
 	RaProtoEvent ev;
 	while (RaProto_pollEvent(&ev)) RaProto_freeEvent(&ev);
+	pthread_mutex_destroy(&ra.lock);
+	pthread_mutex_destroy(&ra.send_lock);
 }
 
 bool RaProto_isConnected(void) { return ra.connected; }

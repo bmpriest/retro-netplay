@@ -1380,37 +1380,37 @@ typedef struct __attribute__((packed)) {
 static int core_listen_fd = -1;
 static char core_last_peer[NS_IP_LEN];
 
-/* Bounded, so neither side can be parked forever by a peer that stops talking
- * mid-transfer - the failure that has bitten this codebase repeatedly.
- *
- * The deadline only bounds anything if the socket can return control. It is
- * checked between calls, so on a *blocking* socket recv() simply never comes
- * back and none of this runs - which is what the host's accepted socket was:
- * the listener is non-blocking, but accept() does not pass O_NONBLOCK to the
- * connection on Linux, and unlike the client path nothing set a timeout on it.
- * A peer that completed the TCP handshake and then went silent parked the
- * host's render loop indefinitely. Every caller must give its socket a receive
- * timeout; see core_socket_deadline. */
-static bool io_all_to(int fd, void* buf, size_t len, bool writing, long budget_ms) {
+/* One monotonic deadline covers the complete manifest exchange. Nonblocking
+ * I/O plus poll keeps it enforceable even on accepted blocking sockets. */
+static int64_t core_now_ms(void) {
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+static bool io_all_until(int fd, void* buf, size_t len, bool writing, int64_t deadline) {
 	uint8_t* p = buf;
-	size_t done = 0;
-	struct timeval start, now;
-	gettimeofday(&start, NULL);
-
-	while (done < len) {
-		gettimeofday(&now, NULL);
-		long ms = (now.tv_sec - start.tv_sec) * 1000L + (now.tv_usec - start.tv_usec) / 1000L;
-		if (ms > budget_ms) return false;
-
-		ssize_t n = writing ? send(fd, p + done, len - done, MSG_NOSIGNAL)
-		                    : recv(fd, p + done, len - done, 0);
-		if (n > 0) { done += (size_t)n; continue; }
-		if (n == 0) return false;                       /* peer closed */
+	while (len) {
+		int64_t remaining = deadline - core_now_ms();
+		if (remaining <= 0) return false;
+		ssize_t n = writing ? send(fd, p, len, MSG_NOSIGNAL | MSG_DONTWAIT)
+		                    : recv(fd, p, len, MSG_DONTWAIT);
+		if (n > 0) { p += n; len -= (size_t)n; continue; }
+		if (n == 0) return false;
 		if (errno == EINTR) continue;
-		if (errno == EAGAIN || errno == EWOULDBLOCK) { usleep(20 * 1000); continue; }
-		return false;
+		if (errno != EAGAIN && errno != EWOULDBLOCK) return false;
+		struct pollfd wait = { .fd = fd, .events = writing ? POLLOUT : POLLIN };
+		remaining = deadline - core_now_ms();
+		if (remaining <= 0) return false;
+		int ready = poll(&wait, 1, remaining > INT32_MAX ? INT32_MAX : (int)remaining);
+		if (ready < 0 && errno == EINTR) continue;
+		if (ready <= 0) return false;
 	}
 	return true;
+}
+
+static bool io_all_to(int fd, void* buf, size_t len, bool writing, long budget_ms) {
+	return io_all_until(fd, buf, len, writing, core_now_ms() + budget_ms);
 }
 
 /* Retained for the frozen core-sharing block below, which is `#if 0` and so
@@ -1421,9 +1421,8 @@ static bool io_all(int fd, void* buf, size_t len, bool writing) {
 	return io_all_to(fd, buf, len, writing, CORE_IO_MS);
 }
 
-/* Give a socket a send/receive timeout, so a silent peer surfaces as EAGAIN and
- * the deadline above is reachable. Well under the caller's budget, so the
- * budget is what actually decides when to give up. */
+/* Bound blocking connect() too. Manifest I/O uses MSG_DONTWAIT and its own
+ * absolute deadline, regardless of these per-syscall timeouts. */
 static void core_socket_deadline(int fd, long budget_ms) {
 	struct timeval tv = {
 		.tv_sec  = (budget_ms / 4) / 1000,
@@ -1901,7 +1900,7 @@ static bool settle_link_options(bool we_host) {
 	return ok;
 }
 
-static bool send_manifest_to(int fd, NS_CoreInfo* m, int n, long budget_ms) {
+static bool send_manifest_to(int fd, NS_CoreInfo* m, int n, int64_t deadline) {
 	static const char gpsp_capability[] = "gpsp_serial_supported=1\n";
 	NS_linkOptions(local_link_opts, sizeof(local_link_opts) - sizeof(gpsp_capability));
 	strcat(local_link_opts, gpsp_capability);
@@ -1924,7 +1923,7 @@ static bool send_manifest_to(int fd, NS_CoreInfo* m, int n, long budget_ms) {
 	                    htonl(NS_settings()->compatibility_cores ? 1u : 0u),
 	                    htonl(NS_settings()->force_compatibility ? 1u : 0u),
 	                    htonl(instanced_available_mask() | INST_CAP_LINKOPTS) };
-	if (!io_all_to(fd, hdr, sizeof(hdr), true, budget_ms)) return false;
+	if (!io_all_until(fd, hdr, sizeof(hdr), true, deadline)) return false;
 	for (int i = 0; i < n; i++) {
 		CoreWire w;
 		memset(&w, 0, sizeof(w));
@@ -1937,19 +1936,19 @@ static bool send_manifest_to(int fd, NS_CoreInfo* m, int n, long budget_ms) {
 		w.machine = htons(m[i].machine);
 		w.installed = m[i].installed ? 1 : 0;
 		w.compat_available = m[i].compat_available ? 1 : 0;
-		if (!io_all_to(fd, &w, sizeof(w), true, budget_ms)) return false;
+		if (!io_all_until(fd, &w, sizeof(w), true, deadline)) return false;
 	}
 	uint32_t len = (uint32_t)strlen(local_link_opts);
 	uint32_t wire_len = htonl(len);
-	return io_all_to(fd, &wire_len, sizeof(wire_len), true, budget_ms) &&
-	       (!len || io_all_to(fd, local_link_opts, len, true, budget_ms));
+	return io_all_until(fd, &wire_len, sizeof(wire_len), true, deadline) &&
+	       (!len || io_all_until(fd, local_link_opts, len, true, deadline));
 }
 
-static int recv_manifest_to(int fd, NS_CoreInfo* out, int max, long budget_ms,
+static int recv_manifest_to(int fd, NS_CoreInfo* out, int max, int64_t deadline,
                          bool* peer_compat_enabled, bool* peer_force_compatibility,
                          uint32_t* peer_instanced) {
 	uint32_t hdr[5];
-	if (!io_all_to(fd, hdr, sizeof(hdr), false, budget_ms)) return -1;
+	if (!io_all_until(fd, hdr, sizeof(hdr), false, deadline)) return -1;
 	if (ntohl(hdr[0]) == CORE_BUSY) return -2;
 	if (ntohl(hdr[0]) != CORE_MAGIC) return -1;
 	int n = (int)ntohl(hdr[1]);
@@ -1964,7 +1963,7 @@ static int recv_manifest_to(int fd, NS_CoreInfo* out, int max, long budget_ms,
 	int kept = 0;
 	for (int i = 0; i < n; i++) {
 		CoreWire w;
-		if (!io_all_to(fd, &w, sizeof(w), false, budget_ms)) return -1;
+		if (!io_all_until(fd, &w, sizeof(w), false, deadline)) return -1;
 		if (kept >= max) continue;
 		w.core[sizeof(w.core) - 1] = '\0';
 		w.version[sizeof(w.version) - 1] = '\0';
@@ -1983,10 +1982,10 @@ static int recv_manifest_to(int fd, NS_CoreInfo* out, int max, long budget_ms,
 	}
 	if (link_block) {
 		uint32_t len = 0;
-		if (!io_all_to(fd, &len, sizeof(len), false, budget_ms)) return -1;
+		if (!io_all_until(fd, &len, sizeof(len), false, deadline)) return -1;
 		len = ntohl(len);
 		if (len > LINKOPTS_MAX) return -1;
-		if (len && !io_all_to(fd, peer_link_opts, len, false, budget_ms)) return -1;
+		if (len && !io_all_until(fd, peer_link_opts, len, false, deadline)) return -1;
 		peer_link_opts[len] = '\0';
 		peer_link_opts_present = true;
 	}
@@ -2228,9 +2227,7 @@ void NS_compatServeTick(void) {
 	socklen_t peer_len = sizeof(peer);
 	int fd = accept(core_listen_fd, (struct sockaddr*)&peer, &peer_len);
 	if (fd < 0) return;                       /* nothing waiting - normal */
-	/* accept() does not inherit the listener's O_NONBLOCK on Linux, so without
-	 * this the connection is fully blocking and every deadline below is
-	 * unreachable. This is the whole of the fix; the rest is bookkeeping. */
+	/* Keep the accepted socket's blocking operations bounded too. */
 	core_socket_deadline(fd, CORE_SERVE_IO_MS);
 	char peer_ip[NS_IP_LEN] = "";
 	inet_ntop(AF_INET, &peer.sin_addr, peer_ip, sizeof(peer_ip));
@@ -2250,12 +2247,13 @@ void NS_compatServeTick(void) {
 	bool peer_compat_enabled = false;
 	bool peer_force_compatibility = false;
 	uint32_t peer_instanced = 0;
-	int tn = recv_manifest_to(fd, theirs, NS_MAX_MANIFEST, CORE_SERVE_IO_MS,
+	int64_t deadline = core_now_ms() + CORE_SERVE_IO_MS;
+	int tn = recv_manifest_to(fd, theirs, NS_MAX_MANIFEST, deadline,
 	                          &peer_compat_enabled, &peer_force_compatibility,
 	                          &peer_instanced);
 	if (tn >= 0) decide_engines();
 	if (tn < 0 ||
-	    !send_manifest_to(fd, mine, n, CORE_SERVE_IO_MS)) {
+	    !send_manifest_to(fd, mine, n, deadline)) {
 		ns_log("core compatibility negotiation: manifest failed "
 		       "(peer %s went quiet or spoke nonsense)\n", peer_ip);
 		close(fd);
@@ -2319,12 +2317,13 @@ int NS_compatSync(const char* host_ip, char* err, int errlen) {
 	bool peer_force_compatibility = false;
 	uint32_t peer_instanced = 0;
 	engine_choice[0] = engine_hints[0] = '\0';   /* a guest sends no decision */
-	if (!send_manifest_to(fd, mine, n, CORE_IO_MS)) {
+	int64_t deadline = core_now_ms() + CORE_IO_MS;
+	if (!send_manifest_to(fd, mine, n, deadline)) {
 		close(fd);
 		snprintf(err, errlen, "manifest exchange failed");
 		return -1;
 	}
-	int tn = recv_manifest_to(fd, theirs, NS_MAX_MANIFEST, CORE_IO_MS,
+	int tn = recv_manifest_to(fd, theirs, NS_MAX_MANIFEST, deadline,
 	                       &peer_compat_enabled, &peer_force_compatibility,
 	                       &peer_instanced);
 	if (tn == -2) {

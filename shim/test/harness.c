@@ -122,6 +122,11 @@ static int16_t fe_input_state(unsigned p, unsigned d, unsigned i, unsigned id) {
 	if (shown++ < 3) printf("fe:input_state\n");
 	// HARNESS_BUTTONS gives each side a distinguishable input, so the test can
 	// tell whose input landed on which port.
+	if (getenv("HARNESS_RETRY_EVERY")) {
+		int interval = atoi(getenv("HARNESS_RETRY_EVERY"));
+		if (interval > 0 && harness_frame % interval == 0)
+			return 1u << RETRO_DEVICE_ID_JOYPAD_B;
+	}
 	static int buttons = -1;
 	if (buttons < 0) buttons = getenv("HARNESS_BUTTONS") ? atoi(getenv("HARNESS_BUTTONS")) : 42;
 	if (getenv("HARNESS_VARY_INPUT")) {

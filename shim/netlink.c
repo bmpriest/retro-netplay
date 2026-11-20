@@ -13,6 +13,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <sys/uio.h>
 #include <unistd.h>
 #include <zlib.h>
 
@@ -82,6 +83,7 @@
 #define CONNECT_TIMEOUT_MS 2000
 /* Long enough to sleep properly, short enough to keep the heartbeat on time. */
 #define POLL_WAIT_MS   200
+#define INPUT_REQUEST_REPEAT_MS 100
 /* Long enough not to trip on a frame hitch, short enough that a menu does not
  * overrun the peer's queue first. A frame is ~16ms. */
 #define STALL_MS       250
@@ -188,8 +190,15 @@ static struct {
 	TxEntry tx_sent[INPUT_RING];
 	unsigned udp_test_drop; /* NETLINK_TEST_DROP_FIRST_UDP countdown */
 
+	bool req_pending;
+	uint32_t req_frame;
+	struct timeval req_sent;
+
 	pthread_t       thread;
 	pthread_mutex_t lock;
+	/* Acquire after lock when both are needed. A repeat releases lock before
+	 * writing, but keeps send_lock so framing and fd lifetime stay intact. */
+	pthread_mutex_t send_lock;
 
 	QueuedPacket queue[QUEUE_SIZE];
 	unsigned     q_head, q_tail;
@@ -316,13 +325,24 @@ static void nl_log(const char* fmt, ...) {
 }
 
 
-static bool write_all(int fd, const void* buf, size_t len) {
-	const uint8_t* p = buf;
+/* Advance both vectors after short writes; never resend a partial header. */
+static bool write_vectors(int fd, struct iovec* vec, int count) {
 	struct timeval start;
 	gettimeofday(&start, NULL);
-	while (len) {
-		ssize_t n = send(fd, p, len, MSG_NOSIGNAL);
-		if (n > 0) { p += n; len -= (size_t)n; continue; }
+	while (count) {
+		struct msghdr msg = { .msg_iov = vec, .msg_iovlen = (size_t)count };
+		ssize_t n = sendmsg(fd, &msg, MSG_NOSIGNAL);
+		if (n > 0) {
+			while (count && (size_t)n >= vec->iov_len) {
+				n -= (ssize_t)vec->iov_len;
+				vec++; count--;
+			}
+			if (count && n) {
+				vec->iov_base = (uint8_t*)vec->iov_base + n;
+				vec->iov_len -= (size_t)n;
+			}
+			continue;
+		}
 		if (n < 0 && errno == EINTR) continue;
 		if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
 			if (ms_since(&start) > TIMEOUT_MS) return false;
@@ -332,6 +352,12 @@ static bool write_all(int fd, const void* buf, size_t len) {
 		return false;
 	}
 	return true;
+}
+
+static bool write_all(int fd, const void* buf, size_t len) {
+	if (!len) return true;
+	struct iovec vec = { .iov_base = (void*)buf, .iov_len = len };
+	return write_vectors(fd, &vec, 1);
 }
 
 /* Blocking read of exactly len bytes, with a deadline so a half-open peer
@@ -375,9 +401,9 @@ static void configure_socket(int fd) {
 	if (flags >= 0) fcntl(fd, F_SETFL, flags | O_NONBLOCK);
 }
 
-/* Caller must hold the lock. */
-static bool send_framed(uint8_t cmd, const void* data, size_t len, uint16_t client_id) {
-	if (nl.fd < 0) return false;
+/* Caller holds send_lock, which also prevents closing fd mid-frame. */
+static bool write_framed(int fd, uint8_t cmd, const void* data, size_t len, uint16_t client_id) {
+	if (fd < 0) return false;
 
 	NetLinkHeader hdr = {
 		.cmd       = cmd,
@@ -385,11 +411,20 @@ static bool send_framed(uint8_t cmd, const void* data, size_t len, uint16_t clie
 		.client_id = htons(client_id),
 	};
 
-	if (!write_all(nl.fd, &hdr, sizeof(hdr))) return false;
-	if (len && data && !write_all(nl.fd, data, len)) return false;
+	struct iovec vec[2] = {
+		{ .iov_base = &hdr, .iov_len = sizeof(hdr) },
+		{ .iov_base = (void*)data, .iov_len = len },
+	};
+	return write_vectors(fd, vec, len && data ? 2 : 1);
+}
 
-	gettimeofday(&nl.last_tx, NULL);
-	return true;
+/* Existing callers hold lock. Only the repeat below writes without it. */
+static bool send_framed(uint8_t cmd, const void* data, size_t len, uint16_t client_id) {
+	pthread_mutex_lock(&nl.send_lock);
+	bool ok = write_framed(nl.fd, cmd, data, len, client_id);
+	pthread_mutex_unlock(&nl.send_lock);
+	if (ok) gettimeofday(&nl.last_tx, NULL);
+	return ok;
 }
 
 static void drop_connection(const char* reason);
@@ -403,6 +438,7 @@ static void store_peer_input(uint32_t frame, uint32_t buttons) {
 	nl.inputs[slot].frame = frame;
 	nl.inputs[slot].buttons = buttons;
 	nl.inputs[slot].valid = true;
+	if (nl.req_pending && nl.req_frame == frame) nl.req_pending = false;
 	pthread_mutex_unlock(&nl.lock);
 }
 
@@ -612,6 +648,7 @@ bool NetLink_configure(const char* session_path) {
 	{ const char* v = getenv("NETLINK_TEST_DROP_FIRST_UDP");
 	  if (v) nl.udp_test_drop = (unsigned)atoi(v); }
 	pthread_mutex_init(&nl.lock, NULL);
+	pthread_mutex_init(&nl.send_lock, NULL);
 
 	if (!session_path || !session_path[0]) return false;
 
@@ -858,10 +895,15 @@ static uint64_t block_hash(const uint8_t* p, size_t n) {
 // interesting failures here are all distinguishable at the point of detection.
 static void drop_connection(const char* reason) {
 	pthread_mutex_lock(&nl.lock);
+	pthread_mutex_lock(&nl.send_lock);
 	if (nl.fd >= 0) { close(nl.fd); nl.fd = -1; }
+	pthread_mutex_unlock(&nl.send_lock);
 	if (nl.connected) {
 		nl.connected = false;
 		nl.disconnect_event = true;
+		nl.q_head = nl.q_tail = 0;
+		nl.backpressure = false;
+		nl.req_pending = false;
 		/* Whatever the peer's last state was, it is gone now. Leaving this set
 		 * strands us waiting for a CMD_RESUME that can never arrive. */
 		nl.peer_paused = false;
@@ -895,6 +937,37 @@ static void drop_connection(const char* reason) {
 }
 
 static bool send_command(uint8_t cmd, const void* data, size_t len);
+
+/* Idle sessions retain the heartbeat poll interval. Only a missing input
+ * needs the shorter wake-up cadence. */
+static int worker_poll_wait(void) {
+	pthread_mutex_lock(&nl.lock);
+	int wait_ms = nl.req_pending ? INPUT_REQUEST_REPEAT_MS / 2 : POLL_WAIT_MS;
+	pthread_mutex_unlock(&nl.lock);
+	return wait_ms;
+}
+
+static bool repeat_input_request(void) {
+	pthread_mutex_lock(&nl.lock);
+	if (!nl.connected || !nl.req_pending || ms_since(&nl.req_sent) < INPUT_REQUEST_REPEAT_MS) {
+		pthread_mutex_unlock(&nl.lock);
+		return true;
+	}
+	uint32_t wire = htonl(nl.req_frame);
+	int fd = nl.fd;
+	uint16_t client_id = NetLink_localClientId();
+	pthread_mutex_lock(&nl.send_lock);
+	gettimeofday(&nl.req_sent, NULL);
+	pthread_mutex_unlock(&nl.lock);
+
+	bool ok = write_framed(fd, CMD_INPUT_REQUEST, &wire, sizeof(wire), client_id);
+	pthread_mutex_unlock(&nl.send_lock);
+
+	pthread_mutex_lock(&nl.lock);
+	if (ok && nl.connected && nl.fd == fd) gettimeofday(&nl.last_tx, NULL);
+	pthread_mutex_unlock(&nl.lock);
+	return ok;
+}
 
 static void* worker(void* arg) {
 	(void)arg;
@@ -959,7 +1032,7 @@ static void* worker(void* arg) {
 			{ .fd = nl.fd,     .events = POLLIN, .revents = 0 },
 			{ .fd = nl.udp_fd, .events = POLLIN, .revents = 0 },
 		};
-		int pr = poll(pfd, nl.udp_fd >= 0 ? 2 : 1, POLL_WAIT_MS);
+		int pr = poll(pfd, nl.udp_fd >= 0 ? 2 : 1, worker_poll_wait());
 
 		if (pr < 0 && errno != EINTR) {
 			char why[64];
@@ -972,6 +1045,8 @@ static void* worker(void* arg) {
 			drop_connection("socket error from poll");
 			continue;
 		}
+
+		if (!repeat_input_request()) { drop_connection("input request send failed"); continue; }
 
 		/* Liveness is checked every iteration, not only when the socket is idle.
 		 * Putting the heartbeat in the idle branch starves it exactly when the
@@ -1378,7 +1453,9 @@ void NetLink_stop(void) {
 	pthread_join(nl.thread, NULL);
 
 	if (nl.listen_fd >= 0) { close(nl.listen_fd); nl.listen_fd = -1; }
+	pthread_mutex_lock(&nl.send_lock);
 	if (nl.fd >= 0)        { close(nl.fd);        nl.fd = -1; }
+	pthread_mutex_unlock(&nl.send_lock);
 	if (nl.udp_fd >= 0)    { close(nl.udp_fd);    nl.udp_fd = -1; }
 	nl.connected = false;
 
@@ -1442,6 +1519,7 @@ uint32_t NetLink_connectionGeneration(void) {
 
 static void reset_timeline_locked(void) {
 	memset(nl.inputs, 0, sizeof(nl.inputs));
+	nl.req_pending = false;
 	/* A new timeline must not re-send the old one's redundant entries. */
 	memset(nl.tx_inputs, 0, sizeof(nl.tx_inputs));
 	memset(nl.tx_hashes, 0, sizeof(nl.tx_hashes));
@@ -1488,12 +1566,20 @@ bool NetLink_sendInput(uint32_t frame, uint32_t buttons) {
 	return send_expiring(CMD_INPUT, frame, buttons);
 }
 
-/* Ask the peer to resend one input over TCP. Called when the frame is
- * actually needed and has not arrived, so at most once per stalled
- * frame in practice; the request itself is reliable, so once is
- * enough. Retransmit turns a frame redundancy could not save from a
- * 30 s timeout into a one-round-trip stall. */
+/* A request may reach a slower peer before it produces the input. Keep
+ * repeating until that exact frame arrives, as internet sessions do. */
 bool NetLink_requestInput(uint32_t frame) {
+	pthread_mutex_lock(&nl.lock);
+	if (!nl.connected) { pthread_mutex_unlock(&nl.lock); return false; }
+	unsigned slot = frame % INPUT_RING;
+	if (nl.inputs[slot].valid && nl.inputs[slot].frame == frame) {
+		pthread_mutex_unlock(&nl.lock);
+		return true;
+	}
+	nl.req_frame = frame;
+	nl.req_pending = true;
+	gettimeofday(&nl.req_sent, NULL);
+	pthread_mutex_unlock(&nl.lock);
 	uint32_t wire = htonl(frame);
 	if (!send_command(CMD_INPUT_REQUEST, &wire, sizeof(wire))) return false;
 	nl_log("requested missing input frame %u\n", frame);

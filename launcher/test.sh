@@ -45,20 +45,20 @@ for generation in one two three four; do
 	NETPLAY_SESSION="$STATE/session" NETPLAY_STATE="$STATE" NETPLAY_PAK="$NP" \
 		sh "$NP/launcher/save-backup.sh" "$rom"
 done
-check "latest has original save" "$(cat "$NP/backup/latest/GBA/Pokemon Blue.srm")" four
-check "previous-1 has prior save" "$(cat "$NP/backup/previous-1/GBA/Pokemon Blue.srm")" three
-check "previous-2 has oldest retained save" "$(cat "$NP/backup/previous-2/GBA/Pokemon Blue.srm")" two
+check "latest has original save" "$(cat "$STATE/backup/latest/GBA/Pokemon Blue.srm")" four
+check "previous-1 has prior save" "$(cat "$STATE/backup/previous-1/GBA/Pokemon Blue.srm")" three
+check "previous-2 has oldest retained save" "$(cat "$STATE/backup/previous-2/GBA/Pokemon Blue.srm")" two
 printf 'session_save_backups=0\n' > "$STATE/settings"
 NETPLAY_SESSION="$STATE/session" NETPLAY_STATE="$STATE" NETPLAY_PAK="$NP" \
 	sh "$NP/launcher/save-backup.sh" "$rom"
-check "disabled setting leaves backup alone" "$(cat "$NP/backup/latest/GBA/Pokemon Blue.srm")" four
+check "disabled setting leaves backup alone" "$(cat "$STATE/backup/latest/GBA/Pokemon Blue.srm")" four
 mkdir -p "$ROOT/Saves/saves/gambatte"
 printf 'spruce\n' > "$ROOT/Saves/saves/gambatte/Pokemon Blue.srm"
 printf 'session_save_backups=1\n' > "$STATE/settings"
 NETPLAY_SESSION="$STATE/session" NETPLAY_STATE="$STATE" NETPLAY_PAK="$NP" \
 	sh "$NP/launcher/save-backup.sh" "$rom"
 check "spruce RetroArch core save is backed up" \
-	"$(cat "$NP/backup/latest/saves/gambatte/Pokemon Blue.srm")" spruce
+	"$(cat "$STATE/backup/latest/saves/gambatte/Pokemon Blue.srm")" spruce
 rm -f "$STATE/session"
 
 echo "== shared state migration"
