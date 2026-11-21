@@ -3,8 +3,10 @@ name = "netplay-rendezvous"
 main = "src/index.js"
 compatibility_date = "2025-09-01"
 
-# Metered TURN: the app name here, its read-only API key as a secret
-# (npx wrangler secret put METERED_KEY).
+# Metered TURN: the app name here, its secret key as a secret
+# (npx wrangler secret put METERED_SECRET) so each host gets a login of its
+# own. Without it the Worker falls back to the one shared login of the
+# read-only API key (METERED_KEY).
 [vars]
 METERED_APP = "retro-netplay"
 
@@ -16,8 +18,21 @@ class_name = "Room"
 name = "LIMITS"
 class_name = "Limiter"
 
+[[durable_objects.bindings]]
+name = "TURN"
+class_name = "TurnPool"
+
+# Keeps TurnPool's logins made ahead while nobody asks.
+[triggers]
+crons = ["17 */4 * * *"]
+
 # SQLite-backed classes are the kind the Workers free plan offers. Neither
 # class stores anything: a room lives in memory until it is used or lapses.
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Room", "Limiter"]
+
+# TurnPool keeps its logins in storage (made ahead; Metered needs minutes).
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["TurnPool"]

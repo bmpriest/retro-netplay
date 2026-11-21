@@ -250,7 +250,14 @@ static bool turn_unwrap(uint8_t* buf, size_t* len, struct sockaddr_in* from, boo
 		in.turn_permit_next = !in.turn_permit_next;
 		in.turn_next = 0;
 	}
-	if (r == TURN_FAILED) inet_log("turn: request refused (%d %s)\n", code, in.turn.reason);
+	if (r == TURN_FAILED) {
+		/* In play, a refused refresh or permission: the allocation is gone
+		 * (a login expires at once when its time is up). The next pairing
+		 * allocates again, and fetches a fresh login if that is refused. */
+		inet_log("turn: request refused (%d %s)\n", code, in.turn.reason);
+		in.turn.allocated = false;
+		if (code == 401 || code == 437) in.turn_have = false;
+	}
 	return false;
 }
 

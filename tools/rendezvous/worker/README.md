@@ -21,7 +21,13 @@ Nothing is written to storage.
     cd tools/rendezvous/worker
     npm install
     npx wrangler login
+    npx wrangler secret put METERED_SECRET   # Metered app's secret key
     npx wrangler deploy
+
+`METERED_SECRET` gives each host a TURN login of its own (24 h, handed out
+once, made a few at a time ahead because Metered needs up to 2 minutes to
+accept a new one; a cron trigger keeps them made). Without it the Worker
+hands every host the same login from the read-only `METERED_KEY`.
 
 Then, in the Cloudflare dashboard, give it a hostname on your domain: Workers &
 Pages > netplay-rendezvous > Settings > Domains & Routes > Add > Custom domain,

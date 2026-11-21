@@ -23,9 +23,15 @@
  *
  *   POST /v1/turn     (empty body) a relay login for a host that wants one:
  *       TURN <host> <port> <username> <password>     or    ERR noturn
- *   From Metered (METERED_APP, and the METERED_KEY secret - its read-only API
- *   key, which never leaves Cloudflare), cached for an hour. A host offers the
- *   relay address it allocates as one more candidate; see shim/turn.h.
+ *   A host offers the relay address it allocates as one more candidate; see
+ *   shim/turn.h. Each host gets a login of its own from Metered (METERED_APP,
+ *   and the METERED_SECRET secret - the app's secret key, which never leaves
+ *   Cloudflare): made for TURN_EXPIRY_S and handed out once. Metered takes up
+ *   to 2 minutes to accept a new login, so a TurnPool keeps a few made ahead,
+ *   topped up after each one taken and by the cron trigger. A leaked login
+ *   then dies on its own instead of serving anyone for as long as the app
+ *   lives (2026-11-21). Without METERED_SECRET it falls back to the one
+ *   shared login of the read-only METERED_KEY, as before.
  *
  * Candidates may carry a third word, "relay": CAND <ip> <port> relay, passed
  * on as PEER <ip> <port> relay, so a guest tries it only after the direct ones.
@@ -66,12 +72,20 @@ function parse(body) {
 	return req;
 }
 
-let turnCache = null;   // { line, until }
+// A login stops working the moment it expires, mid-game included, so one is
+// handed out only while TURN_USABLE_S of it remain: a game started with it
+// has at least that long.
+const TURN_EXPIRY_S = 24 * 3600;
+const TURN_USABLE_S = 12 * 3600;
+const TURN_READY_S = 150;          // Metered: up to 2 minutes before a new login works
+const TURN_POOL = 3;
+const TURNS_PER_MIN = 6;           // per address; a host asks once per process
 
-async function turnLogin(env) {
-	if (turnCache && Date.now() < turnCache.until) return turnCache.line;
-	if (!env.METERED_APP || !env.METERED_KEY) return null;
-	const r = await fetch(`https://${env.METERED_APP}.metered.live/api/v1/turn/credentials?apiKey=${encodeURIComponent(env.METERED_KEY)}`);
+function metered(env) { return env.METERED_BASE || `https://${env.METERED_APP}.metered.live`; }
+
+// The relay line for one login, from Metered's ICE server list for its key.
+async function turnLine(env, apiKey) {
+	const r = await fetch(`${metered(env)}/api/v1/turn/credentials?apiKey=${encodeURIComponent(apiKey)}`);
 	if (!r.ok) return null;
 	const servers = await r.json();
 	// The first plain UDP turn: URL, on port 80 when there is one.
@@ -84,19 +98,40 @@ async function turnLogin(env) {
 			if (!best || m[2] === "80") best = cand;
 		}
 	}
-	if (best) turnCache = { line: best, until: Date.now() + 3600 * 1000 };
 	return best;
 }
 
+let turnCache = null;   // { line, until } - the shared fallback login
+
+async function turnShared(env) {
+	if (turnCache && Date.now() < turnCache.until) return turnCache.line;
+	if (!env.METERED_APP || !env.METERED_KEY) return null;
+	const line = await turnLine(env, env.METERED_KEY);
+	if (line) turnCache = { line, until: Date.now() + 3600 * 1000 };
+	return line;
+}
+
+async function turnLogin(env, ctx) {
+	if (!env.METERED_SECRET) return turnShared(env);
+	const pool = env.TURN.get(env.TURN.idFromName("pool"));
+	const line = await pool.take();
+	ctx.waitUntil(pool.fill());
+	return line;
+}
+
 export default {
-	async fetch(request, env) {
+	async scheduled(event, env, ctx) {
+		if (env.METERED_SECRET) ctx.waitUntil(env.TURN.get(env.TURN.idFromName("pool")).fill());
+	},
+
+	async fetch(request, env, ctx) {
 		const url = new URL(request.url);
 		if (request.method === "GET" && url.pathname === "/") return text("netplay rendezvous\n");
 		if (request.method === "POST" && url.pathname === "/v1/turn") {
 			const ip = request.headers.get("cf-connecting-ip") || "unknown";
-			const limiter = env.LIMITS.get(env.LIMITS.idFromName(ip));
-			if (!(await limiter.allow(JOINS_PER_MIN))) return text("ERR busy\n", 429);
-			const line = await turnLogin(env).catch(() => null);
+			const limiter = env.LIMITS.get(env.LIMITS.idFromName(`turn ${ip}`));
+			if (!(await limiter.allow(TURNS_PER_MIN))) return text("ERR busy\n", 429);
+			const line = await turnLogin(env, ctx).catch(() => null);
 			return text(line || "ERR noturn\n", line ? 200 : 503);
 		}
 		if (request.method !== "POST" || url.pathname !== "/v1/rdv") return text("ERR bad\n", 404);
@@ -169,5 +204,50 @@ export class Limiter extends DurableObject {
 		if (this.hits.length >= perMinute) return false;
 		this.hits.push(now);
 		return true;
+	}
+}
+
+// Logins made ahead: { line, made } in storage, oldest first. take() hands
+// one out once and forgets it; fill() makes new ones up to TURN_POOL.
+export class TurnPool extends DurableObject {
+	constructor(ctx, env) { super(ctx, env); this.filling = null; }
+
+	async fresh() {
+		const now = Date.now();
+		const pool = ((await this.ctx.storage.get("pool")) || []).filter((c) => now - c.made < TURN_USABLE_S * 1000);
+		return pool;
+	}
+
+	async take() {
+		const ready = Number(this.env.TURN_READY_S ?? TURN_READY_S) * 1000;
+		const pool = await this.fresh();
+		const i = pool.findIndex((c) => Date.now() - c.made >= ready);
+		const got = i >= 0 ? pool.splice(i, 1)[0] : null;
+		await this.ctx.storage.put("pool", pool);
+		return got ? got.line : null;
+	}
+
+	fill() {
+		if (!this.filling) this.filling = this.make().finally(() => { this.filling = null; });
+		return this.filling;
+	}
+
+	async make() {
+		for (let tries = 0; tries < TURN_POOL; tries++) {
+			const pool = await this.fresh();
+			if (pool.length >= TURN_POOL) { await this.ctx.storage.put("pool", pool); return; }
+			const r = await fetch(`${metered(this.env)}/api/v1/turn/credential?secretKey=${encodeURIComponent(this.env.METERED_SECRET)}`, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ expiryInSeconds: TURN_EXPIRY_S, label: "netplay-host" }),
+			});
+			if (!r.ok) return;
+			const c = await r.json();
+			const line = c && c.apiKey ? await turnLine(this.env, c.apiKey) : null;
+			if (!line) return;
+			const now = await this.fresh();
+			now.push({ line, made: Date.now() });
+			await this.ctx.storage.put("pool", now);
+		}
 	}
 }

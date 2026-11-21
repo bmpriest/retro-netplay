@@ -141,6 +141,29 @@ if [ -x "$WDIR/node_modules/.bin/wrangler" ]; then
 	# wrangler's runtime (workerd) is its child and outlives it otherwise.
 	for c in $(ps -eo pid,ppid | awk -v p=$WPID '$2==p {print $1}'); do kill $c 2>/dev/null || true; done
 	kill $WPID 2>/dev/null || true
+
+	# TURN logins: one per host, made ahead (Metered stand-in: metered_mock.py),
+	# never the same one twice, each made to expire.
+	MPORT=$((PORT + 700)) WPORT=$((PORT + 701))
+	python3 -I metered_mock.py $MPORT s3cret "$OUT/metered.log" & MPID=$!
+	(cd "$WDIR" && exec node_modules/.bin/wrangler dev --port $WPORT --ip 127.0.0.1 --var METERED_APP:x \
+		--var METERED_SECRET:s3cret --var METERED_BASE:http://127.0.0.1:$MPORT --var TURN_READY_S:0) > "$OUT/worker-turn.log" 2>&1 &
+	WPID=$!
+	for i in $(seq 60); do curl -s "http://127.0.0.1:$WPORT/" >/dev/null 2>&1 && break; sleep 0.5; done
+	logins=""
+	for i in 1 2 3 4 5 6; do
+		l=$(curl -s -X POST "http://127.0.0.1:$WPORT/v1/turn")
+		case "$l" in TURN*) logins="$logins$(echo "$l" | cut -d' ' -f4)
+" ;; esac
+		sleep 0.5
+	done
+	got=$(printf '%s' "$logins" | grep -c .)
+	uniq=$(printf '%s' "$logins" | sort -u | grep -c .)
+	expiring=$(grep -c 'expiry 86400' "$OUT/metered.log" 2>/dev/null)
+	[ "$got" -ge 3 ] && [ "$uniq" -eq "$got" ] && [ "$expiring" -ge "$got" ]
+	say $? "TURN: each host gets a login of its own ($got handed out, $uniq different, $expiring made to expire)"
+	for c in $(ps -eo pid,ppid | awk -v p=$WPID '$2==p {print $1}'); do kill $c 2>/dev/null || true; done
+	kill $WPID $MPID 2>/dev/null || true
 else
 	echo "  skip the Worker rendezvous (npm install in tools/rendezvous/worker)"
 fi
