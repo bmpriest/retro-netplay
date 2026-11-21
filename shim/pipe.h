@@ -119,6 +119,11 @@ void np_wipe(NP_Pipe* p);
 int np_generate_room(char out[NP_ROOM_LEN + 1]);
 int np_generate_passkey(char out[NP_PASSKEY_LEN + 1]);
 
+/* A name for one room and passkey that does not show the passkey: 16 hex
+ * digits. The host keeps its failed-attempt count under it, so the count
+ * outlives each pairing and each process (shim/inet.c). */
+void np_room_id(const char* room, const char* passkey, char out[17]);
+
 /* Cryptographic randomness (getrandom, else /dev/urandom). 0 or -1. */
 int np_random(void* buf, size_t n);
 

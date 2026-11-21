@@ -62,6 +62,11 @@ static void* serve_loop(void* arg) {
 	(void)arg;
 	while (serving) {
 		int fd = Inet_connect(true, NI_BROKER_PORT, NULL, &serving);
+		if (fd < 0 && !strcmp(Inet_lastError(), "room locked")) {
+			/* Too many wrong passkeys: this room and passkey are finished. */
+			fprintf(stderr, "[internet] room locked after failed passkey attempts; no longer serving it\n");
+			break;
+		}
 		if (fd < 0) { if (serving) sleep(1); continue; }
 		NS_compatServeFd(fd, "internet guest");
 		close(fd);

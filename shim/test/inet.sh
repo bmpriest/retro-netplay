@@ -8,7 +8,8 @@
 #
 # Checks: a shared-screen session completes in sync with each side's buttons
 # reaching the other; inputs crossed as sealed datagrams, not the stream; and
-# a guest with a wrong passkey is refused and never connects.
+# a guest with a wrong passkey is refused and never connects, and the host's
+# five-attempt limit holds across pairings and processes.
 
 set -u
 cd "$(dirname "$0")"
@@ -60,7 +61,9 @@ wait $h; wait $c
 EOF
 
 pair() { # <label> <guest passkey> <frames> [netem spec]
-	P_LABEL=$1 P_KEY=$2 P_FRAMES=$3 P_OUT=$OUT P_SHIM=$SHIM P_PORT=$PORT P_FRAME_MS=$FRAME_MS \
+	# Each pair counts passkey attempts in its own directory (P_STATE: share one).
+	mkdir -p "${P_STATE:-$OUT/$1.state}"
+	NETPLAY_INET_STATE_DIR="${P_STATE:-$OUT/$1.state}" P_LABEL=$1 P_KEY=$2 P_FRAMES=$3 P_OUT=$OUT P_SHIM=$SHIM P_PORT=$PORT P_FRAME_MS=$FRAME_MS \
 	NETEM=${4:-} ${4:+unshare -rn} sh "$OUT/pair.sh"
 	PORT=$((PORT + 2))
 }
@@ -119,9 +122,27 @@ else
 	echo "  skip the Worker rendezvous (npm install in tools/rendezvous/worker)"
 fi
 
+count() { tr -cd "$1" < "$2" 2>/dev/null | wc -c; }
+good_file=$(ls "$OUT"/good.state/netplay-inet-attempts-* 2>/dev/null | head -1)
+[ -n "$good_file" ] && [ "$(count a "$good_file")" -eq "$(count e "$good_file")" ] && [ "$(count e "$good_file")" -ge 1 ]
+say $? "a guest that knew the passkey cost no attempts ($(cat "$good_file" 2>/dev/null))"
+
+# A wrong guest keeps trying - netlink pairs again after each refusal. The
+# host answers five HELLOs in all, not five per pairing: the count used to
+# start again with every pairing, so guesses never ran out (2026-11-21).
 pair wrong UDLRABXX 300
 grep -q 'passkey refused' "$OUT/wrong-client.log"; say $? "a wrong passkey is refused"
 ! grep -q 'connected over ENet' "$OUT/wrong-host.log" "$OUT/wrong-client.log"; say $? "and nothing connects"
+wrong_file=$(ls "$OUT"/wrong.state/netplay-inet-attempts-* 2>/dev/null | head -1)
+refused=$(grep -c 'passkey refused' "$OUT/wrong-client.log")
+[ "$refused" -le 5 ] && [ -n "$wrong_file" ] && [ "$(count a "$wrong_file")" -eq 5 ] && [ "$(count e "$wrong_file")" -eq 0 ]
+say $? "the host answered 5 wrong attempts and no more ($refused refusals seen by the guest)"
+# The room stays locked for a host process started later (the game after the
+# broker, or a relaunch), even against the right passkey.
+P_STATE="$OUT/wrong.state" pair relaunch UDLRABXY 300
+grep -q 'room 4821 is locked: 5 passkey attempts failed' "$OUT/relaunch-host.log" &&
+	! grep -q 'connected over ENet' "$OUT/relaunch-host.log" "$OUT/relaunch-client.log"
+say $? "a later host process keeps the room locked"
 
 # Both directions full of small frames at once: each side's core puts 3000
 # link packets on the stream in one frame and waits there for the other's.

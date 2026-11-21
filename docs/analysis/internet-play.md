@@ -162,9 +162,19 @@ addresses, and the key-exchange messages, which reveal nothing about the
 passkey. It cannot join a session or read one. It can refuse service, which
 nothing can prevent.
 
-**Lockout.** The host counts failed exchanges per room: 5, then the room is
-closed and a new code drawn. The server also caps join attempts per room, so a
-flood cannot exhaust the host's count for the real guest.
+**Lockout.** The host counts failed exchanges per room and passkey: 5, then
+the room is closed - the host stops registering it, so guests find no room -
+and only a new code opens another. The count is kept for the whole armed
+session in a small file under /tmp named by a hash of room and passkey
+(`shim/inet.c`, `np_room_id`), because the broker and every game are separate
+processes and each pairing starts a fresh pipe; a guest that proves the
+passkey takes its attempt back, so a real guest's reconnects cost nothing.
+Until 2026-11-21 the count lived in the pipe and restarted with every pairing,
+so a wrong guest could keep guessing one pairing at a time. Drawing the new
+code is still the host player's doing (host again); the app does not yet say
+why the room closed. The Worker limits joins per address (60 a minute), not
+per room, so a flood from many addresses can still use up the real guest's
+five; that is a refusal of service, not a way in.
 
 ## Reaching the other device
 

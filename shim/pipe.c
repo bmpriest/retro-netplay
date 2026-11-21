@@ -71,6 +71,22 @@ int np_random(void* buf, size_t n) {
 	return 0;
 }
 
+void np_room_id(const char* room, const char* passkey, char out[17]) {
+	static const char ds[] = "Netplay room attempts";
+	uint8_t h[8];
+	crypto_blake2b_ctx ctx;
+	crypto_blake2b_init(&ctx, sizeof(h));
+	lv(&ctx, ds, sizeof(ds) - 1);
+	lv(&ctx, room, strlen(room));
+	lv(&ctx, passkey, strlen(passkey));
+	crypto_blake2b_final(&ctx, h);
+	for (int i = 0; i < 8; i++) {
+		out[2 * i] = "0123456789abcdef"[h[i] >> 4];
+		out[2 * i + 1] = "0123456789abcdef"[h[i] & 15];
+	}
+	out[16] = '\0';
+}
+
 int np_generate_room(char out[NP_ROOM_LEN + 1]) {
 	for (int i = 0; i < NP_ROOM_LEN; ) {
 		uint8_t r;

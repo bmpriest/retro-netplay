@@ -79,6 +79,10 @@ static struct {
 	unsigned long dgram_tx, dgram_rx, enet_tx, enet_rx, dropped;
 	unsigned long send_errors;   /* datagrams the OS would not send, counted as lost */
 	int last_send_errno;
+
+	/* Host: passkey attempts in this process (see attempts_failed). */
+	int answered, proved;
+	bool lock_logged;
 } in = { .room = "0000", .purpose = "game", .stream = -1, .pipe_lock = PTHREAD_MUTEX_INITIALIZER };
 
 static char last_error[64];
@@ -98,6 +102,68 @@ static double now_ms(void) {
 	struct timeval t;
 	gettimeofday(&t, NULL);
 	return t.tv_sec * 1e3 + t.tv_usec / 1e3;
+}
+
+//////////////////////////////////////////////////////////////////////////////
+// the host's passkey attempts
+//////////////////////////////////////////////////////////////////////////////
+
+/* Every HELLO the host answers lets that guest test one passkey, so the limit
+ * holds for the room and passkey over the whole armed session: not per
+ * pairing (np_init starts each pipe at zero, and a failed connect pairs
+ * again) and not per process (the broker and every game pair the same room).
+ * The count lives in a file named by np_room_id, one byte appended per event:
+ * 'a' a HELLO answered, 'e' a guest that proved the passkey. Failures are the
+ * difference, so a real guest's reconnects cost nothing. Before this the
+ * counter restarted with every pairing and a wrong guest could guess forever,
+ * one pairing at a time (2026-11-21). */
+static void attempts_path(char* out, size_t n) {
+	const char* dir = getenv("NETPLAY_INET_STATE_DIR");
+	char id[17];
+	np_room_id(in.room, in.passkey, id);
+	snprintf(out, n, "%s/netplay-inet-attempts-%s", dir && *dir ? dir : "/tmp", id);
+}
+
+static int attempts_failed(void) {
+	int a = 0, e = 0, c;
+	char path[320];
+	attempts_path(path, sizeof(path));
+	FILE* f = fopen(path, "r");
+	if (f) {
+		while ((c = fgetc(f)) != EOF) {
+			if (c == 'a') a++;
+			else if (c == 'e') e++;
+		}
+		fclose(f);
+	}
+	int file = a > e ? a - e : 0, here = in.answered - in.proved;
+	return file > here ? file : here;   /* an unwritable file still limits this process */
+}
+
+static void attempts_note(char what) {
+	char path[320];
+	attempts_path(path, sizeof(path));
+	int fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+	if (fd < 0) { inet_log("cannot record a passkey attempt in %s: %s\n", path, strerror(errno)); return; }
+	(void)!write(fd, &what, 1);
+	close(fd);
+}
+
+/* np_recv under the pipe lock, counting what the host answered. */
+static int pipe_recv(const uint8_t* buf, size_t n, uint8_t* plain, size_t cap, uint8_t* reply, size_t* reply_len) {
+	pthread_mutex_lock(&in.pipe_lock);
+	int attempts = in.pipe.attempts;
+	NP_State before = in.pipe.state;
+	int m = np_recv(&in.pipe, buf, n, plain, cap, reply, reply_len);
+	int answered = in.pipe.attempts - attempts;
+	bool proved = before != NP_ESTABLISHED && in.pipe.state == NP_ESTABLISHED;
+	bool host = in.pipe.role == NP_HOST;
+	pthread_mutex_unlock(&in.pipe_lock);
+	if (host) {
+		for (; answered > 0; answered--) { in.answered++; attempts_note('a'); }
+		if (proved) { in.proved++; attempts_note('e'); }
+	}
+	return m;
 }
 
 //////////////////////////////////////////////////////////////////////////////
@@ -244,9 +310,7 @@ int enet_socket_receive(ENetSocket s, ENetAddress* a, ENetBuffer* b, size_t coun
 		a->host = src.sin_addr.s_addr;
 		a->port = ntohs(src.sin_port);
 		size_t rn = 0;
-		pthread_mutex_lock(&in.pipe_lock);
-		int m = np_recv(&in.pipe, raw, (size_t)r, plain, sizeof(plain), reply, &rn);
-		pthread_mutex_unlock(&in.pipe_lock);
+		int m = pipe_recv(raw, (size_t)r, plain, sizeof(plain), reply, &rn);
 		if (rn) send_to(s, reply, rn, &src, relayed);   /* a late handshake retransmit: answer it */
 		if (m <= 0) { if (m < 0) in.dropped++; continue; }
 		if (plain[0] == TAG_DGRAM) {
@@ -853,8 +917,21 @@ static bool pair(bool host, volatile bool* running) {
 	int fd = in.host->socket;
 	uint8_t sid[NP_SID_MAX];
 	size_t sid_len = (size_t)snprintf((char*)sid, sizeof(sid), "room %s", in.room);
+	int left = 0;   /* np_init: 0 is the default, for a guest */
+	if (host) {
+		int failed = attempts_failed();
+		left = NP_MAX_ATTEMPTS - failed;
+		if (left <= 0) {
+			/* Closed: not registered with the rendezvous again, so a guest
+			 * finds no room. A new room and passkey is a new budget. */
+			if (!in.lock_logged) inet_log("room %s is locked: %d passkey attempts failed\n", in.room, failed);
+			in.lock_logged = true;
+			set_error("room locked");
+			return false;
+		}
+	}
 	pthread_mutex_lock(&in.pipe_lock);
-	np_init(&in.pipe, host ? NP_HOST : NP_GUEST, in.passkey, sid, sid_len, 0);
+	np_init(&in.pipe, host ? NP_HOST : NP_GUEST, in.passkey, sid, sid_len, left);
 	pthread_mutex_unlock(&in.pipe_lock);
 
 	/* Every candidate at once: the guest sends its HELLO to each, the host
@@ -932,7 +1009,7 @@ static bool pair(bool host, volatile bool* running) {
 		if (!turn_unwrap(buf, &rl, &from, &relayed)) continue;
 		size_t rn = 0;
 		NP_State before = in.pipe.state;
-		int m = np_recv(&in.pipe, buf, rl, plain, sizeof(plain), msg, &rn);
+		int m = pipe_recv(buf, rl, plain, sizeof(plain), msg, &rn);
 		/* The peer is wherever its handshake came from - for the guest, the
 		 * candidate whose REPLY arrived first; for the host, through its
 		 * relay if that is how the guest got in. */
@@ -948,8 +1025,9 @@ static bool pair(bool host, volatile bool* running) {
 		bool through = in.via_relay;
 		for (int i = 0; !host && i < nt; i++)
 			if (in.target_relay[i] && same_addr(&targets[i], &in.peer_addr)) through = true;
-		if (host) inet_log("paired with %s:%u%s (attempt %d of %d)\n", a, ntohs(in.peer_addr.sin_port),
-		                   through ? " through our relay" : "", in.pipe.attempts, in.pipe.max_attempts);
+		if (host) inet_log("paired with %s:%u%s (%d of %d passkey attempts failed before)\n", a,
+		                   ntohs(in.peer_addr.sin_port), through ? " through our relay" : "",
+		                   NP_MAX_ATTEMPTS - left, NP_MAX_ATTEMPTS);
 		else inet_log("paired with %s:%u%s\n", a, ntohs(in.peer_addr.sin_port), through ? " (the host's relay)" : "");
 		in.paired = true;
 		/* Reached directly: the relay is not needed this time. */
