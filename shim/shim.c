@@ -388,6 +388,8 @@ static int rb_budget_pct = 80;
 static int rb_replaying;      /* inside a replayed frame's core.run */
 static int rb_skip_video;     /* this core may skip drawing replayed frames */
 static int rb_host_leave_pending;
+static int rb_broken;            /* a save, load or replay failed: hold until a resync (rb_break) */
+static struct timeval rb_broken_since;
 static int rb_leave_requested;
 static void rb_reset_timeline(uint32_t frame);
 static void rb_consider_offer(void);
@@ -6288,6 +6290,7 @@ static void rb_reset_timeline(uint32_t frame) {
 	rb_hold_frames = 0;
 	rb_poor_reports = 0;
 	rb_leave_requested = 0;
+	rb_broken = 0;
 	rb_stat_rollbacks = rb_stat_replayed = rb_stat_deepest = rb_stat_predicted = 0;
 	rb_stat_holds = rb_stat_tick_max = 0;
 	if (rb_active)
@@ -6300,6 +6303,7 @@ static void rb_leave(const char* who) {
 	if (rb_demoted) return;
 	rb_demoted = 1;
 	rb_host_leave_pending = 0;
+	rb_broken = 0;
 	shim_log("rollback ended by the %s; continuing in lockstep, delay %d "
 	         "(%u rollbacks, %u frames replayed, %u predicted)\n",
 	         who, input_delay, rb_total_rollbacks, rb_total_replayed, rb_total_predicted);
@@ -6337,6 +6341,29 @@ static void rb_request_leave(const char* why) {
 	}
 	rb_leave_requested = 1;
 	shim_log("rollback: asking to continue in lockstep (%s)\n", why);
+}
+
+/* A save, load or replay failed. The core may now sit at another frame than
+ * RB_NOW (a replay that stopped partway) or behind a slot that was never
+ * written, so running on would build on a timeline nothing can repair:
+ * this device stops and holds until a resync replaces it. Shared screen
+ * leaves for lockstep at that resync - the host's own state is then sent as
+ * it stands, a consistent game even if it lost a few frames. Paired consoles
+ * have no state to resync from and their leave needs frames to run, so
+ * they take the paired recovery instead. Before 2026-11-21 it asked to leave
+ * and ran the frame anyway. */
+static void rb_break(const char* why) {
+	if (rb_dual) {
+		shim_log("rollback: %s at frame %u; paired recovery\n", why, RB_NOW);
+		dual_recoverable_fail("Rollback could not restore a saved state.");
+		return;
+	}
+	if (!rb_broken) {
+		shim_log("rollback: %s at frame %u; holding until the resync\n", why, RB_NOW);
+		gettimeofday(&rb_broken_since, NULL);
+	}
+	rb_broken = 1;
+	rb_request_leave(why);
 }
 
 /* How many frames this device may run ahead of the peer's confirmed input:
@@ -6591,6 +6618,23 @@ static void rb_frame(void) {
 		if (rb_active && at && *at && RB_NOW >= (uint32_t)atol(at))
 			rb_request_leave("test hook");
 	}
+	if (rb_broken) {
+		/* rb_break: the leave request may not have gone out yet (a guest
+		 * mid-recovery), so keep asking; no frame runs meanwhile. */
+		rb_request_leave("a saved state failed");
+		if (fe_input_poll) fe_input_poll();
+		if (elapsed_ms(&rb_broken_since) > peer_wait_timeout_ms()) {
+			recovery_fail("Rollback could not restore a saved state.");
+			failure_input_tick();
+			char failure_message[224];
+			failure_overlay_message(failure_message, sizeof(failure_message));
+			present_paused_frame(0, failure_message);
+		} else {
+			present_paused_frame(0, "Resynchronizing...");
+		}
+		present_paused_audio();
+		return;
+	}
 	uint64_t tick_started = rb_now_us();
 	uint64_t frontend_us = 0;
 
@@ -6628,7 +6672,11 @@ static void rb_frame(void) {
 		if (!rb_remote_input(f, &real) || real == rb_used[f % 256]) continue;
 		if (!rb_replay(f)) {
 			shim_log("rollback: could not replay from frame %u\n", f);
-			rb_request_leave("a saved state would not load");
+			rb_break("a replay failed");
+			if (rb_dual) return;
+			present_paused_frame(0, "Resynchronizing...");
+			present_paused_audio();
+			return;
 		}
 		break;
 	}
@@ -6696,7 +6744,11 @@ static void rb_frame(void) {
 
 	if (!rb_save(RB_NOW) || (rb_canon && !rb_load(RB_NOW))) {
 		shim_log("rollback: could not save frame %u\n", RB_NOW);
-		rb_request_leave("the core would not save");
+		rb_break(rb_canon ? "a save or its load failed" : "the core would not save");
+		if (rb_dual) return;
+		present_paused_frame(0, "Resynchronizing...");
+		present_paused_audio();
+		return;
 	}
 	if (!known) {
 		theirs = rb_predicted_valid ? rb_predicted : 0;

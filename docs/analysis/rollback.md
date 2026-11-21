@@ -224,12 +224,23 @@ devices switch on the same frame, when:
   lockstep too; two says this game's loads are not exact);
 - a device has had no room to replay, or has spent 15% of its frames waiting,
   for two pacing reports in a row;
-- a saved state will not load.
+- a save, a load or a replay fails.
 
 The guest flags its resync request; the host starts one unasked. Both
 continue in lockstep at the delay lockstep had negotiated and show "Rollback
 off for this game." A relaunched peer cannot bring it back: the device that
 left no longer offers.
+
+A failed save, load or replay stops the device at once (`rb_break`): it runs
+no further frame and holds the picture ("Resynchronizing...") until the
+resync replaces its timeline, or fails the session after the usual wait. A
+replay that stopped partway leaves the core at an earlier frame than the
+timeline's, so running on would build on a timeline nothing could repair;
+until 2026-11-21 it asked to leave and ran the frame anyway. The host's own
+state is sent as it stands - a consistent game, perhaps a few frames short.
+Paired consoles have no state to resync from and leave only by running to
+an agreed frame, so they take the paired recovery instead.
+`shim/test/rollback.sh` fails one save on each side (`FAKE_SAVE_FAILS_AT`).
 
 ## Measured
 

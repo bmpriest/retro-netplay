@@ -24,6 +24,9 @@
 #                second mismatch ends it; lockstep then holds
 #   canon        the same core, loading every frame it saves: no desync
 #   too-large    a state too large to save every frame is never offered
+#   save-fails-host, save-fails-client
+#                one save fails mid-game on that device: it stops and holds
+#                until the resync, both leave for lockstep, and stay in sync
 #
 # Shaped cases run in their own network namespace (unshare -rn) and are
 # skipped, with a note, where that or netem is unavailable.
@@ -121,6 +124,11 @@ run canon     1 "$LOCKSTEP_DELAY" "$RB" "$RB" "FAKE_LOAD_RESETS=1 NETPLAY_ROLLBA
 # on the loaded state they run differently afterwards.
 run save-arms 1 "$LOCKSTEP_DELAY" "$RB" "$RB" "FAKE_SAVE_ARMS_AFTER=30 NETPLAY_ROLLBACK_CANON=1 NETPLAY_TEST_LEAVE_AT=600"
 run too-large 0 3 "$RB" "$RB" "FAKE_STATE_PAD=3000000"
+# A save that fails mid-game: the device must stop at once and hold for the
+# resync, not run on unsaved (2026-11-21).
+for side in host client; do
+	run save-fails-$side 1 "$LOCKSTEP_DELAY" "$RB" "$RB" "FAKE_SAVE_FAILS_AT=600 FAKE_SAVE_FAILS_IN=-$side."
+done
 
 both() { cat "$OUT/$1-host.log" "$OUT/$1-client.log" 2>/dev/null; }
 count() { both "$1" | grep -c "$2"; }
@@ -135,7 +143,7 @@ skipped() { [ -f "$OUT/$1-skipped" ]; }
 
 echo
 printf '%-10s %7s %8s %10s %8s %8s\n' case frames stalled rollbacks in-sync desyncs
-for c in clean lockstep short rollback one-sided inexact canon save-arms too-large; do
+for c in clean lockstep short rollback one-sided inexact canon save-arms too-large save-fails-host save-fails-client; do
 	skipped $c && { printf '%-10s %7s\n' $c skipped; continue; }
 	printf '%-10s %7s %8s %10s %8s %8s\n' $c "$(frames_of $c)" "$(stalled_of $c)" \
 		"$(rollbacks_of $c)" "$(count $c 'in sync at frame')" "$(count $c 'DESYNC')"
@@ -186,6 +194,17 @@ fi
 [ "$(count too-large 'rollback not offered: the state is too large')" -eq 2 ] && ran too-large && \
 	[ "$(count too-large 'DESYNC')" -eq 0 ]
 say $? "too-large: never offered, lockstep in sync"
+
+for side in host client; do
+	c=save-fails-$side
+	skipped $c && continue
+	held=$(grep -c "holding until the resync" "$OUT/$c-$side.log")
+	last=$(grep -n "rollback ended" "$OUT/$c-client.log" | tail -1 | cut -d: -f1)
+	after=$(tail -n +"${last:-1}" "$OUT/$c-client.log" | grep -c "in sync at frame")
+	[ "$(count $c 'core:save_failed')" -eq 1 ] && [ "$held" -eq 1 ] && [ "$(count $c 'rollback ended')" -eq 2 ] && \
+		[ -n "$last" ] && [ "$after" -ge 1 ] && [ "$(count $c 'DESYNC')" -eq 0 ] && ran $c
+	say $? "a save fails on the $side: it holds, both leave for lockstep and stay in sync ($after checks after)"
+done
 
 [ "$fail" -eq 0 ] && echo PASS || echo FAIL
 exit $fail

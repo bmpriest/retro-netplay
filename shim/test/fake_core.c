@@ -412,6 +412,19 @@ size_t retro_serialize_size(void) { HIT("serialize_size"); return sizeof(state_b
 
 bool retro_serialize(void* data, size_t size) {
 	HIT("serialize");
+	/* FAKE_SAVE_FAILS_AT=N: the Nth save fails, once, on the side whose
+	 * NETPLAY_SESSION path contains FAKE_SAVE_FAILS_IN. */
+	static int save_failed, saves;
+	const char* fail_at = getenv("FAKE_SAVE_FAILS_AT");
+	if (fail_at && !save_failed && ++saves >= atoi(fail_at)) {
+		const char* side = getenv("FAKE_SAVE_FAILS_IN");
+		const char* session = getenv("NETPLAY_SESSION");
+		if (!side || (session && strstr(session, side))) {
+			save_failed = 1;
+			fprintf(stderr, "core:save_failed at save %d\n", saves);
+			return false;
+		}
+	}
 	size_t pad = state_pad();
 	if (size < sizeof(state_blob) + pad) return false;
 	memcpy(data, state_blob, sizeof(state_blob));
