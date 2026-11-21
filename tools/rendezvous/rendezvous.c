@@ -20,7 +20,10 @@
  * session needs ("broker" to arm, "game" to play). A host holds its
  * registration open until a guest arrives or ROOM_TTL passes; the same token
  * may take its own room back (a reconnect), another may not. Each
- * registration serves one guest; the host registers again for the next.
+ * registration serves one guest; the host registers again for the next, and
+ * the room stays its own for LEASE_S after an introduction, so a guest that
+ * only knows the number cannot free the room for someone else to take
+ * before the passkey has been tried (2026-11-21).
  *
  * Candidates are what each device found for itself - its STUN-mapped public
  * address and its LAN address - so this server needs only to be reachable; it
@@ -45,6 +48,8 @@
 #define LINE_MAX_  128
 #define HELLO_S    10      /* to send the whole registration */
 #define ROOM_TTL_S 600     /* a host waits this long for its guest */
+#define LEASE_S    35      /* an introduced room stays its host's: a pairing window and some */
+#define MAX_LEASES 256
 
 typedef struct {
 	int fd;
@@ -60,6 +65,31 @@ typedef struct {
 } Conn;
 
 static Conn conns[MAX_CONN];
+
+/* Rooms whose host was introduced to a guest and has not registered again. */
+typedef struct { char room[8], purpose[16], token[24]; time_t until; } Lease;
+static Lease leases[MAX_LEASES];
+
+static Lease* find_lease(const char* room, const char* purpose) {
+	time_t now = time(NULL);
+	for (int i = 0; i < MAX_LEASES; i++) {
+		Lease* l = &leases[i];
+		if (l->room[0] && l->until > now && !strcmp(l->room, room) && !strcmp(l->purpose, purpose)) return l;
+	}
+	return NULL;
+}
+
+static void keep_lease(const Conn* h) {
+	time_t now = time(NULL);
+	Lease* slot = find_lease(h->room, h->purpose);
+	for (int i = 0; !slot && i < MAX_LEASES; i++)
+		if (!leases[i].room[0] || leases[i].until <= now) slot = &leases[i];
+	if (!slot) return;   /* full: the room is simply free, as before leases */
+	snprintf(slot->room, sizeof(slot->room), "%s", h->room);
+	snprintf(slot->purpose, sizeof(slot->purpose), "%s", h->purpose);
+	snprintf(slot->token, sizeof(slot->token), "%s", h->token);
+	slot->until = now + LEASE_S;
+}
 static int verbose;
 
 static void logf_(const char* fmt, ...) {
@@ -123,6 +153,9 @@ static void send_cands(Conn* to, const Conn* from) {
 static void registered(Conn* c) {
 	Conn* h = waiting_host(c->room, c->purpose);
 	if (c->host == 1) {
+		Lease* l = find_lease(c->room, c->purpose);
+		if (l && strcmp(l->token, c->token)) { say(c, "ERR taken\n"); drop(c, "room leased to its host"); return; }
+		if (l) l->room[0] = '\0';   /* its host is back */
 		if (h && h != c) {
 			if (strcmp(h->token, c->token)) { say(c, "ERR taken\n"); drop(c, "room taken"); return; }
 			say(h, "ERR replaced\n");
@@ -137,6 +170,7 @@ static void registered(Conn* c) {
 	send_cands(c, h);
 	send_cands(h, c);
 	logf_("room %s/%s: %s introduced to %s\n", c->room, c->purpose, c->peer, h->peer);
+	keep_lease(h);
 	drop(c, NULL);
 	drop(h, NULL);
 }

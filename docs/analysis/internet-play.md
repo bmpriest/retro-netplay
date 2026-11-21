@@ -204,7 +204,10 @@ its room held for as long as it serves, registering again every 25 s (the
 new registration replaces the old before the old closes, so there is no gap,
 and the STUN refresh keeps its mapping alive); a guest retries a missing room
 for 15 s. One room carries two pairings: purpose `broker` for arming and
-`game` for each game.
+`game` for each game. An introduction does not free the room: it stays its
+host's token's for 35 s, long enough to pair and register again, so a device
+that only knows the number cannot take the room while the passkey is being
+tried (both servers; before 2026-11-21 a join released it at once).
 
 **Arming over the internet (app).** `ctl host internet` generates the room
 and passkey on the device and arms; its broker serves the core manifest

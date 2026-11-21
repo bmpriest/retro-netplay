@@ -17,6 +17,9 @@
  * request, so a guest arriving between two requests is still introduced: it
  * gets the host's candidates and the host's next request gets the guest's.
  * One guest per registration. It never sees game traffic or the passkey.
+ * Introducing a guest does not free the room: it stays its host's (by token)
+ * for LAPSE_MS, so a guest that only knows the number cannot let another
+ * device take the room before the passkey is even tried (2026-11-21).
  *
  *   POST /v1/turn     (empty body) a relay login for a host that wants one:
  *       TURN <host> <port> <username> <password>     or    ERR noturn
@@ -131,13 +134,19 @@ export class Room extends DurableObject {
 		if (req.kind === "join") {
 			if (!h || h.introduced) return "ERR noroom\n";
 			h.introduced = true;
-			if (h.waiter) { const w = h.waiter; h.waiter = null; w(this.answer(req.cands)); this.host = null; }
+			h.until = Date.now() + LAPSE_MS;   // still the host's while it tries this guest
+			if (h.waiter) { const w = h.waiter; h.waiter = null; w(this.answer(req.cands)); }
 			else h.guest = req.cands;          // between two host requests: its next one gets them
 			return this.answer(h.cands);
 		}
 		if (h && h.token !== req.token) return "ERR taken\n";
 		if (h && h.waiter) { const w = h.waiter; h.waiter = null; w("ERR replaced\n"); }
-		if (h && h.guest) { const g = h.guest; this.host = null; return this.answer(g); }
+		if (h && h.guest) {
+			const g = h.guest;
+			h.guest = null;
+			h.until = Date.now() + LAPSE_MS;
+			return this.answer(g);
+		}
 		const reg = { token: req.token, cands: req.cands, until: Date.now() + HOLD_MS + LAPSE_MS, waiter: null, guest: null };
 		this.host = reg;
 		return await new Promise((resolve) => {

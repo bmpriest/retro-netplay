@@ -101,6 +101,20 @@ say $? "paired through the rendezvous server and played ($(grep -c 'pairing with
 late=$(printf 'NETPLAY-RDV 1\nJOIN 4821 game\nCAND 10.0.0.9 1\nEND\n' | timeout 3 nc -q 2 127.0.0.1 $RPORT 2>/dev/null || true)
 case "$late" in *"ERR noroom"*) r=0 ;; *) r=1 ;; esac
 say $r "a later join of the same room finds no host waiting (${late:-no answer})"
+# A join must not free the room: right after an introduction another device
+# registering the same number is refused, and the host can still come back.
+# rdv <request> [seconds to stay connected]: nc half-closes when its input
+# ends, and the server drops a host whose connection closes.
+rdv() { { printf 'NETPLAY-RDV 1\n%s\nCAND 10.0.0.9 1\nEND\n' "$1"; sleep "${2:-0}"; } | timeout 3 nc -q 1 127.0.0.1 $RPORT 2>/dev/null || true; }
+( rdv "HOST 5150 game tokenA" 2 > "$OUT/lease-host.txt" ) &
+lease_host=$!
+sleep 0.3
+rdv "JOIN 5150 game" > /dev/null
+thief=$(rdv "HOST 5150 game tokenB")
+owner=$(rdv "HOST 5150 game tokenA")
+wait $lease_host
+case "$thief/$owner" in *"ERR taken"*/*"OK waiting"*) r=0 ;; *) r=1 ;; esac
+say $r "after an introduction the room stays its host's (other token: ${thief:-nothing}; host: ${owner:-nothing})"
 kill $RPID 2>/dev/null || true
 
 # The same through the Cloudflare Worker version, run locally by wrangler
@@ -115,6 +129,15 @@ if [ -x "$WDIR/node_modules/.bin/wrangler" ]; then
 	P_EXTRA=
 	grep -q 'connected over ENet' "$OUT/worker-client.log" && grep -q "core:ports p0=17 p1=34" "$OUT/worker-client.log"
 	say $? "paired through the Worker rendezvous (HTTP) and played"
+	wrdv() { printf 'NETPLAY-RDV 1\n%s\nCAND 10.0.0.9 1\nEND\n' "$1" | curl -s -m "${2:-3}" --data-binary @- "http://127.0.0.1:$WPORT/v1/rdv" || true; }
+	( wrdv "HOST 5150 game tokenA" 30 > "$OUT/wlease-host.txt" ) &
+	wlease_host=$!
+	sleep 1
+	wrdv "JOIN 5150 game" > /dev/null
+	wait $wlease_host
+	thief=$(wrdv "HOST 5150 game tokenB")
+	case "$(cat "$OUT/wlease-host.txt")/$thief" in PEER*/*"ERR taken"*) r=0 ;; *) r=1 ;; esac
+	say $r "Worker: after an introduction the room stays its host's (other token: ${thief:-nothing})"
 	# wrangler's runtime (workerd) is its child and outlives it otherwise.
 	for c in $(ps -eo pid,ppid | awk -v p=$WPID '$2==p {print $1}'); do kill $c 2>/dev/null || true; done
 	kill $WPID 2>/dev/null || true
