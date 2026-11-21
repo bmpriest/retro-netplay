@@ -85,6 +85,8 @@ grep -q 'in sync at frame\|consoles agree\|checkpoint promoted' "$OUT/good-clien
 dg=$(sed -n 's/.*datagrams \([0-9]*\) out, \([0-9]*\) in.*/\1 \2/p' "$OUT/good-client.log" | head -1)
 [ -n "$dg" ] && [ "${dg% *}" -gt 100 ] && [ "${dg#* }" -gt 100 ]
 say $? "inputs crossed as sealed datagrams outside ENet ($dg out/in on the guest)"
+grep -q 'rtt: probes answered by datagram' "$OUT/good-host.log" && grep -q 'rtt: probes answered by datagram' "$OUT/good-client.log"
+say $? "round trips are measured by datagram too, not only behind the stream"
 
 # Through the rendezvous server instead of a fixed address: both register
 # room 4821 with their candidates and are introduced; a third device asking

@@ -481,6 +481,18 @@ travels just ahead of the resync on the same stream and both sides switch at
 its resume frame - at most every 20 s, never below the app's floor. Missing
 inputs are asked for once ~4 frames late, not on the first.
 
+Round trips by datagram (2026-11-21). The probes went only over the
+stream, and ENet carries the stream in order, so a probe sent during a state
+transfer waited for the transfer to drain and up to 1.5 s of that counted
+as round trip. Each probe now also goes as a sealed datagram with the same
+token, and whichever echo arrives first is the sample; a peer from before
+this echoes only the stream copy, as it always did. A second ENet channel
+for control would not have helped: the bridge hands ENet a whole state at
+once and ENet sends queued commands in order whichever channel they are on,
+so the probe would still wait behind the state. The bridge also now ends
+the link if ENet refuses part of the stream (it cannot allocate, or the peer
+is gone) instead of leaving an unseen hole in it.
+
 Changing the delay mid-session surfaced false desyncs on FCEUmm and
 PicoDrive: forcing one change in River City Ransom and dumping both sides'
 checked states showed every mismatch confined to FAC1/FAC2, FCEUmm's

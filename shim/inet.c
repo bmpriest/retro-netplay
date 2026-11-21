@@ -1119,11 +1119,26 @@ static bool flush_toward_netlink(void) {
  * exchange failed"). So forward what is left in the stream, then
  * disconnect_later, which goes once everything is acknowledged, and serve
  * ENet until the peer confirms or 2 s pass. */
+/* Part of netlink's stream onto ENet's reliable channel. ENet copies the
+ * bytes and fragments them; it refuses only when it cannot allocate or the
+ * peer is not connected - and a refused piece would be a hole in an ordered
+ * stream that netlink cannot see, so the caller ends the link instead
+ * (before 2026-11-21 the result was ignored). */
+static bool stream_to_enet(const uint8_t* buf, size_t n) {
+	ENetPacket* pk = enet_packet_create(buf, n, ENET_PACKET_FLAG_RELIABLE);
+	if (!pk) return false;
+	if (!in.peer || enet_peer_send(in.peer, 0, pk) < 0) {
+		if (!pk->referenceCount) enet_packet_destroy(pk);   /* not queued: still ours (ENet's rule) */
+		return false;
+	}
+	return true;
+}
+
 static void end_gracefully(void) {
 	uint8_t buf[16384];
 	ssize_t n;
 	while ((n = recv(in.stream, buf, sizeof(buf), MSG_DONTWAIT)) > 0)
-		enet_peer_send(in.peer, 0, enet_packet_create(buf, (size_t)n, ENET_PACKET_FLAG_RELIABLE));
+		if (!stream_to_enet(buf, (size_t)n)) break;
 	enet_peer_disconnect_later(in.peer, 0);
 	enet_uint32 until = enet_time_get() + 2000;
 	while (in.peer && (int32_t)(until - enet_time_get()) > 0) {
@@ -1153,7 +1168,7 @@ static void* bridge(void* arg) {
 			uint8_t buf[16384];
 			ssize_t n = recv(in.stream, buf, sizeof(buf), MSG_DONTWAIT);
 			if (n > 0) {
-				enet_peer_send(in.peer, 0, enet_packet_create(buf, (size_t)n, ENET_PACKET_FLAG_RELIABLE));
+				if (!stream_to_enet(buf, (size_t)n)) { why = "ENet would not take the stream"; break; }
 			} else if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
 				why = "netlink closed the stream";
 				break;

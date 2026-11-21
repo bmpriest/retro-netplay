@@ -604,6 +604,50 @@ static void answer_input_request_dgram(uint32_t f) {
 	if (total) nl_log("resent %u input(s) from frame %u by datagram on request\n", total, f);
 }
 
+/* An echo of our RTT probe, from the stream or (over inet) a datagram; the
+ * first to arrive for the outstanding token is the sample, the other copy
+ * finds nothing outstanding and is ignored. */
+static void note_rtt_echo(uint32_t token, bool by_datagram) {
+	static bool told;
+	pthread_mutex_lock(&nl.lock);
+	if (nl.rtt_outstanding && token == nl.rtt_token) {
+		if (by_datagram && !told) {
+			told = true;
+			nl_log("rtt: probes answered by datagram, beside the stream\n");
+		}
+		struct timeval now;
+		gettimeofday(&now, NULL);
+		long sec = now.tv_sec - nl.rtt_sent_at.tv_sec;
+		long usec = now.tv_usec - nl.rtt_sent_at.tv_usec;
+		long long total = (long long)sec * 1000000LL + usec;
+		/* Test hook: the first round trip of each process arrives this
+		 * much late, as from a peer still loading its game. */
+		static bool slow_first_applied;
+		if (!slow_first_applied) {
+			const char* v = getenv("NETLINK_TEST_SLOW_FIRST_RTT_MS");
+			if (v) total += atoll(v) * 1000LL;
+			slow_first_applied = true;
+		}
+		if (total < 0) total = 0;
+		if (total > UINT32_MAX) total = UINT32_MAX;
+		nl.rtt_outstanding = false;
+		/* The first probe of a connection goes out while the peer may
+		 * still be loading its game, and its echo then measures that
+		 * rather than the link: 280-800 ms on H700/Brick pairs whose link
+		 * answered in 10-30 ms. Sized from the maximum, that one sample
+		 * alone set a 20-frame delay. Drop it; later probes describe the
+		 * link. */
+		if (nl.rtt_skip_first) {
+			nl.rtt_skip_first = false;
+		} else {
+			nl.rtt_us[nl.rtt_next] = (uint32_t)total;
+			nl.rtt_next = (nl.rtt_next + 1) % RTT_SAMPLES;
+			if (nl.rtt_count < RTT_SAMPLES) nl.rtt_count++;
+		}
+	}
+	pthread_mutex_unlock(&nl.lock);
+}
+
 /* One datagram's payload, once its source is known to be the session peer:
  * drain_udp() checks address and port; over inet the encrypted pipe has
  * already proven it. The magic and this connection's token are checked here
@@ -628,10 +672,30 @@ static void handle_udp_payload(const uint8_t* buf, size_t n) {
 	}
 	uint8_t cmd = buf[8];
 	unsigned count = buf[9];
-	if ((cmd != CMD_INPUT && cmd != CMD_HASH && cmd != CMD_INPUT_REQUEST) ||
+	if ((cmd != CMD_INPUT && cmd != CMD_HASH && cmd != CMD_INPUT_REQUEST &&
+	     cmd != CMD_RTT_PROBE && cmd != CMD_RTT_ECHO) ||
 	    count < 1 || count > UDP_REDUNDANCY_MAX ||
 	    n != (size_t)(UDP_HEADER + count * 8))
 		return;
+	if (cmd == CMD_RTT_PROBE || cmd == CMD_RTT_ECHO) {
+		/* Over inet a probe also goes out as a datagram, so the round trip
+		 * measured is the link's and not the time a state transfer ahead
+		 * of it on the stream takes to drain - which inflated the samples
+		 * the delay rule sizes from (2026-11-21). The stream copy stays,
+		 * for a peer that only echoes that one. */
+		uint32_t probe;
+		memcpy(&probe, buf + UDP_HEADER, 4);
+		if (count != 1) return;
+		if (cmd == CMD_RTT_ECHO) { note_rtt_echo(ntohl(probe), true); return; }
+		static bool first_dropped;   /* as the stream's NETLINK_TEST_DROP_FIRST_ECHO */
+		if (!first_dropped && getenv("NETLINK_TEST_DROP_FIRST_ECHO")) { first_dropped = true; return; }
+		uint32_t e[1][2] = { { ntohl(probe), 0 } };
+		uint8_t pkt[UDP_MAX_PACKET];
+		pthread_mutex_lock(&nl.lock);
+		if (nl.connected) send_udp_locked(pkt, build_udp_locked(pkt, CMD_RTT_ECHO, e, 1));
+		pthread_mutex_unlock(&nl.lock);
+		return;
+	}
 	if (cmd == CMD_INPUT_REQUEST) {
 		uint32_t frame;
 		memcpy(&frame, buf + UDP_HEADER, 4);
@@ -1181,6 +1245,12 @@ static void* worker(void* arg) {
 			uint32_t wire = htonl(token);
 			bool sent = send_framed(CMD_RTT_PROBE, &wire, sizeof(wire),
 			                        NetLink_localClientId());
+			if (sent && nl.inet) {
+				/* The same probe as a datagram: see handle_udp_payload. */
+				uint32_t e[1][2] = { { token, 0 } };
+				uint8_t pkt[UDP_MAX_PACKET];
+				send_udp_locked(pkt, build_udp_locked(pkt, CMD_RTT_PROBE, e, 1));
+			}
 			if (sent) {
 				nl.rtt_outstanding = true;
 				gettimeofday(&nl.rtt_sent_at, NULL);
@@ -1410,42 +1480,7 @@ static void* worker(void* arg) {
 		}
 		rtt_probe_done:
 
-		if (hdr.cmd == CMD_RTT_ECHO && size == 4) {
-			uint32_t token = ntohl(*(uint32_t*)buf);
-			pthread_mutex_lock(&nl.lock);
-			if (nl.rtt_outstanding && token == nl.rtt_token) {
-				struct timeval now;
-				gettimeofday(&now, NULL);
-				long sec = now.tv_sec - nl.rtt_sent_at.tv_sec;
-				long usec = now.tv_usec - nl.rtt_sent_at.tv_usec;
-				long long total = (long long)sec * 1000000LL + usec;
-				/* Test hook: the first round trip of each process arrives this
-				 * much late, as from a peer still loading its game. */
-				static bool slow_first_applied;
-				if (!slow_first_applied) {
-					const char* v = getenv("NETLINK_TEST_SLOW_FIRST_RTT_MS");
-					if (v) total += atoll(v) * 1000LL;
-					slow_first_applied = true;
-				}
-				if (total < 0) total = 0;
-				if (total > UINT32_MAX) total = UINT32_MAX;
-				nl.rtt_outstanding = false;
-				/* The first probe of a connection goes out while the peer may
-				 * still be loading its game, and its echo then measures that
-				 * rather than the link: 280-800 ms on H700/Brick pairs whose link
-				 * answered in 10-30 ms. Sized from the maximum, that one sample
-				 * alone set a 20-frame delay. Drop it; later probes describe the
-				 * link. */
-				if (nl.rtt_skip_first) {
-					nl.rtt_skip_first = false;
-				} else {
-					nl.rtt_us[nl.rtt_next] = (uint32_t)total;
-					nl.rtt_next = (nl.rtt_next + 1) % RTT_SAMPLES;
-					if (nl.rtt_count < RTT_SAMPLES) nl.rtt_count++;
-				}
-			}
-			pthread_mutex_unlock(&nl.lock);
-		}
+		if (hdr.cmd == CMD_RTT_ECHO && size == 4) note_rtt_echo(ntohl(*(uint32_t*)buf), false);
 
 		if (hdr.cmd == CMD_LINK_VERDICT && size == 8) {
 			pthread_mutex_lock(&nl.lock);
