@@ -132,36 +132,45 @@ if [ -x "$WDIR/node_modules/.bin/wrangler" ]; then
 	grep -q 'connected over ENet' "$OUT/worker-client.log" && grep -q "core:ports p0=17 p1=34" "$OUT/worker-client.log"
 	say $? "paired through the Worker rendezvous (HTTP) and played"
 	wrdv() { printf 'NETPLAY-RDV 1\n%s\nCAND 10.0.0.9 1\nEND\n' "$1" | curl -s -m "${2:-3}" --data-binary @- "http://127.0.0.1:$WPORT/v1/rdv" || true; }
+	first=$(wrdv "HOST 5150 game tokenA")   # a new registration: WAIT at once
 	( wrdv "HOST 5150 game tokenA" 30 > "$OUT/wlease-host.txt" ) &
 	wlease_host=$!
 	sleep 1
 	wrdv "JOIN 5150 game" > /dev/null
 	wait $wlease_host
 	thief=$(wrdv "HOST 5150 game tokenB")
-	case "$(cat "$OUT/wlease-host.txt")/$thief" in PEER*/*"ERR taken"*) r=0 ;; *) r=1 ;; esac
+	case "$first/$(cat "$OUT/wlease-host.txt")/$thief" in WAIT*/PEER*/*"ERR taken"*) r=0 ;; *) r=1 ;; esac
 	say $r "Worker: after an introduction the room stays its host's (other token: ${thief:-nothing})"
 	# wrangler's runtime (workerd) is its child and outlives it otherwise.
 	for c in $(ps -eo pid,ppid | awk -v p=$WPID '$2==p {print $1}'); do kill $c 2>/dev/null || true; done
 	kill $WPID 2>/dev/null || true
 
 	# TURN logins: one per host, made ahead (Metered stand-in: metered_mock.py),
-	# never the same one twice, each made to expire.
+	# never the same one twice, each made to expire, and only for a room
+	# registered under the asker's token. (6 asks a minute per address.)
 	MPORT=$((PORT + 700)) WPORT=$((PORT + 701))
 	python3 -I metered_mock.py $MPORT s3cret "$OUT/metered.log" & MPID=$!
 	(cd "$WDIR" && exec node_modules/.bin/wrangler dev --port $WPORT --ip 127.0.0.1 --var METERED_APP:x \
 		--var METERED_SECRET:s3cret --var METERED_BASE:http://127.0.0.1:$MPORT --var TURN_READY_S:0) > "$OUT/worker-turn.log" 2>&1 &
 	WPID=$!
 	for i in $(seq 60); do curl -s "http://127.0.0.1:$WPORT/" >/dev/null 2>&1 && break; sleep 0.5; done
+	wturn() { printf 'TURN %s\n' "$1" | curl -s -m 5 --data-binary @- "http://127.0.0.1:$WPORT/v1/turn" || true; }
+	wrdv "HOST 6100 game tokenA" > /dev/null
+	stranger=$(wturn "6200 game tokenA")
+	wrongtoken=$(wturn "6100 game tokenB")
+	case "$stranger/$wrongtoken" in *"ERR noroom"*/*"ERR noroom"*) r=0 ;; *) r=1 ;; esac
+	say $r "TURN: no login without a room registered under the token (${stranger:-nothing}; ${wrongtoken:-nothing})"
 	logins=""
-	for i in 1 2 3 4 5 6; do
-		l=$(curl -s -X POST "http://127.0.0.1:$WPORT/v1/turn")
+	for i in 1 2 3 4; do
+		[ "$(wrdv "HOST 610$i game tok$i")" = WAIT ] || echo "  (room 610$i did not register at once)"
+		l=$(wturn "610$i game tok$i")
 		case "$l" in TURN*) logins="$logins$(echo "$l" | cut -d' ' -f4)
 " ;; esac
 		sleep 0.5
 	done
 	got=$(printf '%s' "$logins" | grep -c .)
 	uniq=$(printf '%s' "$logins" | sort -u | grep -c .)
-	expiring=$(grep -c 'expiry 86400' "$OUT/metered.log" 2>/dev/null)
+	expiring=$(grep -c 'expiry 21600' "$OUT/metered.log" 2>/dev/null)
 	[ "$got" -ge 3 ] && [ "$uniq" -eq "$got" ] && [ "$expiring" -ge "$got" ]
 	say $? "TURN: each host gets a login of its own ($got handed out, $uniq different, $expiring made to expire)"
 	for c in $(ps -eo pid,ppid | awk -v p=$WPID '$2==p {print $1}'); do kill $c 2>/dev/null || true; done

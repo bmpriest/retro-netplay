@@ -600,12 +600,14 @@ static void turn_keep(int fd);
  * missing room for RDV_JOIN_MS. Same results as rendezvous(). */
 static int rendezvous_http(bool host, int fd, struct sockaddr_in* peers, int max, volatile bool* running) {
 	double join_end = now_ms() + 15000;
-	bool held = false;
+	bool held = false, registered = false;
 	char url[160];
 	snprintf(url, sizeof(url), "%s%s", in.rendezvous, strstr(in.rendezvous + 8, "/") ? "" : "/v1/rdv");
 	while (*running) {
 		char msg[512], out[1024];
-		if (host) turn_keep(fd);
+		/* A relay login is given only to a registered room: the server
+		 * answers a new registration WAIT at once for this. */
+		if (host && registered) turn_keep(fd);
 		int len = rdv_message(host, fd, msg, sizeof(msg));
 		if (len <= 0) return -1;
 		int got = http_post(url, msg, len, out, sizeof(out), host ? 40000 : 10000, running);
@@ -618,6 +620,7 @@ static int rendezvous_http(bool host, int fd, struct sockaddr_in* peers, int max
 		int n = 0;
 		bool again = false;
 		char* save = NULL;
+		registered = true;
 		for (char* line = strtok_r(out, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
 			char ip[64];
 			unsigned p;
@@ -673,11 +676,14 @@ static bool turn_fetch(void) {
 	const char* path = strchr(scheme_end, '/');
 	snprintf(url, sizeof(url), "%.*s/v1/turn", path ? (int)(path - in.rendezvous) : (int)strlen(in.rendezvous), in.rendezvous);
 	volatile bool go = true;
-	if (http_post(url, "", 0, out, sizeof(out), 8000, &go) < 0) { inet_log("turn: no login (rendezvous unreachable)\n"); return false; }
+	char body[96];
+	int bl = snprintf(body, sizeof(body), "TURN %s %s %s\n", in.room, in.purpose, in.token);
+	if (http_post(url, body, bl, out, sizeof(out), 8000, &go) < 0) { inet_log("turn: no login (rendezvous unreachable)\n"); return false; }
 	char host[128], user[128], pass[128];
 	unsigned port;
 	if (sscanf(out, "TURN %127s %u %127s %127s", host, &port, user, pass) != 4 || !port || port > 65535) {
 		inet_log("turn: no relay offered (%.40s)\n", out);
+		if (!strncmp(out, "ERR noroom", 10)) in.turn_fetched = 0;   /* registered too late: ask next time */
 		return false;
 	}
 	char ps[8];

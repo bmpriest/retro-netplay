@@ -21,8 +21,14 @@
  * for LAPSE_MS, so a guest that only knows the number cannot let another
  * device take the room before the passkey is even tried (2026-11-21).
  *
- *   POST /v1/turn     (empty body) a relay login for a host that wants one:
- *       TURN <host> <port> <username> <password>     or    ERR noturn
+ * A host's first request of a registration is answered WAIT at once instead
+ * of being held: it is registered then, so it can ask for a relay login
+ * (below) before its next, held, request carries the relay address.
+ *
+ *   POST /v1/turn     body: TURN <room> <purpose> <token>
+ *       TURN <host> <port> <username> <password>     or    ERR noroom|noturn|busy
+ *   Only for a host whose room is registered under that token right now, so a
+ *   login cannot be had without holding a room (2026-11-22).
  *   A host offers the relay address it allocates as one more candidate; see
  *   shim/turn.h. Each host gets a login of its own from Metered (METERED_APP,
  *   and the METERED_SECRET secret - the app's secret key, which never leaves
@@ -75,8 +81,8 @@ function parse(body) {
 // A login stops working the moment it expires, mid-game included, so one is
 // handed out only while TURN_USABLE_S of it remain: a game started with it
 // has at least that long.
-const TURN_EXPIRY_S = 24 * 3600;
-const TURN_USABLE_S = 12 * 3600;
+const TURN_EXPIRY_S = 6 * 3600;
+const TURN_USABLE_S = 3 * 3600;
 const TURN_READY_S = 150;          // Metered: up to 2 minutes before a new login works
 const TURN_POOL = 3;
 const TURNS_PER_MIN = 6;           // per address; a host asks once per process
@@ -131,6 +137,11 @@ export default {
 			const ip = request.headers.get("cf-connecting-ip") || "unknown";
 			const limiter = env.LIMITS.get(env.LIMITS.idFromName(`turn ${ip}`));
 			if (!(await limiter.allow(TURNS_PER_MIN))) return text("ERR busy\n", 429);
+			const w = (await request.text()).trim().split(/\s+/);
+			if (w.length !== 4 || w[0] !== "TURN" || !/^\d{4}$/.test(w[1]) || !/^[A-Za-z0-9]{1,15}$/.test(w[2]) ||
+			    !/^[A-Za-z0-9]{1,23}$/.test(w[3])) return text("ERR bad\n", 400);
+			const room = env.ROOMS.get(env.ROOMS.idFromName(`${w[1]}/${w[2]}`));
+			if (!(await room.owns(w[3]))) return text("ERR noroom\n", 403);
 			const line = await turnLogin(env, ctx).catch(() => null);
 			return text(line || "ERR noturn\n", line ? 200 : 503);
 		}
@@ -162,6 +173,8 @@ export class Room extends DurableObject {
 		return this.host;
 	}
 
+	owns(token) { const h = this.live(); return !!h && h.token === token; }
+
 	answer(cands) { return cands.map((c) => `PEER ${c}\n`).join("") + "END\n"; }
 
 	async handle(req) {
@@ -181,6 +194,10 @@ export class Room extends DurableObject {
 			h.guest = null;
 			h.until = Date.now() + LAPSE_MS;
 			return this.answer(g);
+		}
+		if (!h) {   // a new registration: answered at once, so the host can fetch a relay login
+			this.host = { token: req.token, cands: req.cands, until: Date.now() + LAPSE_MS, waiter: null, guest: null };
+			return "WAIT\n";
 		}
 		const reg = { token: req.token, cands: req.cands, until: Date.now() + HOLD_MS + LAPSE_MS, waiter: null, guest: null };
 		this.host = reg;

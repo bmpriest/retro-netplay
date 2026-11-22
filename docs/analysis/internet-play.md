@@ -252,15 +252,20 @@ would cost bandwidth. Optional for a first version; required before it can be
 called reliable.
 
 Built on Metered (`shim/turn.c`, host only). Logins (2026-11-21): the Worker
-hands each host one of its own, made for 24 h and given out once, instead of
+hands each host one of its own, made for 6 h and given out once, instead of
 the single login every host shared, cacheable for an hour, which anyone who
 asked could keep using against the app's quota. Metered takes up to 2
 minutes to accept a new login and cuts one off mid-game when it expires, so
 the Worker's TurnPool makes three ahead (topped up after each taken and by a
-4-hourly cron) and hands one out only while 12 h of it remain. A cold pool
-answers "no relay" once; the host asks again 5 minutes later. What a login
-can relay is still bounded only by the app's whole quota - Metered has no
-per-login limit.
+2-hourly cron) and hands one out only while 3 h of it remain (shortened from
+24 h / 12 h on 2026-11-22: a leaked login dies sooner). A cold pool answers
+"no relay" once; the host asks again 5 minutes later. Since 2026-11-22 a
+login goes only to a host whose room is registered under its token right
+now (`TURN <room> <purpose> <token>`), so asking for one takes holding a
+room; for that the Worker answers a new registration WAIT at once instead
+of holding it, and the host asks for its login before the next, held,
+request carries the relay address. What a login can relay is still bounded
+only by the app's whole quota - Metered has no per-login limit.
 
 **Keepalives.** A NAT forgets an idle UDP mapping in about 30 s. Menus, pauses
 and long transfers must keep a packet going every few seconds (ICE's consent
