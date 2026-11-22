@@ -23,6 +23,9 @@ int NI_joinSync(const char* room, const char* passkey, char* err, int errlen);
 bool NI_serveStart(const char* room, const char* passkey);
 void NI_serveStop(void);
 
+/* True once after the broker's room locked (too many wrong passkeys). */
+bool NI_roomClosed(void);
+
 /* A room and passkey for a new host, made on the device. */
 bool NI_generate(char room[5], char passkey[9]);
 

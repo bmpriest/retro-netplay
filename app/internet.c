@@ -54,6 +54,16 @@ int NI_joinSync(const char* room, const char* passkey, char* err, int errlen) {
 	return selected;
 }
 
+/* Left by the broker when its room locks, for the app to end the session
+ * and say why (it may not be open then). */
+static void closed_path(char* out, size_t n) { snprintf(out, n, "%s/room-closed", NS_statePath()); }
+
+bool NI_roomClosed(void) {
+	char p[600];
+	closed_path(p, sizeof(p));
+	return remove(p) == 0;
+}
+
 static volatile bool serving;
 static pthread_t serve_thread;
 static bool serve_started;
@@ -65,6 +75,10 @@ static void* serve_loop(void* arg) {
 		if (fd < 0 && !strcmp(Inet_lastError(), "room locked")) {
 			/* Too many wrong passkeys: this room and passkey are finished. */
 			fprintf(stderr, "[internet] room locked after failed passkey attempts; no longer serving it\n");
+			char p[600];
+			closed_path(p, sizeof(p));
+			FILE* f = fopen(p, "w");
+			if (f) fclose(f);
 			break;
 		}
 		if (fd < 0) { if (serving) sleep(1); continue; }
@@ -83,6 +97,9 @@ bool NI_serveStart(const char* room, const char* passkey) {
 	snprintf(port, sizeof(port), "%d", NI_BROKER_PORT);
 	configure(room, passkey, port);
 	if (!Inet_enabled()) return false;
+	char p[600];
+	closed_path(p, sizeof(p));
+	remove(p);   /* an earlier room's */
 	serving = true;
 	if (pthread_create(&serve_thread, NULL, serve_loop, NULL) != 0) { serving = false; return false; }
 	serve_started = true;

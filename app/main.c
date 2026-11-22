@@ -2081,6 +2081,15 @@ int main(int argc, char* argv[]) {
 			if (!session_checked_ms || now - session_checked_ms >= 1000) {
 				session_checked_ms = now;
 				dirty = 1;
+				/* The room locked after too many wrong passkeys: its code is
+				 * useless now, so end the session and say why. */
+				if (NI_roomClosed()) {
+					NS_endSession();
+					core_note[0] = '\0';
+					wifi_poll(true);
+					snprintf(status, sizeof(status), "Room closed: too many wrong passkeys. Host again for a new code.");
+					screen = SCREEN_MENU;
+				}
 			}
 		}
 

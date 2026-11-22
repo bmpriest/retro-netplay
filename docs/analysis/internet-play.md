@@ -170,11 +170,15 @@ session in a small file under /tmp named by a hash of room and passkey
 processes and each pairing starts a fresh pipe; a guest that proves the
 passkey takes its attempt back, so a real guest's reconnects cost nothing.
 Until 2026-11-21 the count lived in the pipe and restarted with every pairing,
-so a wrong guest could keep guessing one pairing at a time. Drawing the new
-code is still the host player's doing (host again); the app does not yet say
-why the room closed. The Worker limits joins per address (60 a minute), not
-per room, so a flood from many addresses can still use up the real guest's
-five; that is a refusal of service, not a way in.
+so a wrong guest could keep guessing one pairing at a time. When the room
+locks, the broker leaves a `room-closed` marker in the state directory and
+the app ends the session and says "Room closed: too many wrong passkeys.
+Host again for a new code." (decided 2026-11-22: no new code drawn by
+itself; guests still see only "no room"). The Worker limits joins per
+address (60 a minute), not per room, so a flood from many addresses can
+still use up the real guest's five; that is a refusal of service, not a way
+in, and a per-room cap would only be another way to refuse it (accepted,
+2026-11-22).
 
 ## Reaching the other device
 
