@@ -424,6 +424,21 @@ static void configure_socket(int fd) {
 	if (flags >= 0) fcntl(fd, F_SETFL, flags | O_NONBLOCK);
 }
 
+/* For inet's bridge, which schedules this stream (see inet.c): state chunks
+ * are bulk; urgent frames may overtake them because they act as flags read
+ * at the next frame or are frame-numbered and also sent as datagrams; the
+ * rest - the resync's steps above all - stays in order behind them. */
+static const uint8_t* stream_classes(void) {
+	static uint8_t c[256];
+	c[CMD_STATE] = INET_BULK;
+	static const uint8_t urgent[] = {
+		CMD_PING, CMD_PAUSE, CMD_RESUME, CMD_INPUT, CMD_HASH, CMD_INPUT_REQUEST,
+		CMD_RTT_PROBE, CMD_RTT_ECHO, CMD_DELAY_SWITCH, CMD_DELAY_SWITCH_ACK,
+	};
+	for (size_t i = 0; i < sizeof(urgent); i++) c[urgent[i]] = INET_URGENT;
+	return c;
+}
+
 /* Caller must hold the lock. */
 static bool send_framed(uint8_t cmd, const void* data, size_t len, uint16_t client_id) {
 	if (nl.fd < 0) return false;
@@ -1120,6 +1135,7 @@ static void* worker(void* arg) {
 				/* Paired and connected over ENet; fd is netlink's end of the
 				 * bridged stream. The pipe has proven the peer, so peer_ip
 				 * only needs to say there is one. */
+				Inet_streamClasses(stream_classes());
 				fd = Inet_connect(nl.role == NETLINK_ROLE_HOST, nl.port, handle_udp_payload, &nl.running);
 				if (fd >= 0) nl.peer_ip = 1;
 			} else {
@@ -1443,6 +1459,7 @@ static void* worker(void* arg) {
 				memcpy(nl.state_buf + off, buf + STATE_HEADER, n);
 				nl.state_have += n;
 				if (nl.state_have >= total) {
+					if (total >= 65536) nl_log("state in: %u bytes (kind=%u)\n", total, kind);
 					if (!push_state_locked(nl.state_buf, total, kind)) {
 						nl_log("state queue full - dropping a %u-byte kind=%u transfer\n",
 						       total, kind);

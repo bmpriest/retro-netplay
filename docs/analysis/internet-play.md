@@ -502,6 +502,23 @@ so the probe would still wait behind the state. The bridge also now ends
 the link if ENet refuses part of the stream (it cannot allocate, or the peer
 is gone) instead of leaving an unseen hole in it.
 
+Control ahead of state (2026-11-22). The rest of the control - pause and
+resume, the delay switch and its answer - still waited behind a state
+transfer. The bridge now reads netlink's stream as frames
+(`Inet_streamClasses`): state chunks wait in the bridge and go to ENet only
+while it has fewer than 16 commands unsent, and urgent frames go at once,
+so they wait behind at most what ENet is already sending. Urgent are the
+frames whose effect does not depend on arriving after a state - flags read
+at the next frame (pause/resume, the delay switch and its answer) and
+frame-numbered ones that also go as datagrams (inputs, hashes, input
+requests, probes, pings). The rest, a resync's begin/ack/commit above all,
+keeps its place behind the held state. One ENet channel still, so what is on
+the wire arrives in order. inet.sh's check: a host's menu pause during a
+400 KB state over a 2 Mbit link reached the guest in ~16 ms, against ~5 s
+(the end of the transfer) before. The same test showed ENet using about a
+quarter of such a link for the state - its throttle shrinks the window to
+about one packet as netem's queue grows the round trip - on either bridge.
+
 Changing the delay mid-session surfaced false desyncs on FCEUmm and
 PicoDrive: forcing one change in River City Ransom and dumping both sides'
 checked states showed every mismatch confined to FAC1/FAC2, FCEUmm's

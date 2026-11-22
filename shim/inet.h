@@ -49,6 +49,15 @@ int Inet_connect(bool host, uint16_t default_port,
                  void (*on_datagram)(const uint8_t* data, size_t len),
                  volatile bool* running);
 
+/* How the bridge schedules a stream it can read as frames: a 5-byte header
+ * {cmd, size (16 bits, network order), client id} and size bytes. Bulk frames
+ * (state transfers) are held and fed to ENet only as fast as it sends them;
+ * urgent ones go out at once, ahead of any held bulk; in-order ones keep
+ * their place behind it. Set before Inet_connect; without it (the app's
+ * arming exchange) the stream passes through as it comes. */
+enum { INET_IN_ORDER = 0, INET_BULK, INET_URGENT };
+void Inet_streamClasses(const uint8_t classes[256]);
+
 /* Seal and send one of netlink's datagrams to the connected peer. */
 bool Inet_sendDatagram(const void* data, size_t len);
 

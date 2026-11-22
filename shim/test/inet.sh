@@ -50,7 +50,7 @@ printf 'role=client\nport=%s\nmode=%s\ninput_delay=8\ntransport=enet\ninet_passk
 [ -n "${P_AUTO:-}" ] && printf 'input_delay=5\ninput_delay_auto=1\n' | tee -a "$P_OUT/$P_LABEL-host.session" >> "$P_OUT/$P_LABEL-client.session"
 # P_EXTRA: more session lines for both; P_CORE: another core than the fake one.
 [ -n "${P_EXTRA:-}" ] && printf '%b' "$P_EXTRA" | tee -a "$P_OUT/$P_LABEL-host.session" >> "$P_OUT/$P_LABEL-client.session"
-env $P_ENV HARNESS_BUTTONS=17 NETPLAY_REAL_CORE="$P_OUT/${P_CORE:-fake_libretro.so}" NETPLAY_SESSION="$P_OUT/$P_LABEL-host.session" \
+env $P_ENV ${P_HOST_ENV:-} HARNESS_BUTTONS=17 NETPLAY_REAL_CORE="$P_OUT/${P_CORE:-fake_libretro.so}" NETPLAY_SESSION="$P_OUT/$P_LABEL-host.session" \
 	"$P_OUT/harness" "$P_SHIM" "$P_FRAMES" "$P_FRAME_MS" > "$P_OUT/$P_LABEL-host.log" 2>&1 &
 h=$!
 sleep 0.5
@@ -67,7 +67,7 @@ pair() { # <label> <guest passkey> <frames> [netem spec]
 	NETEM=${4:-} ${4:+unshare -rn} sh "$OUT/pair.sh"
 	PORT=$((PORT + 2))
 }
-export P_LABEL P_KEY P_FRAMES P_OUT P_SHIM P_PORT P_FRAME_MS NETEM P_MODE P_ENV NETEM_LATER NETEM_AT P_AUTO P_EXTRA P_CORE
+export P_LABEL P_KEY P_FRAMES P_OUT P_SHIM P_PORT P_FRAME_MS NETEM P_MODE P_ENV P_HOST_ENV NETEM_LATER NETEM_AT P_AUTO P_EXTRA P_CORE
 
 fail=0
 say() { if [ "$1" -eq 0 ]; then echo "  ok   $2"; else echo "  FAIL $2"; fail=1; fi; }
@@ -221,15 +221,39 @@ if command -v unshare >/dev/null && \
    unshare -rn sh -c 'ip link set lo up && tc qdisc add dev lo root netem loss 0% && tc qdisc del dev lo root' 2>/dev/null; then
 	pair burst UDLRABXY "$FRAMES" "$SPEC"
 	frames=$(sed -n 's/.*session totals: \([0-9]*\) frames.*/\1/p' "$OUT/burst-host.log" | tail -1)
-	# Half, not three quarters: netem's bursts have a long tail, and runs of
-	# this build ranged 608-1132 frames (2026-11-17) - the point here is
-	# surviving in sync, not a frame count.
-	[ "${frames:-0}" -ge $((FRAMES / 2)) ] && ! grep -q DESYNC "$OUT/burst-host.log" "$OUT/burst-client.log"
-	say $? "under burst loss the session runs ${frames:-0} of $FRAMES frames in sync"
+	hstalled=$(sed -n 's/.*session totals: [0-9]* frames, stalled \([0-9]*\).*/\1/p' "$OUT/burst-host.log" | tail -1)
+	# Counted from connect: a burst can swallow the first ENet connect, which
+	# then waits out its 10 s and pairs again (about 1 run in 12, on every
+	# build since 2026-11-17), and the harness's fixed frames run on without
+	# a session meanwhile. What matters is that once connected the host
+	# played 3 of every 4 frames without a stall, and stayed in sync.
+	played=$(( ${frames:-0} + ${hstalled:-0} ))
+	[ "${frames:-0}" -ge $((FRAMES / 4)) ] && [ $(( ${frames:-0} * 4 )) -ge $(( played * 3 )) ] &&
+		! grep -q DESYNC "$OUT/burst-host.log" "$OUT/burst-client.log"
+	say $? "under burst loss the session runs in sync (${frames:-0} of $played frames after connect without a stall; $(grep -c 'ENet did not connect' "$OUT/burst-host.log" "$OUT/burst-client.log" | awk -F: '{t+=$NF} END {print t+0}') late connect(s))"
 	resent=$(cat "$OUT/burst-host.log" "$OUT/burst-client.log" | grep -c 'by datagram on request')
 	reqs=$(cat "$OUT/burst-host.log" "$OUT/burst-client.log" | grep -c 'requested missing input')
 	stalled=$(sed -n 's/.*session totals: [0-9]* frames, stalled \([0-9]*\).*/\1/p' "$OUT/burst-host.log" "$OUT/burst-client.log" | awk '{t+=$1} END {print t+0}')
-	[ "$resent" -gt 0 ]; say $? "lost inputs came back by datagram ($reqs requests, $resent datagram answers, $stalled frames stalled)"
+	# Needs a burst longer than the 8 copies each datagram carries, which a
+	# session cut short by a late connect may never see.
+	if [ "$played" -ge $((FRAMES / 2)) ]; then
+		[ "$resent" -gt 0 ]; say $? "lost inputs came back by datagram ($reqs requests, $resent datagram answers, $stalled frames stalled)"
+	else
+		echo "  skip lost inputs by datagram: a late connect left $played frames ($reqs requests, $resent datagram answers)"
+	fi
+
+	# Control does not wait behind a state transfer: the host's frontend
+	# stalls (a menu) while its first state crawls over a slow link, and the
+	# guest hears of the pause before the state has all arrived.
+	P_ENV="FAKE_STATE_PAD=400000 FAKE_STATE_NOISE=1" P_HOST_ENV="HARNESS_STALL_AT=120 HARNESS_STALL_MS=1500" \
+		pair overtake UDLRABXY 600 "rate 2mbit delay 20ms"
+	P_ENV= P_HOST_ENV=
+	# (unanchored: the bridge thread's "[inet] " can start the same line)
+	at() { sed -n "s/.*\[netlink +\([0-9]*\)ms\] $1.*/\1/p" "$OUT/overtake-client.log" | head -1; }
+	paused=$(at "peer paused") statein=$(at "state in:")
+	[ -n "$paused" ] && [ -n "$statein" ] && [ $((statein - paused)) -ge 200 ] &&
+		! grep -q DESYNC "$OUT/overtake-host.log" "$OUT/overtake-client.log"
+	say $? "a pause overtakes a state transfer in progress (guest: paused at ${paused:-never} ms, state in at ${statein:-never} ms)"
 
 	# The internet delay rule: chosen at the handshake from the 90th
 	# percentile of a dozen round trips, then changed during play at a frame

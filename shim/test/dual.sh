@@ -235,8 +235,9 @@ env $RB_ENV FAKE_CORE_NAME=Gambatte FAKE_CORE_NO_NETPACKET=1 HARNESS_EXPECT_CORE
 C=$!
 wait $H; wait $C
 PAIR
-	for label in rb rbleave; do
+	for label in rb rbleave rbfail; do
 		env_extra=; [ $label = rbleave ] && env_extra=NETPLAY_TEST_LEAVE_AT=600
+		[ $label = rbfail ] && env_extra="FAKE_SAVE_FAILS_AT=600 FAKE_SAVE_FAILS_IN=-host."
 		RB_LABEL=$label RB_OUT=$OUT RB_SHIM=$SHIM RB_PORT=$((PORT + 5 + ${#label})) RB_ENV=$env_extra \
 			unshare -rn sh "$OUT/rbpair.sh" || true
 	done
@@ -260,6 +261,17 @@ PAIR
 	[ -n "$hl" ] && [ "$hl" = "$cl" ] && [ "$after" -ge 1 ] && [ "$ldesync" -eq 0 ] \
 		&& echo "  ok   rbleave: both left at frame $hl, $after checks agreed in lockstep after, no desync" \
 		|| { echo "  MISS rbleave: host left at '$hl', guest at '$cl', $after checks after, $ldesync desyncs"; fail=1; }
+	# A failed save on paired consoles: no state to resync from, so the
+	# paired recovery - lost contact, pair again, a fresh bootstrap - and
+	# rollback starts over and the consoles agree again (decided 2026-11-22).
+	expect "$OUT/rbfail-host.log" "core:save_failed" "rbfail host's save failed"
+	expect "$OUT/rbfail-host.log" "Rollback could not restore a saved state" "rbfail host reported it"
+	again=$(cat "$OUT/rbfail-host.log" "$OUT/rbfail-client.log" | grep -c "rollback on from frame" || true)
+	fafter=$(awk '/rollback on from frame/{n++} n>=2 && /paired consoles agree at frame/{c++} END{print c+0}' "$OUT/rbfail-client.log")
+	fdesync=$(grep -c "PAIRED DESYNC" "$OUT/rbfail-host.log" "$OUT/rbfail-client.log" | awk -F: '{t+=$NF} END {print t+0}')
+	[ "$again" -ge 4 ] && [ "$fafter" -ge 1 ] && [ "$fdesync" -eq 0 ] \
+		&& echo "  ok   rbfail: paired again, rollback on again, $fafter checks agreed after, no desync" \
+		|| { echo "  MISS rbfail: $again rollback starts (4 wanted), $fafter checks after, $fdesync desyncs"; fail=1; }
 	if grep -q "authoritative\|sent authoritative paired checkpoint" "$OUT/rbleave-host.log" && \
 	   [ "$(grep -c "sent authoritative paired checkpoint" "$OUT/rbleave-host.log")" -gt 1 ]; then
 		echo "  MISS rbleave: a state crossed after the start"; fail=1

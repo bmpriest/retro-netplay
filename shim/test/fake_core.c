@@ -408,27 +408,45 @@ static size_t state_pad(void) {
 
 static unsigned char pad_byte(size_t i) { return (i % 4096) < 64 ? (unsigned char)(i * 7) : 0; }
 
+/* FAKE_STATE_NOISE=1: the pad is random bytes instead, different in each
+ * process and kept like RAM (a load replaces it), so a state crosses whole
+ * and does not deflate - a transfer that takes a while on a slow link. */
+static unsigned char* noise;
+static unsigned char* noise_pad(size_t pad) {
+	if (!getenv("FAKE_STATE_NOISE") || !pad) return NULL;
+	if (!noise) {
+		noise = malloc(pad);
+		if (!noise) return NULL;
+		uint32_t x = (uint32_t)getpid() * 2654435761u | 1;
+		for (size_t i = 0; i < pad; i++) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; noise[i] = (unsigned char)x; }
+	}
+	return noise;
+}
+
 size_t retro_serialize_size(void) { HIT("serialize_size"); return sizeof(state_blob) + state_pad(); }
+
+/* FAKE_SAVE_FAILS_AT=N: the Nth save (of either kind) fails, once, on the
+ * side whose NETPLAY_SESSION path contains FAKE_SAVE_FAILS_IN. */
+static bool save_fails_now(void) {
+	static int save_failed, saves;
+	const char* fail_at = getenv("FAKE_SAVE_FAILS_AT");
+	if (!fail_at || save_failed || ++saves < atoi(fail_at)) return false;
+	const char* side = getenv("FAKE_SAVE_FAILS_IN");
+	const char* session = getenv("NETPLAY_SESSION");
+	if (side && !(session && strstr(session, side))) return false;
+	save_failed = 1;
+	fprintf(stderr, "core:save_failed at save %d\n", saves);
+	return true;
+}
 
 bool retro_serialize(void* data, size_t size) {
 	HIT("serialize");
-	/* FAKE_SAVE_FAILS_AT=N: the Nth save fails, once, on the side whose
-	 * NETPLAY_SESSION path contains FAKE_SAVE_FAILS_IN. */
-	static int save_failed, saves;
-	const char* fail_at = getenv("FAKE_SAVE_FAILS_AT");
-	if (fail_at && !save_failed && ++saves >= atoi(fail_at)) {
-		const char* side = getenv("FAKE_SAVE_FAILS_IN");
-		const char* session = getenv("NETPLAY_SESSION");
-		if (!side || (session && strstr(session, side))) {
-			save_failed = 1;
-			fprintf(stderr, "core:save_failed at save %d\n", saves);
-			return false;
-		}
-	}
+	if (save_fails_now()) return false;
 	size_t pad = state_pad();
 	if (size < sizeof(state_blob) + pad) return false;
 	memcpy(data, state_blob, sizeof(state_blob));
-	for (size_t i = 0; i < pad; i++) ((unsigned char*)data)[sizeof(state_blob) + i] = pad_byte(i);
+	if (noise_pad(pad)) memcpy((unsigned char*)data + sizeof(state_blob), noise, pad);
+	else for (size_t i = 0; i < pad; i++) ((unsigned char*)data)[sizeof(state_blob) + i] = pad_byte(i);
 	if (getenv("FAKE_SAVE_ARMS_AFTER"))
 		save_armed_at = state_frame() + (unsigned)atoi(getenv("FAKE_SAVE_ARMS_AFTER"));
 	/* Byte 8 of the saved state records the savestate context the frontend
@@ -447,7 +465,8 @@ bool retro_unserialize(const void* data, size_t size) {
 	HIT("unserialize");
 	size_t pad = state_pad();
 	if (size < sizeof(state_blob) + pad) return false;
-	for (size_t i = 0; i < pad; i++)
+	if (noise_pad(pad)) memcpy(noise, (const unsigned char*)data + sizeof(state_blob), pad);
+	else for (size_t i = 0; i < pad; i++)
 		if (((const unsigned char*)data)[sizeof(state_blob) + i] != pad_byte(i)) {
 			printf("core:state_pad_corrupt at=%zu\n", i);
 			return false;
@@ -550,6 +569,7 @@ size_t retro_dual_serialize_size(void) {
  * visible to a protocol that performs the same operations on both sides. */
 bool retro_dual_serialize(void* data, size_t size) {
 	if (size != sizeof(dual_state) + sizeof(dual_save_ram)) return false;
+	if (save_fails_now()) return false;
 	memcpy(data, dual_state, sizeof(dual_state));
 	memcpy((unsigned char*)data + sizeof(dual_state), dual_save_ram, sizeof(dual_save_ram));
 	dual_state[0][14]++;

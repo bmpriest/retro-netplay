@@ -1083,23 +1083,26 @@ static bool enet_connect(bool host, volatile bool* running) {
  * waited for the bridge to read deadlocked until one write gave up. Small
  * frames fill a unix socket's buffer fast (each costs ~1 KB of it), and on
  * cellular this was a 5 s stall that dropped the session (2026-11-17). */
-static struct { uint8_t* buf; size_t len, cap; } toward_netlink;
-#define TOWARD_NETLINK_MAX (16u << 20)   /* netlink has stopped reading */
+typedef struct { uint8_t* buf; size_t len, cap, max; } Buf;
 
-static bool queue_toward_netlink(const uint8_t* p, size_t n) {
-	if (toward_netlink.len + n > TOWARD_NETLINK_MAX) return false;
-	if (toward_netlink.len + n > toward_netlink.cap) {
-		size_t cap = toward_netlink.cap ? toward_netlink.cap : 65536;
-		while (cap < toward_netlink.len + n) cap *= 2;
-		uint8_t* b = realloc(toward_netlink.buf, cap);
+static bool buf_add(Buf* q, const void* p, size_t n) {
+	if (q->len + n > q->max) return false;
+	if (q->len + n > q->cap) {
+		size_t cap = q->cap ? q->cap : 65536;
+		while (cap < q->len + n) cap *= 2;
+		uint8_t* b = realloc(q->buf, cap);
 		if (!b) return false;
-		toward_netlink.buf = b;
-		toward_netlink.cap = cap;
+		q->buf = b;
+		q->cap = cap;
 	}
-	memcpy(toward_netlink.buf + toward_netlink.len, p, n);
-	toward_netlink.len += n;
+	memcpy(q->buf + q->len, p, n);
+	q->len += n;
 	return true;
 }
+
+static Buf toward_netlink = { .max = 16u << 20 };   /* more: netlink has stopped reading */
+
+static bool queue_toward_netlink(const uint8_t* p, size_t n) { return buf_add(&toward_netlink, p, n); }
 
 /* Write as much as the stream takes now, without waiting. */
 static bool flush_toward_netlink(void) {
@@ -1117,14 +1120,6 @@ static bool flush_toward_netlink(void) {
 	return true;
 }
 
-/* This side is done: what netlink wrote last still reaches the peer. ENet's
- * disconnect_now drops every queued and unacknowledged reliable packet, and
- * the last thing a stream carries is often the one the other side waits for -
- * the host's core manifest answer, sent just before it closes. Over cellular
- * (100+ ms round trips) that answer was lost on half the joins ("manifest
- * exchange failed"). So forward what is left in the stream, then
- * disconnect_later, which goes once everything is acknowledged, and serve
- * ENet until the peer confirms or 2 s pass. */
 /* Part of netlink's stream onto ENet's reliable channel. ENet copies the
  * bytes and fragments them; it refuses only when it cannot allocate or the
  * peer is not connected - and a refused piece would be a hole in an ordered
@@ -1140,11 +1135,100 @@ static bool stream_to_enet(const uint8_t* buf, size_t n) {
 	return true;
 }
 
+/* ---- Scheduling netlink's stream (2026-11-22) ----
+ * ENet sends what it was given in order, so a state transfer handed over
+ * whole made a pause, a resume or a delay switch written after it wait until
+ * all of it had gone - seconds for a big state over cellular. Instead the
+ * bridge reads the stream as netlink's frames: state chunks wait here and go
+ * to ENet only while it has few commands unsent, and urgent frames go at
+ * once, so they wait behind at most what ENet is already sending. Urgent are
+ * the frames whose effect does not depend on arriving after a state: flags
+ * read at the next frame (pause/resume, the delay switch and its answer) and
+ * frame-numbered ones that also travel as unordered datagrams (inputs,
+ * hashes, input requests, round-trip probes, pings). Everything else keeps
+ * its place behind the held state, so a resync's begin, state, ack and commit
+ * stay in order. One ENet channel: what is on the wire still arrives in the
+ * order sent. */
+static uint8_t stream_class[256];
+static bool stream_framed;
+/* Whole frames: behind the state (a few of netlink's largest states - ENet
+ * queued them without limit before); going out now. */
+static Buf held = { .max = 64u << 20 }, direct = { .max = 1u << 20 };
+static size_t held_head;           /* held.buf[held_head..len) is still waiting */
+static uint8_t part[5 + 65535];   /* the frame being read */
+static size_t part_len;
+#define UNSENT_MAX 16              /* ENet commands (~1 KB each) queued unsent */
+
+void Inet_streamClasses(const uint8_t classes[256]) {
+	if (classes) memcpy(stream_class, classes, sizeof(stream_class));
+	stream_framed = classes != NULL;
+}
+
+static size_t frame_len(const uint8_t* h) { return 5 + ((size_t)h[1] << 8 | h[2]); }
+
+/* Commands ENet has not sent yet (resends included): reliable data waits on
+ * outgoingSendReliableCommands in ENet 1.3.18, the rest on outgoingCommands. */
+static size_t enet_unsent(void) {
+	size_t n = 0;
+	if (!in.peer) return 0;
+	ENetList* lists[] = { &in.peer->outgoingSendReliableCommands, &in.peer->outgoingCommands };
+	for (int l = 0; l < 2; l++)
+		for (ENetListIterator it = enet_list_begin(lists[l]); it != enet_list_end(lists[l]); it = enet_list_next(it)) n++;
+	return n;
+}
+
+/* Held frames into ENet while it keeps up (all of them with force), a few
+ * KB per packet. */
+static bool held_release(bool force) {
+	while (held_head < held.len && (force || enet_unsent() < UNSENT_MAX)) {
+		size_t end = held_head;
+		while (end < held.len && end - held_head < 4096) end += frame_len(held.buf + end);
+		if (!stream_to_enet(held.buf + held_head, end - held_head)) return false;
+		held_head = end;
+	}
+	if (held_head == held.len) held.len = held_head = 0;
+	else if (held_head > held.len / 2) {
+		memmove(held.buf, held.buf + held_head, held.len - held_head);
+		held.len -= held_head;
+		held_head = 0;
+	}
+	return true;
+}
+
+/* Bytes read from netlink's stream. */
+static bool stream_in(const uint8_t* p, size_t n) {
+	if (!stream_framed) return stream_to_enet(p, n);
+	while (n) {
+		size_t need = (part_len < 5 ? 5 : frame_len(part)) - part_len;
+		size_t take = n < need ? n : need;
+		memcpy(part + part_len, p, take);
+		part_len += take; p += take; n -= take;
+		if (part_len < 5 || part_len < frame_len(part)) continue;
+		uint8_t c = stream_class[part[0]];
+		bool now = c == INET_URGENT || (c == INET_IN_ORDER && held_head == held.len);
+		if (!buf_add(now ? &direct : &held, part, part_len)) return false;
+		part_len = 0;
+	}
+	bool ok = !direct.len || stream_to_enet(direct.buf, direct.len);
+	direct.len = 0;
+	return ok && held_release(false);
+}
+
+/* This side is done: what netlink wrote last still reaches the peer. ENet's
+ * disconnect_now drops every queued and unacknowledged reliable packet, and
+ * the last thing a stream carries is often the one the other side waits for -
+ * the host's core manifest answer, sent just before it closes. Over cellular
+ * (100+ ms round trips) that answer was lost on half the joins ("manifest
+ * exchange failed"). So forward what is left in the stream, held state
+ * included, then disconnect_later, which goes once everything is
+ * acknowledged, and serve ENet until the peer confirms or 2 s pass. */
 static void end_gracefully(void) {
 	uint8_t buf[16384];
 	ssize_t n;
 	while ((n = recv(in.stream, buf, sizeof(buf), MSG_DONTWAIT)) > 0)
-		if (!stream_to_enet(buf, (size_t)n)) break;
+		if (!stream_in(buf, (size_t)n)) break;
+	held_release(true);
+	if (part_len) stream_to_enet(part, part_len);   /* netlink ended mid-frame: as it was */
 	enet_peer_disconnect_later(in.peer, 0);
 	enet_uint32 until = enet_time_get() + 2000;
 	while (in.peer && (int32_t)(until - enet_time_get()) > 0) {
@@ -1163,6 +1247,7 @@ static void* bridge(void* arg) {
 	const char* why = "stopped";
 	bool drain = true;   /* this side ended it: deliver what is queued first */
 	toward_netlink.len = 0;
+	held.len = held_head = direct.len = part_len = 0;
 	while (in.bridge_run) {
 		struct pollfd pf[2] = {
 			{ in.stream, (short)(POLLIN | (toward_netlink.len ? POLLOUT : 0)), 0 },
@@ -1174,7 +1259,7 @@ static void* bridge(void* arg) {
 			uint8_t buf[16384];
 			ssize_t n = recv(in.stream, buf, sizeof(buf), MSG_DONTWAIT);
 			if (n > 0) {
-				if (!stream_to_enet(buf, (size_t)n)) { why = "ENet would not take the stream"; break; }
+				if (!stream_in(buf, (size_t)n)) { why = "ENet would not take the stream"; break; }
 			} else if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
 				why = "netlink closed the stream";
 				break;
@@ -1198,6 +1283,7 @@ static void* bridge(void* arg) {
 		if (r < 0) { why = in.send_errors ? "ENet service failed (after send errors)" : "ENet service failed"; gone = true; }
 		if (gone) { drain = false; break; }
 		if (toward_netlink.len && !flush_toward_netlink()) { why = "netlink's end of the stream failed"; break; }
+		if (!held_release(false)) { why = "ENet would not take the stream"; break; }
 		turn_tick(in.host->socket);
 		enet_host_flush(in.host);
 	}
