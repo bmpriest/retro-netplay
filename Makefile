@@ -1,4 +1,4 @@
-.PHONY: corecmp cores-gearsystem cores-dsp-spruce app-spruce dist-spruce udhcpd check-udhcpd cores-dsp check-dsp cores-nds check-nds drastic-radio dist dist-base dist-compatibility dist-full shim cores core-sources compatibility compatibility-sources compatibility-armv7 compatibility-aarch64 compatibility-spruce32 compatibility-spruce32-sources check-compatibility check-netplay-cores cores-gambatte cores-gambatte-dual cores-gpsp cores-mgba cores-mgba-dual mgba-pak gblc-pak app test test-gambatte-dual clean help nds-pak nds-wifi-hooks nds-wifi-paks nds-wifi-a30-pak varnish check-varnish
+.PHONY: corecmp cores-gearsystem cores-tgbdualcores-dsp-spruce app-spruce dist-spruce udhcpd check-udhcpd cores-dsp check-dsp cores-nds check-nds drastic-radio dist dist-base dist-compatibility dist-full shim cores core-sources compatibility compatibility-sources compatibility-armv7 compatibility-aarch64 compatibility-spruce32 compatibility-spruce32-sources check-compatibility check-netplay-cores cores-gambatte cores-gambatte-dual cores-gpsp cores-mgba cores-mgba-dual mgba-pak gblc-pak app test test-gambatte-dual clean help nds-pak nds-wifi-hooks nds-wifi-paks nds-wifi-a30-pak varnish check-varnish
 .PHONY: dist-complete rollback-sources rollback-cores app-onion dist-onion check-onion-app
 
 PAK        := Netplay.pak
@@ -34,6 +34,7 @@ help:
 	@echo "make cores   build the patched gambatte + gpsp cores (needs docker)"
 	@echo "make cores-gambatte-dual  build the experimental in-process dual Gambatte core"
 	@echo "make cores-gearsystem     build Gearsystem 3.9.25 for Game Gear link (Gear-to-Gear) sessions"
+	@echo "make cores-tgbdual        build TGB Dual for Game Boy link sessions (both consoles in one core)"
 	@echo "make gblc-pak  build a standalone my282 GBLC emulator test pak"
 	@echo "make nds-pak   build a standalone DraStic NDS pak for my282 (Miyoo A30)"
 	@echo "make nds-wifi-paks  build trace-hook NDS paks for A30 and TrimUI Brick"
@@ -244,6 +245,36 @@ cores-gearsystem: $(GEARSYSTEM_STAMP)
 	@for c in $(GEARSYSTEM_LINK_CORE) $(GEARSYSTEM_LINK_CORE32); do \
 		printf "   %s  %s  link=%s\n" "$$c" "$$(strings -n 6 $$c | grep -m1 -E '^3\.9\.[0-9]+')" \
 			"$$(strings $$c | grep -c gearsystem_link_enable)"; \
+	done
+
+TGBDUAL_SRC   := $(CORE_SRC_ROOT)/tgbdual
+TGBDUAL_REPO  := https://github.com/libretro/tgbdual-libretro.git
+TGBDUAL_REV   := 0392c9c4
+TGBDUAL_PATCH := cores/patches/tgbdual-001-vframe-overrun.patch
+TGBDUAL_STAMP := $(TGBDUAL_SRC)/.netplay-patched-$(TGBDUAL_REV)
+
+# TGB Dual: two Game Boys and the link cable inside one core.
+$(TGBDUAL_STAMP): $(TGBDUAL_PATCH)
+	@rm -rf "$(TGBDUAL_SRC)"
+	@mkdir -p "$(CORE_SRC_ROOT)"
+	@git clone -q "$(TGBDUAL_REPO)" "$(TGBDUAL_SRC)"
+	@git -C "$(TGBDUAL_SRC)" checkout -q "$(TGBDUAL_REV)"
+	@patch -d "$(TGBDUAL_SRC)" -p1 < $(TGBDUAL_PATCH)
+	@touch "$@"
+
+# The Game Boy link engine tgbdual: a Netplay implementation core like
+# Gear-to-Gear's Gearsystem, one build per word size for every platform.
+TGBDUAL_CORE   := dist/cores-experimental/aarch64/tgbdual_libretro.so
+TGBDUAL_CORE32 := dist/cores-experimental/armv7/tgbdual_libretro.so
+cores-tgbdual: $(TGBDUAL_STAMP)
+	@echo "== tgbdual aarch64"
+	@$(MAKE) -s -C "$(BUILDER)" build PLATFORM=tg5040 PROJECT="$$PWD" \
+		CMD="sh cores/build-tgbdual.sh aarch64 $(TGBDUAL_SRC) $(TGBDUAL_CORE)"
+	@echo "== tgbdual armv7"
+	@$(MAKE) -s -C "$(BUILDER)" build PLATFORM=my282 PROJECT="$$PWD" \
+		CMD="sh cores/build-tgbdual.sh armv7 $(TGBDUAL_SRC) $(TGBDUAL_CORE32)"
+	@for c in $(TGBDUAL_CORE) $(TGBDUAL_CORE32); do \
+		printf "   %s  %s\n" "$$c" "$$(strings -n 6 $$c | grep -m1 -E '^v0\.8\.[0-9]+')"; \
 	done
 
 $(MGBA_STAMP): $(MGBA_PATCHES) $(MGBA_DUAL_FRONTEND) shim/include/gambatte_dual.h
@@ -725,8 +756,9 @@ dist-spruce: $(foreach p,$(SPRUCE_PLATFORMS),check-shim-$(if $(filter my285,$(p)
 		cp "$(DRASTIC_RADIO)" "$$D/bin/$$p/libdrastic_wifi.so" && \
 		cp dist/cores/$$p/gambatte_libretro.so dist/cores/$$p/gpsp_libretro.so \
 		   dist/cores-experimental/$$p/gambatte_dual_libretro.so "$$D/cores/override/$$p/" || exit 1; \
-		case $$p in my282) gs=$(GEARSYSTEM_LINK_CORE32) ;; *) gs=$(GEARSYSTEM_LINK_CORE) ;; esac; \
+		case $$p in my282) gs=$(GEARSYSTEM_LINK_CORE32) tg=$(TGBDUAL_CORE32) ;; *) gs=$(GEARSYSTEM_LINK_CORE) tg=$(TGBDUAL_CORE) ;; esac; \
 		cp $$gs "$$D/cores/override/$$p/" || exit 1; \
+		if [ -f "$$tg" ]; then cp "$$tg" "$$D/cores/override/$$p/"; else echo "   (no $$tg: no TGB Dual engine)"; fi; \
 		case " $(MGBA_PLATFORMS) " in *" $$p "*) \
 			cp dist/cores-experimental/$$p/mgba_dual_libretro.so "$$D/cores/override/$$p/" || exit 1 ;; \
 		esac; \
@@ -805,7 +837,7 @@ dist-onion: check-shim-my282 check-onion-app
 	   bin/onion/my285/netplay-wifips.elf bin/onion/my285/netplay-ui "$$D/bin/my285/" && \
 	cp bin/my282/netplay_shim.so "$$D/bin/my282/" && \
 	for c in dist/cores/my282/gambatte_libretro.so dist/cores/my282/gpsp_libretro.so \
-	         dist/cores-experimental/my282/gambatte_dual_libretro.so $(GEARSYSTEM_LINK_CORE32); do \
+	         dist/cores-experimental/my282/gambatte_dual_libretro.so $(GEARSYSTEM_LINK_CORE32) $(TGBDUAL_CORE32); do \
 		if [ -f "$$c" ]; then cp "$$c" "$$D/cores/override/my282/"; \
 		else echo "   (no $$c: that engine falls back to Onion's own core)"; fi; \
 	done && \
@@ -917,8 +949,9 @@ dist-base: $(BASE_DIST_CHECKS)
 		   "$(BASE_STAGE)/$(PAK)/cores/override/$$p/"; \
 		cp dist/cores-experimental/$$p/gambatte_dual_libretro.so \
 		   "$(BASE_STAGE)/$(PAK)/cores/override/$$p/"; \
-		case $$p in my282|my285) gs=$(GEARSYSTEM_LINK_CORE32) ;; *) gs=$(GEARSYSTEM_LINK_CORE) ;; esac; \
+		case $$p in my282|my285) gs=$(GEARSYSTEM_LINK_CORE32) tg=$(TGBDUAL_CORE32) ;; *) gs=$(GEARSYSTEM_LINK_CORE) tg=$(TGBDUAL_CORE) ;; esac; \
 		cp $$gs "$(BASE_STAGE)/$(PAK)/cores/override/$$p/"; \
+		if [ -f "$$tg" ]; then cp "$$tg" "$(BASE_STAGE)/$(PAK)/cores/override/$$p/"; fi; \
 	done
 	@for p in $(MGBA_PLATFORMS); do \
 		mkdir -p "$(BASE_STAGE)/$(PAK)/cores/mgba/$$p/MGBA.pak" \

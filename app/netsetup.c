@@ -1584,9 +1584,14 @@ static int engine_device_tier(void) {
 static bool engine_local_core(const NS_Engine* e, char* out, int len, bool* installable) {
 	char p[512];
 	if (installable) *installable = false;
-	/* The Game Gear link core is Netplay's own build on every firmware. */
+	/* The Game Gear link core is Netplay's own build on every firmware, and
+	 * so is the Game Boy one, TGB Dual. */
 	if (!strcmp(e->name, "gearsystem-link")) {
 		snprintf(out, len, "%s/cores/override/%s/gearsystem_link_libretro.so", ns_pak, shared_platform());
+		return file_exists(out);
+	}
+	if (!strcmp(e->name, "tgbdual")) {
+		snprintf(out, len, "%s/cores/override/%s/tgbdual_libretro.so", ns_pak, shared_platform());
 		return file_exists(out);
 	}
 	bool dual_ok = true;

@@ -32,12 +32,18 @@ static const NS_Engine ENGINES[] = {
 	{ "GG",     "picodrive",       "picodrive",          NULL,       1, true,  ENG_GATE_NONE },
 	{ "GB",     "gambatte-dual",   "gambatte",           "paired",   1, true,  ENG_GATE_NONE },
 	{ "GB",     "gambatte-link",   "gambatte",           "link",     1, true,  ENG_GATE_NONE },
+	/* TGB Dual: Netplay's build, both Game Boys and the cable in one core,
+	 * each device showing its own, like Gear-to-Gear. Not yet measured
+	 * against Gambatte, so ranked below it: a pin chooses it. Its armv7 and
+	 * AArch64 builds are not yet compared, so same word size only. */
+	{ "GB",     "tgbdual",         "tgbdual",            "link",     1, false, ENG_GATE_NONE },
 	/* armGBA plays GB and GBC too. Below Gambatte, which every device has,
 	 * so the table never reaches it: here so a pin can choose it. */
 	{ "GB",     "armgba-together", "armgba",             "together", 2, true,  ENG_GATE_NONE },
 	{ "GB",     "armgba-separate", "armgba",             "separate", 1, true,  ENG_GATE_NONE },
 	{ "GBC",    "gambatte-dual",   "gambatte",           "paired",   1, true,  ENG_GATE_NONE },
 	{ "GBC",    "gambatte-link",   "gambatte",           "link",     1, true,  ENG_GATE_NONE },
+	{ "GBC",    "tgbdual",         "tgbdual",            "link",     1, false, ENG_GATE_NONE },
 	{ "GBC",    "armgba-together", "armgba",             "together", 2, true,  ENG_GATE_NONE },
 	{ "GBC",    "armgba-separate", "armgba",             "separate", 1, true,  ENG_GATE_NONE },
 	{ "GBA",    "armgba-together", "armgba",             "together", 2, true,  ENG_GATE_NONE },

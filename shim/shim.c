@@ -1164,6 +1164,28 @@ static void gearsystem_link_local_view(void) {
 	         screen);
 }
 
+static int core_is_tgbdual(void) {
+	struct retro_system_info info;
+	memset(&info, 0, sizeof(info));
+	core.get_system_info(&info);
+	return info.library_name && contains_ci(info.library_name, "tgb dual");
+}
+
+/* TGB Dual, the same arrangement for the Game Boy: two Game Boys and the
+ * cable in one core, pad 1 playing Game Boy #1 and pad 2 Game Boy #2, one
+ * state holding both. Every device runs both in lockstep and shows and hears
+ * its own: the host #1, the guest #2. The link switch is read at load, so it
+ * is set here, before the game loads, and the same on both. */
+static void tgbdual_local_view(void) {
+	bool guest = NetLink_getRole() == NETLINK_ROLE_CLIENT;
+	set_option_override("tgbdual_gblink_enable", "enabled");
+	set_option_override("tgbdual_single_screen_mp", guest ? "player 2 only" : "player 1 only");
+	set_option_override("tgbdual_audio_output", guest ? "Game Boy #2" : "Game Boy #1");
+	set_option_override("tgbdual_switch_screens", "normal");
+	shim_log("TGB Dual: both Game Boys run here; this device shows and hears Game Boy #%d\n",
+	         guest ? 2 : 1);
+}
+
 /*
  * What to answer mGBA when it asks the frontend for a target audio rate.
  *
@@ -1653,6 +1675,7 @@ static void ensure_loaded(void) {
 			force_builtin_firmware();
 			if (armgba_session && netplay_mode) armgba_together_local_view();
 			if (netplay_mode && core_is_gearsystem()) gearsystem_link_local_view();
+			if (netplay_mode && core_is_tgbdual()) tgbdual_local_view();
 		}
 
 		struct retro_system_info info;
