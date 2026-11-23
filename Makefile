@@ -1,5 +1,5 @@
 .PHONY: corecmp cores-gearsystem cores-dsp-spruce app-spruce dist-spruce udhcpd check-udhcpd cores-dsp check-dsp cores-nds check-nds drastic-radio dist dist-base dist-compatibility dist-full shim cores core-sources compatibility compatibility-sources compatibility-armv7 compatibility-aarch64 compatibility-spruce32 compatibility-spruce32-sources check-compatibility check-netplay-cores cores-gambatte cores-gambatte-dual cores-gpsp cores-mgba cores-mgba-dual mgba-pak gblc-pak app test test-gambatte-dual clean help nds-pak nds-wifi-hooks nds-wifi-paks nds-wifi-a30-pak varnish check-varnish
-.PHONY: dist-complete rollback-sources rollback-cores
+.PHONY: dist-complete rollback-sources rollback-cores app-onion dist-onion check-onion-app
 
 PAK        := Netplay.pak
 BASE_ARCHIVE   := dist/Netplay.pak.zip
@@ -43,6 +43,8 @@ help:
 	@echo "make app     build the session-setup app (needs docker + NEXTUI)"
 	@echo "make app-spruce  build the app for spruce ($(SPRUCE_PLATFORMS))"
 	@echo "make dist-spruce  create Spruce-Netplay-Complete.zip (App/Netplay)"
+	@echo "make app-onion  build the engine and Miyoo-UI front end for Onion/RedOnion (MUI_DIR=Miyoo-UI checkout)"
+	@echo "make dist-onion  create Onion-Netplay.zip (App/Netplay)"
 	@echo "make dist-complete  build and validate both firmware Complete archives"
 	@echo "make cores-dsp  build DSP.pak (DSperate, NDS local wireless) for $(DSP_PLATFORMS)"
 	@echo "make cores-nds  build the NDS.pak (DraStic) local wireless overlay for $(NDS_PLATFORMS)"
@@ -753,6 +755,76 @@ dist-spruce: $(foreach p,$(SPRUCE_PLATFORMS),check-shim-$(if $(filter my285,$(p)
 check-spruce-app-%:
 	@test -f bin/spruce/$*/netplay.elf || { \
 		echo "missing bin/spruce/$*/netplay.elf - run 'make app-spruce' first"; exit 1; }
+
+###########################################################
+# Onion (RedOnion and upstream Onion): App/Netplay on the Mini Plus and Mini
+# Flip, the two Wi-Fi members of the Miyoo Mini family.
+#
+# netplay.elf is spruce's headless engine built with Onion's checks and
+# launcher (FIRMWARE=onion, the A30's toolchain as for spruce's Mini Flip). The
+# menus are netplay-ui (app/onion), drawn with Miyoo-UI against Onion's SDL
+# 1.2 in the Miyoo Mini toolchain. Shim and cores are the A30's (armv7).
+#
+# Onion's own RetroArch cores are its own revisions (FCEUmm f52037a in
+# RedOnion 4.5.1), which no peer runs, so a session almost always plays on the
+# packaged compatibility cores. Those are the shared-revision armv7 set
+# (dist/compatibility/armv7, the same revisions as the aarch64 set), not the
+# spruce32 set: negotiation compares this armv7 build with a 64-bit peer's
+# aarch64 one, and only the shared revisions can match.
+###########################################################
+
+ONION_STAGE   := dist/stage-onion
+ONION_ARCHIVE := dist/Onion-Netplay.zip
+# The Miyoo-UI checkout (widgets branch); app/onion finds one beside my-paks
+# when this is empty.
+MUI_DIR ?=
+
+app-onion:
+	@echo "== app onion my285 (engine)"
+	@$(MAKE) -s -C "$(BUILDER)" build PLATFORM=my282 PROJECT="$$PWD" \
+		CMD='sh -c "cd app && make PLATFORM=my282 SPRUCE_RUNTIME_PLATFORM=my285 FIRMWARE=onion NEXTUI=/opt/nextui-src"'
+	@echo "== app onion my285 (netplay-ui)"
+	@$(MAKE) -s -C app/onion $(if $(MUI_DIR),MUI_DIR=$(MUI_DIR))
+	@ls -la bin/onion/my285/ | awk 'NR > 3 {printf "   %-46s %s bytes\n", "bin/onion/my285/" $$NF, $$5}'
+
+dist-onion: check-shim-my282 check-onion-app
+	@rm -rf "$(ONION_STAGE)" "$(ONION_ARCHIVE)"
+	@D="$(ONION_STAGE)/App/Netplay"; mkdir -p "$$D/backup" && \
+	launcher/flatten.sh onion "$$D/launcher" && \
+	mv "$$D/launcher/launch.sh" "$$D/launcher/config.json" "$$D/" && \
+	mv "$$D/launcher/session.conf.example" "$$D/launcher/pak_hints.json" \
+	   "$$D/launcher/pak_onboarding.json" "$$D/" && \
+	cp README.md "$$D/" && \
+	git rev-parse HEAD > "$$D/SOURCE_COMMIT" && \
+	cp res/spruce-netplay.png "$$D/netplay.png" && \
+	mkdir -p "$$D/res" && cp -R app/onion/build/fonts "$$D/res/fonts" && \
+	mkdir -p "$$D/cores/retroarch-options" && \
+	cp -R cores/retroarch-options/spruce "$$D/cores/retroarch-options/" && \
+	mkdir -p "$$D/bin/my285" "$$D/bin/my282" "$$D/cores/override/my282" && \
+	cp bin/onion/my285/netplay.elf bin/onion/my285/netplay-broker.elf \
+	   bin/onion/my285/netplay-wifips.elf bin/onion/my285/netplay-ui "$$D/bin/my285/" && \
+	cp bin/my282/netplay_shim.so "$$D/bin/my282/" && \
+	for c in dist/cores/my282/gambatte_libretro.so dist/cores/my282/gpsp_libretro.so \
+	         dist/cores-experimental/my282/gambatte_dual_libretro.so $(GEARSYSTEM_LINK_CORE32); do \
+		if [ -f "$$c" ]; then cp "$$c" "$$D/cores/override/my282/"; \
+		else echo "   (no $$c: that engine falls back to Onion's own core)"; fi; \
+	done && \
+	if [ -d dist/compatibility/armv7 ]; then \
+		mkdir -p "$$D/cores/compatibility" && \
+		cp -R dist/compatibility/armv7 "$$D/cores/compatibility/" && \
+		cp cores/compatibility-platforms.txt "$$D/cores/compatibility/PLATFORMS.txt"; \
+	else \
+		echo "   (no dist/compatibility/armv7 - run 'make compatibility': Onion's own cores never match a peer's)"; \
+	fi && \
+	chmod 755 "$$D/launch.sh" "$$D/launcher"/* && find "$$D/bin" -type f -exec chmod 755 {} +
+	@cd "$(ONION_STAGE)" && zip -q -r "$(abspath $(ONION_ARCHIVE))" App -x '*/.DS_Store'
+	@du -h "$(ONION_ARCHIVE)"
+
+check-onion-app:
+	@for f in netplay.elf netplay-broker.elf netplay-wifips.elf netplay-ui; do \
+		test -f bin/onion/my285/$$f || { echo "missing bin/onion/my285/$$f - run 'make app-onion' first"; exit 1; }; \
+	done
+	@test -d app/onion/build/fonts || { echo "missing Miyoo-UI fonts - run 'make app-onion' first"; exit 1; }
 
 test:
 	@cc -Wall -I app -o /tmp/netplay-engines-test testing/engines-test.c app/engines.c && /tmp/netplay-engines-test

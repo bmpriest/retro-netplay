@@ -2471,7 +2471,20 @@ int NS_runChecks(NS_Check* out, int max, NS_CheckResult* worst) {
 	NS_CheckResult w = NS_CHECK_OK;
 	char path[512], line[512];
 
-#ifdef NETPLAY_SPRUCE
+#if defined(NETPLAY_ONION)
+	/* 1. Onion launches every game through RetroArch/retroarch (the Mini Plus
+	 *    and Mini Flip bind retroarch_miyoo354 there at boot), which the hook
+	 *    covers; with no binary there is nothing to cover. */
+	(void)line;
+	{
+		char ra[512];
+		snprintf(ra, sizeof(ra), "%s/RetroArch/retroarch", ns_sd);
+		bool ok = file_exists(ra);
+		add(out, &n, max, ok ? NS_CHECK_OK : NS_CHECK_FAIL, "RetroArch",
+		    ok ? "Onion's RetroArch found" : "no RetroArch/retroarch");
+		(void)path;
+	}
+#elif defined(NETPLAY_SPRUCE)
 	/* 1. spruce launches every game through its RetroArch binary, which the
 	 *    hook covers; with no binary there is nothing to cover. */
 	(void)line;
@@ -3249,6 +3262,7 @@ void NS_nickname(char* out, int len) {
 		{ "brick", "TrimUI Brick" }, { "brickpro", "TrimUI Brick Pro" },
 		{ "smartpro", "TrimUI Smart Pro" }, { "smartpros", "TrimUI Smart Pro S" },
 		{ "my282", "Miyoo A30" }, { "my285", "Miyoo Mini Flip" }, { "my355", "Miyoo Flip" },
+		{ "mmp", "Miyoo Mini Plus" },   /* Onion's launcher, from /tmp/deviceModel 354 */
 	};
 	const char* device = getenv("DEVICE");
 	const char* trimui = getenv("TRIMUI_MODEL");
@@ -3537,10 +3551,12 @@ bool NS_arm(NS_Role role, const char* peer_ip, char* err, int errlen) {
 		snprintf(err, errlen, "could not hook RetroArch");
 		return false;
 	}
+#ifndef NETPLAY_ONION     /* Onion's DS is a standalone DraStic: not armed yet */
 	snprintf(cmd, sizeof(cmd), "sh '%s/launcher/nds-hook.sh' up 1>&2", ns_pak);
 	if (system(cmd) != 0) {
 		ns_log("spruce DS wrapper unavailable; RetroArch remains armed\n");
 	}
+#endif
 #else
 	/* Bind mounts first, launch stubs only if that fails.
 	 *
@@ -5203,6 +5219,11 @@ bool NS_hotspotActive(void) { return hotspot_running || joined_hotspot; }
  * an option that would fail. Platforms differ here and the answer is not
  * knowable in advance - probe rather than assume. */
 bool NS_canHostAdhoc(void) {
+#ifdef NETPLAY_ONION
+	/* Not offered on Onion yet: its hotspot scripts own hostapd and the
+	 * 8188fu's AP mode is unmeasured. House Wi-Fi only. */
+	return false;
+#endif
 	/* Cached: this is called from render, several times per frame, and the
 	 * uncached version spawns a shell running `iw dev` each time. The set of
 	 * wireless interfaces does not change under us during a session - hostapd

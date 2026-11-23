@@ -43,8 +43,8 @@ include $(PLATDIR)/makefile.env
 
 FIRMWARE ?= nextui
 SPRUCE_RUNTIME_PLATFORM ?= $(PLATFORM)
-ifeq (,$(filter $(FIRMWARE),nextui spruce))
-$(error invalid FIRMWARE '$(FIRMWARE)'. Supported: nextui spruce)
+ifeq (,$(filter $(FIRMWARE),nextui spruce onion))
+$(error invalid FIRMWARE '$(FIRMWARE)'. Supported: nextui spruce onion)
 endif
 
 SOURCE   = main.c control.c netsetup.c linkreq.c cableproto.c engines.c hints.c onboarding.c qoi.c nextui/chordcap.c \
@@ -77,8 +77,17 @@ SOURCE   = spruce/engine.c control.c netsetup.c linkreq.c cableproto.c engines.c
 BIN      = ../bin/spruce/$(SPRUCE_RUNTIME_PLATFORM)
 FIRMWARE_FLAGS = -DNETPLAY_SPRUCE
 endif
+# Onion (RedOnion): the same headless engine as spruce's - RetroArch behind a
+# mounted shadow, cores in RetroArch/.retroarch/cores - with Onion's own
+# checks and launcher. Its front end is app/onion (Miyoo-UI), built apart.
+ifeq (onion,$(FIRMWARE))
+SOURCE   = spruce/engine.c control.c netsetup.c linkreq.c cableproto.c engines.c $(INTERNET_SOURCE)
+BIN      = ../bin/onion/$(SPRUCE_RUNTIME_PLATFORM)
+FIRMWARE_FLAGS = -DNETPLAY_SPRUCE -DNETPLAY_ONION
+endif
+HEADLESS = $(filter spruce onion,$(FIRMWARE))
 
-CFLAGS  += $(OPT) $(INCDIR) -DPLATFORM=\"$(if $(filter spruce,$(FIRMWARE)),$(SPRUCE_RUNTIME_PLATFORM),$(PLATFORM))\" $(FIRMWARE_FLAGS) -std=gnu99
+CFLAGS  += $(OPT) $(INCDIR) -DPLATFORM=\"$(if $(HEADLESS),$(SPRUCE_RUNTIME_PLATFORM),$(PLATFORM))\" $(FIRMWARE_FLAGS) -std=gnu99
 LDFLAGS += -L$(WS)/$(PLATFORM)/libmsettings
 ifneq (,$(SDKPREFIX))
 LDFLAGS += -L$(SDKPREFIX)/lib
@@ -101,7 +110,7 @@ CABLE_PRODUCT = $(BIN)/$(CABLE_TARGET)
 
 all:
 	@mkdir -p $(BIN)
-ifeq (spruce,$(FIRMWARE))
+ifneq (,$(HEADLESS))
 	$(CROSS_COMPILE)gcc $(SOURCE) -o $(PRODUCT) $(CFLAGS) $(BROKER_LDFLAGS)
 else
 	$(CROSS_COMPILE)gcc $(SOURCE) -o $(PRODUCT) $(CFLAGS) $(LDFLAGS)
@@ -124,6 +133,6 @@ ifneq (,$(filter $(PLATFORM),tg5040 h700))
 endif
 
 clean:
-	rm -f ../bin/*/$(TARGET) ../bin/spruce/*/* ../bin/*/$(BROKER_TARGET) ../bin/*/$(WIFIPS_TARGET) ../bin/*/$(QUICKMENU_TARGET) ../bin/*/$(CABLE_TARGET)
+	rm -f ../bin/*/$(TARGET) ../bin/spruce/*/* ../bin/onion/*/* ../bin/*/$(BROKER_TARGET) ../bin/*/$(WIFIPS_TARGET) ../bin/*/$(QUICKMENU_TARGET) ../bin/*/$(CABLE_TARGET)
 
 .PHONY: all clean

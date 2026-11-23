@@ -1,0 +1,140 @@
+#!/bin/sh
+#
+# Not RetroArch. ra-hook.sh bind-mounts this over Onion's RetroArch/retroarch
+# (on the Mini Plus and Mini Flip, Onion's retroarch_miyoo354 bound there at
+# boot): Onion's game launchers run `retroarch -v -L <core.so> <rom>`, and for
+# an armed session this runs the same command with the shim in the core's place.
+#
+# The real binary is still reachable at the stash ra-hook.sh bound it to. With
+# no session armed, or a core the shim does not drive, that binary is exec'd
+# with the arguments we were given, byte for byte.
+#
+# Onion's keymon finds RetroArch by its process name, "retroarch" - which this
+# shell has too - and stops it with a UDP QUIT on RetroArch's command port, so
+# a menu exit reaches the real RetroArch either way. A signal sent to this
+# shell is passed on below.
+
+SDCARD_PATH=/mnt/SDCARD
+. "$SDCARD_PATH/App/Netplay/launcher/firmware.sh"
+NP="$NETPLAY_PAK"
+
+STASH=/tmp/netplay/ra
+REAL_RA="$STASH/retroarch"
+[ -x "$REAL_RA" ] || { echo "[netplay] no real RetroArch at $REAL_RA" >&2; exit 127; }
+
+PLATFORM="$(cat "$STASH/platform" 2>/dev/null)"
+[ -n "$PLATFORM" ] || exec "$REAL_RA" "$@"
+DEVICE="$(np_onion_device 2>/dev/null)"
+export PLATFORM DEVICE
+
+. "$NP/launcher/state-path.sh"
+if [ -z "$NETPLAY_SESSION" ] && [ -f "$NETPLAY_STATE/session" ]; then
+	NETPLAY_SESSION="$NETPLAY_STATE/session"
+	export NETPLAY_SESSION
+fi
+if [ -z "$NETPLAY_SESSION" ] &&
+   [ "$NETPLAY_FORCE_SHIM" != "1" ] &&
+   [ ! -f "$NETPLAY_STATE/force-shim" ]; then
+	exec "$REAL_RA" "$@"
+fi
+
+# The core and the rom: Onion passes `-L <core>` before the rom, which is last.
+CORE=
+prev=
+for a in "$@"; do
+	[ "$prev" = "-L" ] && CORE="$a"
+	prev="$a"
+	ROM="$a"
+done
+# Some launchers (GBA) pass the core relative to RetroArch's folder.
+case "$CORE" in
+	/*) ;;
+	?*) CORE="$(pwd)/$CORE" ;;
+esac
+
+# The core the session agreed for this system (np_engine_core). The shim is
+# still staged under Onion's core's filename (ONION_CORE), so only what loads
+# behind it changes.
+ONION_CORE="$CORE"
+. "$NP/launcher/core-route.sh"
+ENGINE_CORE=$(np_engine_core "$ROM")
+if [ -n "$ENGINE_CORE" ] && [ "$ENGINE_CORE" != "$CORE" ]; then
+	echo "[netplay] session core $(basename "$ENGINE_CORE" _libretro.so) in place of $(basename "$CORE" _libretro.so)" >&2
+	CORE="$ENGINE_CORE"
+fi
+
+# The Mini Plus and Mini Flip run the A30's armv7 shim and cores.
+SHIM_PLATFORM=my282
+NETPLAY_SHIM_PLATFORM=my282
+export NETPLAY_SHIM_PLATFORM
+case "$(basename "$CORE")" in
+	fceumm_libretro.so|snes9x_libretro.so|snes9x2005_libretro.so|\
+	mednafen_supafaust_libretro.so|picodrive_libretro.so|pcsx_rearmed_libretro.so|\
+	gpsp_libretro.so|gambatte_libretro.so|mgba_libretro.so|armgba_libretro.so|\
+	genesis_plus_gx_libretro.so|gearsystem_libretro.so|\
+	gearsystem_link_libretro.so) ;;
+	*) exec "$REAL_RA" "$@" ;;
+esac
+
+SHIM="$NP/bin/$SHIM_PLATFORM/netplay_shim.so"
+if [ ! -f "$SHIM" ]; then
+	echo "[netplay] shim missing at $SHIM, launching stock" >&2
+	exec "$REAL_RA" "$@"
+fi
+
+# Wi-Fi power save, as for every firmware.
+. "$NP/launcher/pre-launch.sh"
+
+np_route_core "$ONION_CORE" "$CORE"
+np_stage_shim || exec "$REAL_RA" "$@"
+
+# The same command line with the shim as the core.
+count=$#
+prev=
+for a in "$@"; do
+	if [ "$prev" = "-L" ]; then set -- "$@" "$SHIM_AS"; else set -- "$@" "$a"; fi
+	prev="$a"
+done
+shift "$count"
+
+# RetroArch's settings for the session (retroarch-session.cfg): two players,
+# no save states, rewind, run-ahead or fast-forward, and nothing written back
+# to Onion's config on exit. RetroArch keeps one --appendconfig, a |-separated
+# list, so ours joins one Onion passed.
+SESSION_CFG="$NP/launcher/retroarch-session.cfg"
+if [ -f "$SESSION_CFG" ]; then
+	count=$#
+	prev=
+	appended=0
+	for a in "$@"; do
+		if [ "$prev" = "--appendconfig" ]; then
+			set -- "$@" "$a|$SESSION_CFG"
+			appended=1
+		else
+			set -- "$@" "$a"
+		fi
+		prev="$a"
+	done
+	shift "$count"
+	[ "$appended" = 1 ] || set -- --appendconfig "$SESSION_CFG" "$@"
+fi
+
+# Pass a stop on rather than dying before RetroArch has saved and the shim has
+# put the CPU back.
+child=
+trap '[ -n "$child" ] && kill -TERM "$child" 2>/dev/null' TERM INT HUP
+np_frontend() {
+	"$REAL_RA" "$@" &
+	child=$!
+	wait "$child"
+	rc=$?
+	# A trapped signal ends the wait early; RetroArch is still shutting down.
+	while kill -0 "$child" 2>/dev/null; do
+		wait "$child"
+		rc=$?
+	done
+	child=
+	return "$rc"
+}
+
+np_run_session "$ROM" "$@"
