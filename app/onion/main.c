@@ -230,11 +230,14 @@ static bool ask(char *const args[], char *out, size_t n)
     return run_ctl(args, out, n) == 0;
 }
 
-/* Shows a list until A (returns the row's id), B (-1) or MENU (-1, quit).
- * extra, if not BTN_NONE, is one more button that returns -2 - its_value
- * through *pressed. hint is the footer. */
-#define MENU_BACK  (-1)
-#define MENU_EXTRA (-2)
+/* Shows a list until A (returns the selected row's id), B (MENU_BACK) or MENU
+ * (MENU_BACK, and the app quits). extra, if not BTN_NONE, is one more button
+ * that returns MENU_EXTRA. With refresh_ms > 0, MENU_REFRESH comes back after
+ * that long without a press, so the caller can redraw from fresh state. note
+ * is the header's right-hand text and hint the footer. Row ids must be >= 0. */
+#define MENU_BACK    (-1)
+#define MENU_EXTRA   (-2)
+#define MENU_REFRESH (-3)
 static int menu(const char *title, const char *note, List *list, const char *hint, Button extra,
                 int refresh_ms)
 {
@@ -246,7 +249,7 @@ static int menu(const char *title, const char *note, List *list, const char *hin
         Button b = input_wait(wait, &quit_app);
         if (quit_app) return MENU_BACK;
         if (b == BTN_NONE) {
-            if (!scrolling && refresh_ms > 0) return MENU_EXTRA - 1; /* refresh */
+            if (!scrolling && refresh_ms > 0) return MENU_REFRESH;
             continue;
         }
         if (b == BTN_MENU) { quit_app = true; return MENU_BACK; }
@@ -260,7 +263,6 @@ static int menu(const char *title, const char *note, List *list, const char *hin
         list_handle(list, b);
     }
 }
-#define MENU_REFRESH (MENU_EXTRA - 1)
 
 /* ------------------------------------------------------------ keyboard */
 

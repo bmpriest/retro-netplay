@@ -17,6 +17,12 @@ Back up your SD card before installing or updating.
   folder on the SD card. The result is `Tools/<PLATFORM>/Netplay.pak/launch.sh`.
 - **Spruce:** extract `Spruce-Netplay-Complete.zip` at the SD-card root.
   The result is `App/Netplay/launch.sh`.
+- **Onion / RedOnion (early):** extract `Onion-Netplay.zip` at the SD-card
+  root. The result is `App/Netplay/launch.sh`. Mini Plus and Mini Flip only
+  (the other Minis have no Wi-Fi); the Flip needs RedOnion or Onion's
+  `v4.5-dev`. So far it hosts and joins over the same Wi-Fi network and has
+  its settings; invitations, Internet rooms and ad hoc networks are not there
+  yet. Tested on a RedOnion 4.5.1 Mini Flip against a Spruce RG35XX H.
 
 Both archives include Netplay's compatibility cores, so nothing is downloaded.
 No ROMs are included. On NextUI, DS play through DraStic needs NDS.pak from
@@ -163,6 +169,7 @@ and harness at their recording time; changed fixtures do not rewrite old runs.
 ## Credits
 
 - [NextUI](https://github.com/LoveRetro/NextUI) and Spruce/PyUI
+- Onion menus drawn with Miyoo-UI (Jelly-Fish-Dev, MIT), on Onion's SDL 1.2
 - [mohammadsyuhada](https://github.com/mohammadsyuhada/nextui-netplay), original implementation
 - [DSperate](https://github.com/beebono/DSperate), and josegonzalez's DS emulator paks
 - Cheevos button-glyph implementation by Andrii Balakhtar (MIT; bundled license)
