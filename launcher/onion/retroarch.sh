@@ -22,6 +22,10 @@ STASH=/tmp/netplay/ra
 REAL_RA="$STASH/retroarch"
 [ -x "$REAL_RA" ] || { echo "[netplay] no real RetroArch at $REAL_RA" >&2; exit 127; }
 
+# The player's MENU actions, if a session game before this one did not get to
+# put them back (keymap.sh). A session game sets its own below.
+sh "$NP/launcher/keymap.sh" restore
+
 PLATFORM="$(cat "$STASH/platform" 2>/dev/null)"
 [ -n "$PLATFORM" ] || exec "$REAL_RA" "$@"
 DEVICE="$(np_onion_device 2>/dev/null)"
@@ -137,4 +141,9 @@ np_frontend() {
 	return "$rc"
 }
 
+# MENU opens RetroArch's menu for the game, not the GameSwitcher (keymap.sh).
+sh "$NP/launcher/keymap.sh" session
 np_run_session "$ROM" "$@"
+rc=$?
+sh "$NP/launcher/keymap.sh" restore
+exit "$rc"

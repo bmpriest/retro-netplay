@@ -648,6 +648,12 @@ np_rtw_load() {  # np_rtw_load <rtw_power_mgnt> <quarter-seconds to wait>
 : "${NP_ONION_SUPPLICANT:=$SDCARD_PATH/miyoo/app/wpa_supplicant}"
 : "${NP_ONION_WPA_CONF:=/appconfigs/wpa_supplicant.conf}"
 np_onion_8188_load() {  # np_onion_8188_load [module parameters...]
+	# Onion's apps run with LD_PRELOAD=libpadsp.so (the Netplay app too), and
+	# a supplicant or DHCP client that inherits it misbehaves: Onion's network
+	# checker kills and restarts any it finds ("Fixes lockups"). Started with
+	# it here, the reload got no address in time (2026-11-23), so: without.
+	# Only those two: this file is also sourced, by RetroArch's launch among
+	# others, which needs the preload.
 	killall -q udhcpc wpa_supplicant 2>/dev/null
 	ifconfig "$NP_WIFI_IF" down 2>/dev/null
 	_w=0
@@ -663,12 +669,12 @@ np_onion_8188_load() {  # np_onion_8188_load [module parameters...]
 	while [ ! -d "$NP_SYS_NET/$NP_WIFI_IF" ] && [ "$_w" -lt 40 ]; do sleep 0.5; _w=$((_w + 1)); done
 	sleep 2
 	ifconfig "$NP_WIFI_IF" up 2>/dev/null
-	"$NP_ONION_SUPPLICANT" -B -D nl80211 -i"$NP_WIFI_IF" -c "$NP_ONION_WPA_CONF" >/dev/null 2>&1
+	(unset LD_PRELOAD; exec "$NP_ONION_SUPPLICANT" -B -D nl80211 -i"$NP_WIFI_IF" -c "$NP_ONION_WPA_CONF") >/dev/null 2>&1
 	_w=0
 	while [ "$(cat "$NP_SYS_NET/$NP_WIFI_IF/operstate" 2>/dev/null)" != up ] && [ "$_w" -lt 60 ]; do
 		sleep 0.5; _w=$((_w + 1))
 	done
-	udhcpc -i "$NP_WIFI_IF" -s /etc/init.d/udhcpc.script >/dev/null 2>&1 &
+	(unset LD_PRELOAD; exec udhcpc -i "$NP_WIFI_IF" -s /etc/init.d/udhcpc.script) >/dev/null 2>&1 &
 	_w=0
 	while ! np_has_ip && [ "$_w" -lt 30 ]; do sleep 1; _w=$((_w + 1)); done
 	np_has_ip

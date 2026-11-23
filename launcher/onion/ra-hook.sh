@@ -31,6 +31,7 @@ do_up() {
 	[ -n "$PLATFORM" ] || { log "PLATFORM not set"; return 1; }
 	[ -f "$SHADOW" ] || { log "missing $SHADOW"; return 1; }
 	[ -f "$RA" ] || { log "no RetroArch at $RA"; return 1; }
+	restore_keymap
 	mkdir -p "$STASH"
 	echo "$PLATFORM" > "$STASH/platform"
 	if [ -f "$MARK" ]; then
@@ -53,7 +54,16 @@ do_up() {
 	log "covered retroarch"
 }
 
+# The player's MENU actions, if a session game could not put them back
+# (keymap.sh): on every change of the hook, since a hook going down or up
+# means no game is running.
+restore_keymap() {
+	[ -f "$(dirname "$SHADOW")/keymap.sh" ] && sh "$(dirname "$SHADOW")/keymap.sh" restore
+	return 0
+}
+
 do_down() {
+	restore_keymap
 	if [ -f "$MARK" ]; then
 		umount "$RA" 2>/dev/null || log "cannot uncover retroarch"
 		rm -f "$MARK"

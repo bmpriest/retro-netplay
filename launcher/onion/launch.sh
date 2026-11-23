@@ -44,6 +44,10 @@ case "$1" in
 		;;
 esac
 
+# No game runs while the app is open: put back the player's MENU actions if
+# a session game could not (keymap.sh).
+sh "$DIR/launcher/keymap.sh" restore >> "$NETPLAY_LOGS/netplay-ctl.txt" 2>&1
+
 # Only opening the app starts a new log.
 [ -f "$LOG" ] && mv -f "$LOG" "$NETPLAY_LOGS/netplay.1.txt"
 # Onion's SDL 1.2 and its keyboard (libkbinput.so) live in .tmp_update/lib;
