@@ -2842,6 +2842,17 @@ static void send_session_end(int fd, const char* ip) {
 static void notify_guests_session_end(void) {
 	NS_SessionInfo s;
 	if (!NS_sessionInfo(&s) || s.role != NS_ROLE_HOST) return;
+	/* The session link first (the broker holds it, so before it stops): the
+	 * only way an internet guest hears it, and a LAN guest's agent answers
+	 * there. The datagrams below follow for a guest from before the link;
+	 * a guest acts on the end once. */
+	if (s.broker_running) {
+		char reply[32] = "";
+		SL_request(ns_state, "END", reply, sizeof(reply), 2500);
+		ns_log("session end over the link: %s\n", reply[0] ? reply : "no answer");
+		/* Heard by the one guest there is: the datagrams would only spend 4 s. */
+		if (!strcmp(reply, "ENDED") && s.guest_count <= 1) return;
+	}
 	NS_Client clients[NS_MAX_CLIENTS];
 	int stations = NS_hotspotClients(clients, NS_MAX_CLIENTS);
 
@@ -3584,15 +3595,6 @@ bool NS_arm(NS_Role role, const char* peer_ip, char* err, int errlen) {
 
 void NS_disarm(void) {
 	char cmd[1200];
-	/* The session link first: the only way an internet guest hears it, and
-	 * a LAN guest's agent acknowledges it there. The old datagrams follow
-	 * for a guest from before the link (they are acted on once). */
-	NS_SessionInfo s;
-	if (NS_sessionInfo(&s) && s.role == NS_ROLE_HOST && s.broker_running) {
-		char reply[32] = "";
-		SL_request(ns_state, "END", reply, sizeof(reply), 2500);
-		ns_log("session end over the link: %s\n", reply[0] ? reply : "no answer");
-	}
 	notify_guests_session_end();
 	NS_brokerStop();
 	NS_announceStop();

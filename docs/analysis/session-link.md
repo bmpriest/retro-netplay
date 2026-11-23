@@ -114,10 +114,35 @@ busy - `Bea is busy (in a game)`.
   NOLINK with no link, a vanished guest seen lost then back, an arming
   exchange told apart, the end reaching the guest).
 
+## On devices (2026-11-22)
+
+Two NextUI Bricks (.144, .180) and the spruce H700 (.44), house Wi-Fi:
+- internet session (Brick host, Brick guest, live rendezvous): link up in a
+  few seconds, direct, 16-45 ms; both screens as designed (the guest's
+  headline needed two lines, see below); an invitation from a game launch
+  reached the other Brick's NextUI menu as the usual prompt - declined,
+  the inviter's game read "Benji declined the invitation"; accepted, the
+  guest's game opened and the pair played Alleyway in agreement; with
+  DevBridge in front the answer was "busy"; the host's End reached the
+  guest over the link and ended its session; a guest that ended its own
+  session showed on the host as "Guest: Benji - left the session".
+- LAN session (Brick host on WiFi, spruce H700 guest): plain link, "lan",
+  ~27 ms; an invitation to the H700 with an app menu up came back "busy";
+  spruce's row read "Joined TrimUI Brick · Host: connected" and its view
+  added "Local connection, 14 ms"; the host's End reached it over the link.
+
+Found and fixed on the devices: the host's END went out only from
+NS_disarm, but the app's X and `ctl end` end through NS_endSession - it now
+goes from notify_guests_session_end, which both call (and skips the 4 s of
+datagrams once the one guest has answered). The guest's one-line headline
+was wider than the Brick's screen in the large font even with a short
+nickname: it is two lines now ("Joined Ann's room 4821" / "over the
+Internet"), wrapping small for a long nickname.
+
 ## Not yet
 
-- Not run on devices: the broker and agent paths, invite.sh's answers and
-  the screens are compile-checked only (NextUI tg5040, spruce tg5040).
+- Not tried: a v1.1.0 peer (the fallback to the old datagrams), the TURN
+  relay route, ad hoc and USB cable carriers, an invitation from spruce.
 - The LAN listener takes a link from any device on the network (one at a
   time), as the old invitations took any address on the host's subnet.
 
@@ -126,5 +151,7 @@ busy - `Bea is busy (in a game)`.
 - spruce has no Host/Join over Internet yet; its screens are new UI.
 - LAN screens keep today's text; whether they should show the link state
   (connected / round trip) too.
+- The guest's internet headline on two lines (the design's one line does
+  not fit 1024 px in the large font).
 - Wording of the in-game invitation results above, and of the lost state
   ("Guest: Bea - reconnecting...", "Host: reconnecting...").

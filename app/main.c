@@ -1334,11 +1334,20 @@ static void render(SDL_Surface* s) {
 				if (!session.broker_running)
 					y = draw_line(s, "Host broker is not running.", y, COLOR_GRAY, true);
 			} else if (inet) {
+				/* One line in the design, but too wide for a 1024 px screen
+				 * in the large font: the room on one line, the carrier on the
+				 * next; a long nickname wraps small instead. */
 				if (session.peer_nick[0])
-					snprintf(line, sizeof(line), "Joined %s's room %s over the Internet", session.peer_nick, inet_room);
+					snprintf(line, sizeof(line), "Joined %s's room %s", session.peer_nick, inet_room);
 				else
-					snprintf(line, sizeof(line), "Joined room %s over the Internet", inet_room);
-				y = draw_line(s, line, y, COLOR_WHITE, false);
+					snprintf(line, sizeof(line), "Joined room %s", inet_room);
+				if (text_w(font.large, line) <= s->w - SCALE1(PADDING * 2 + BUTTON_PADDING)) {
+					y = draw_line(s, line, y, COLOR_WHITE, false);
+					y = draw_line(s, "over the Internet", y, COLOR_WHITE, false);
+				} else {
+					strncat(line, " over the Internet", sizeof(line) - strlen(line) - 1);
+					y = draw_wrapped(s, line, y, COLOR_WHITE, 2);
+				}
 				if (linked)
 					snprintf(line, sizeof(line), "Host: connected (%s, %d ms)",
 					         !strcmp(session.link_route, "relay") ? "relay" : "direct", session.link_rtt_ms);
