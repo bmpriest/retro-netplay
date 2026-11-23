@@ -14,12 +14,18 @@
 #   ctl.sh set verbose_logs 0|1   per-game netplay logs, which check.sh judges:
 #                                 set it on both devices before arming a test run
 #
-# The same environment launch.sh gives the app (NextUI's Netplay.pak or
-# spruce's App/Netplay), then `netplay.elf --ctl`.
+# The same environment launch.sh gives the app (NextUI's Netplay.pak,
+# spruce's or Onion's App/Netplay), then `netplay.elf --ctl`.
 # Its stdout is the answer ("ok ..." / "error ..." last); its log goes to
 # netplay-ctl.txt next to the app's own.
 
-if [ -f /mnt/SDCARD/App/Netplay/launcher/firmware.sh ]; then
+if [ -d /mnt/SDCARD/.tmp_update ] && [ -f /mnt/SDCARD/App/Netplay/launcher/keymap.sh ]; then
+	# Onion: its launch.sh sets the environment up and runs netplay.elf.
+	sh /mnt/SDCARD/App/Netplay/launch.sh --ctl "$@"
+	rc=$?
+	[ "$1" = status ] && echo "radio_powersave=$(sh /mnt/SDCARD/App/Netplay/launcher/wifi-platform.sh powersave-get 2>/dev/null)"
+	exit $rc
+elif [ -f /mnt/SDCARD/App/Netplay/launcher/firmware.sh ]; then
 	# spruce: as App/Netplay/launch.sh sets it up.
 	. /mnt/SDCARD/spruce/scripts/helperFunctions.sh >/dev/null 2>&1
 	. /mnt/SDCARD/App/Netplay/launcher/firmware.sh

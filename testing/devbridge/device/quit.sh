@@ -18,6 +18,9 @@
 #   retroarch  spruce's RetroArch: its QUIT network command (DevBridge's
 #        spruce-ra-command). `minarch` means this too where no MinArch runs,
 #        so the same test quits a game on NextUI and on spruce.
+#   onion  Onion's RetroArch: DevBridge handed back to Onion's runtime, then
+#        QUIT on RetroArch's command port, as DevBridge's QUIT_GAME does.
+#        `minarch` means this on Onion.
 # If the emulator is still running 25 s later, SIGTERM, then SIGKILL: DraStic
 # on an H700 catches SIGTERM and can hang in its own shutdown. Either way the
 # launcher goes on to archive the log. Prints "quit: menu|term|kill"; exits
@@ -29,22 +32,31 @@ mode=$1
 # binary from /tmp under the same name. Plain BusyBox regex, no alternation.
 ra_pids() { pgrep 'ra[36][24]\.' 2>/dev/null; }
 [ "$mode" = minarch ] && ! pidof minarch.elf >/dev/null 2>&1 && ra_pids >/dev/null && mode=retroarch
+# Onion runs RetroArch as `retroarch`; DevBridge is handed back to Onion's
+# runtime first (onion-next), or the device returns to Onion's menu.
+ONION_NEXT=/mnt/SDCARD/App/DevBridge/bin/onion-next
+[ "$mode" = minarch ] && [ -d /mnt/SDCARD/.tmp_update ] && [ -x "$ONION_NEXT" ] && mode=onion
 case $mode in
 dsp) proc=dsperate; keys="menu:0.12:0.8 up:0.12:0.4 a:0.12:0" ;;
 nds) proc=drastic;  keys="menu:0.2:2 up:0.2:0.7 up:0.2:0.7 a:0.2:0" ;;
 minarch) proc=minarch.elf; keys="menu:0.12:1.5 up:0.1:0.6 a:0.12:0" ;;
 retroarch) proc=retroarch ;;
-*) echo "usage: quit.sh dsp|nds|minarch|retroarch" >&2; exit 2 ;;
+onion) proc=onion ;;
+*) echo "usage: quit.sh dsp|nds|minarch|retroarch|onion" >&2; exit 2 ;;
 esac
 
 alive() {
-	if [ "$proc" = retroarch ]; then ra_pids >/dev/null; else pidof "$proc" >/dev/null 2>&1; fi
+	if [ "$proc" = retroarch ]; then ra_pids >/dev/null
+	elif [ "$proc" = onion ]; then pidof retroarch >/dev/null 2>&1
+	else pidof "$proc" >/dev/null 2>&1; fi
 }
 
 stop() {  # stop [-9]
 	if [ "$proc" = retroarch ]; then
 		# shellcheck disable=SC2046
 		kill $1 $(ra_pids) 2>/dev/null
+	elif [ "$proc" = onion ]; then
+		killall $1 retroarch 2>/dev/null
 	else
 		killall $1 "$proc" 2>/dev/null
 	fi
@@ -64,6 +76,9 @@ if [ "$proc" = retroarch ]; then
 	# RetroArch may close its command socket before replying; the exit below
 	# is the acknowledgement.
 	/mnt/SDCARD/App/DevBridge/bin/spruce-ra-command QUIT >/dev/null 2>&1
+elif [ "$proc" = onion ]; then
+	"$ONION_NEXT" devbridge >/dev/null
+	printf QUIT | /mnt/SDCARD/App/DevBridge/bin/arm/udpsend 127.0.0.1 55355 >/dev/null 2>&1
 else
 	# shellcheck disable=SC2086
 	sh "$HERE/keys.sh" $keys
