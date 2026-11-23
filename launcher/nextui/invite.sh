@@ -18,32 +18,43 @@ send() {
 	"$NP/bin/$PLATFORM/netplay-broker.elf" --invite "$system" "$rel" "$name" >> "$LOG" 2>&1 &
 }
 
+# The answer to an invitation that came over the session link (NONCE set):
+# accepted, declined, missing (not on this device) or busy.
+answer_back() {
+	[ -n "$nonce" ] || return 0
+	"$NP/bin/$PLATFORM/netplay-broker.elf" --invite-result "$nonce" "$1" >> "$LOG" 2>&1
+}
+
 receive() {
-	system=$1 rel=$2 core=$3 nick=$4
+	system=$1 rel=$2 core=$3 nick=$4 nonce=${5:-}
 	case "$rel" in "$system/"*) ;; *) return 0 ;; esac
 	case "$rel" in *..*|/*|*'\'*) return 0 ;; esac
 	rom=$SDCARD_PATH/Roms/$rel
 	game=$(basename "$rom")
 	game=${game%.*}
 	menu=$(pidof nextui.elf 2>/dev/null | awk '{print $1}')
-	[ -n "$menu" ] || { log "dropped $rel from $nick: NextUI menu is unavailable"; return 0; }
-	[ "$(awk '/^State:/ {print $2}' "/proc/$menu/status" 2>/dev/null)" != T ] || return 0
-	[ -z "$(pidof minarch.elf 2>/dev/null)" ] || { log "dropped $rel from $nick: game is running"; return 0; }
-	[ -d /tmp/netplay-invite.lock ] && return 0
-	mkdir /tmp/netplay-invite.lock 2>/dev/null || return 0
+	[ -n "$menu" ] || { log "dropped $rel from $nick: NextUI menu is unavailable"; answer_back busy; return 0; }
+	[ "$(awk '/^State:/ {print $2}' "/proc/$menu/status" 2>/dev/null)" != T ] || { answer_back busy; return 0; }
+	[ -z "$(pidof minarch.elf 2>/dev/null)" ] || { log "dropped $rel from $nick: game is running"; answer_back busy; return 0; }
+	[ -d /tmp/netplay-invite.lock ] && { answer_back busy; return 0; }
+	mkdir /tmp/netplay-invite.lock 2>/dev/null || { answer_back busy; return 0; }
 	trap 'rmdir /tmp/netplay-invite.lock 2>/dev/null' EXIT
 	available=0
 	[ -f "$rom" ] && available=1
 	"$NP/bin/$PLATFORM/netplay-quickmenu.elf" --invite "$nick" "$game" "$available" >> "$LOG" 2>&1
 	answer=$?
-	[ "$answer" = 0 ] || { log "declined $rel from $nick ($answer)"; return 0; }
-	[ -f "$rom" ] || return 0
+	if [ "$answer" != 0 ] || [ ! -f "$rom" ]; then
+		log "declined $rel from $nick ($answer)"
+		if [ -f "$rom" ]; then answer_back declined; else answer_back missing; fi
+		return 0
+	fi
 	tag=$(printf '%s\n' "$system" | sed -n 's/.*(\([^()]*\))[^()]*$/\1/p')
 	[ -n "$tag" ] || tag=$system
 	launcher=$SDCARD_PATH/Emus/$PLATFORM/$tag.pak/launch.sh
 	[ -f "$launcher" ] || launcher=$SDCARD_PATH/.system/$PLATFORM/paks/Emus/$tag.pak/launch.sh
-	[ -f "$launcher" ] || { log "no launcher for $tag"; return 0; }
+	[ -f "$launcher" ] || { log "no launcher for $tag"; answer_back missing; return 0; }
 	log "accepted $rel from $nick"
+	answer_back accepted
 	# The frontend owns the screen while it runs. Pause NextUI's menu so its
 	# render loop cannot draw over the accepted game, then resume it on exit.
 	SYSTEM_PATH=$SDCARD_PATH/.system/$PLATFORM
@@ -65,6 +76,6 @@ receive() {
 
 case "$1" in
 	send) send "$2" "$3" ;;
-	receive) receive "$2" "$3" "$4" "$5" ;;
+	receive) receive "$2" "$3" "$4" "$5" "${6:-}" ;;
 	*) exit 2 ;;
 esac

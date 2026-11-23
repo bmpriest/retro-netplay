@@ -1305,7 +1305,26 @@ static void render(SDL_Surface* s) {
 			                    : wifi_up ? wifi_ssid : "WiFi";
 			char inet_room[8], inet_pass[16];
 			bool inet = session_inet_code(inet_room, inet_pass);
-			if (inet && session.role == NS_ROLE_HOST) {
+			/* The session link (link.status): once the guest's link has been
+			 * up the code is spent, so the guest replaces it. */
+			bool linked = !strcmp(session.link, "connected");
+			bool left = !strcmp(session.link, "left");
+			bool joined = linked || left || !strcmp(session.link, "lost");
+			const char* route = !strcmp(session.link_route, "relay") ? "Relayed" : "Direct";
+			if (inet && session.role == NS_ROLE_HOST && joined) {
+				y = draw_line(s, "Hosting over the Internet", y, COLOR_WHITE, false);
+				snprintf(line, sizeof(line), "Room %s", inet_room);
+				y = draw_line(s, line, y + SCALE1(4), COLOR_WHITE, false);
+				snprintf(line, sizeof(line), "Guest: %s - %s", session.peer_nick[0] ? session.peer_nick : "guest",
+				         linked ? "connected" : left ? "left the session" : "reconnecting...");
+				y = draw_line(s, line, y, COLOR_WHITE, true);
+				if (linked) {
+					snprintf(line, sizeof(line), "%s connection, %d ms", route, session.link_rtt_ms);
+					y = draw_line(s, line, y, COLOR_GRAY, true);
+				}
+				if (!session.broker_running)
+					y = draw_line(s, "Host broker is not running.", y, COLOR_GRAY, true);
+			} else if (inet && session.role == NS_ROLE_HOST) {
 				y = draw_line(s, "Hosting over the Internet", y, COLOR_WHITE, false);
 				y = draw_line(s, "On the other device: Join over Internet, then enter", y, COLOR_GRAY, true);
 				char code[IJ_LEN];
@@ -1315,8 +1334,17 @@ static void render(SDL_Surface* s) {
 				if (!session.broker_running)
 					y = draw_line(s, "Host broker is not running.", y, COLOR_GRAY, true);
 			} else if (inet) {
-				snprintf(line, sizeof(line), "Joined room %s over the Internet", inet_room);
+				if (session.peer_nick[0])
+					snprintf(line, sizeof(line), "Joined %s's room %s over the Internet", session.peer_nick, inet_room);
+				else
+					snprintf(line, sizeof(line), "Joined room %s over the Internet", inet_room);
 				y = draw_line(s, line, y, COLOR_WHITE, false);
+				if (linked)
+					snprintf(line, sizeof(line), "Host: connected (%s, %d ms)",
+					         !strcmp(session.link_route, "relay") ? "relay" : "direct", session.link_rtt_ms);
+				else
+					snprintf(line, sizeof(line), "Host: %s", joined ? "reconnecting..." : "connecting...");
+				y = draw_line(s, line, y + SCALE1(4), COLOR_GRAY, true);
 			} else if (session.role == NS_ROLE_HOST) {
 				snprintf(line, sizeof(line), "Hosting: %s", network);
 				y = draw_line(s, line, y, COLOR_WHITE, false);

@@ -178,6 +178,12 @@ typedef struct {
 		char id[32];
 		char ip[NS_IP_LEN];
 	} guest[4];
+	/* The session link (link.status): waiting|connected|lost|left, "" with no
+	 * daemon; the other player's nickname; lan|direct|relay; round trip. */
+	char    link[12];
+	char    peer_nick[32];
+	char    link_route[8];
+	int     link_rtt_ms;
 } NS_SessionInfo;
 
 bool NS_sessionInfo(NS_SessionInfo* out);
@@ -195,6 +201,11 @@ void NS_brokerStop(void);
  * session. Started once a guest is armed; exits on its own with the session. */
 bool NS_guestAgentStart(void);
 int  NS_guestAgentRun(void);
+/* The session link heard the host end the session (any thread). */
+void NS_guestAgentHostEnded(void);
+/* Called on the agent's way out after the host ended it, before the slow
+ * part (WiFi): the broker's --guest stops the link there. */
+extern void (*NS_guestAgentBeforeEnd)(void);
 
 /* Game invitations between the two devices of a session (netsetup.c).
  * Listen opens the port and returns its descriptor (-1 on failure); Tick
@@ -204,6 +215,9 @@ int  NS_guestAgentRun(void);
 int  NS_inviteListen(void);
 void NS_inviteTick(void);
 bool NS_inviteSend(const char* system, const char* rom, const char* core);
+/* Hand an invitation to launcher/invite.sh; nonce is the session link's
+ * ("" for the old datagrams), which invite.sh answers with --invite-result. */
+void NS_inviteRun(const char* system, const char* rom, const char* core, const char* nick, const char* nonce);
 
 /* --- settings -----------------------------------------------------------
  *

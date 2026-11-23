@@ -47,6 +47,7 @@
 
 static struct {
 	bool requested, enet_ready;
+	bool plain;                  /* inet_plain=1: a LAN link - no rendezvous, no pipe */
 	char passkey[NP_PASSKEY_LEN + 1];
 	char room[16];
 	char peer_spec[64], peer_file[256], stun[128];
@@ -88,6 +89,14 @@ static struct {
 static char last_error[64];
 static void set_error(const char* e) { snprintf(last_error, sizeof(last_error), "%s", e); }
 const char* Inet_lastError(void) { return last_error; }
+
+bool Inet_linkInfo(unsigned* rtt_ms, const char** route) {
+	ENetPeer* p = in.peer;
+	if (!p || p->state != ENET_PEER_STATE_CONNECTED) return false;
+	if (rtt_ms) *rtt_ms = p->roundTripTime;
+	if (route) *route = in.plain ? "lan" : in.via_relay ? "relay" : "direct";
+	return true;
+}
 
 static void inet_log(const char* fmt, ...) {
 	va_list ap;
@@ -174,6 +183,7 @@ bool Inet_configure(const char* key, const char* value) {
 	if (!strcmp(key, "transport")) { in.requested = !strcmp(value, "enet"); return true; }
 	if (!strcmp(key, "inet_passkey")) { snprintf(in.passkey, sizeof(in.passkey), "%s", value); return true; }
 	if (!strcmp(key, "inet_room")) { snprintf(in.room, sizeof(in.room), "%s", value); return true; }
+	if (!strcmp(key, "inet_plain")) { in.plain = !strcmp(value, "1"); return true; }
 	if (!strcmp(key, "inet_peer")) { snprintf(in.peer_spec, sizeof(in.peer_spec), "%s", value); return true; }
 	if (!strcmp(key, "inet_peer_file")) { snprintf(in.peer_file, sizeof(in.peer_file), "%s", value); return true; }
 	if (!strcmp(key, "inet_stun")) { snprintf(in.stun, sizeof(in.stun), "%s", value); return true; }
@@ -186,6 +196,7 @@ bool Inet_configure(const char* key, const char* value) {
 
 bool Inet_enabled(void) {
 	if (!in.requested) return false;
+	if (in.plain) return true;
 	if (strlen(in.passkey) != NP_PASSKEY_LEN || strspn(in.passkey, NP_PASSKEY_SYMBOLS) != NP_PASSKEY_LEN) {
 		inet_log("transport=enet needs inet_passkey: %d of %s\n", NP_PASSKEY_LEN, NP_PASSKEY_SYMBOLS);
 		return false;
@@ -294,6 +305,11 @@ static int seal_and_send(int fd, const struct sockaddr_in* to, uint8_t tag,
 }
 
 int enet_socket_send(ENetSocket s, const ENetAddress* a, const ENetBuffer* b, size_t count) {
+	if (in.plain) {
+		int r = enet_socket_send_plain(s, a, b, count);
+		if (r > 0) in.enet_tx++;
+		return r < 0 && (errno == ENOBUFS || errno == ENETUNREACH || errno == EHOSTUNREACH) ? 0 : r;
+	}
 	struct sockaddr_in to = { .sin_family = AF_INET, .sin_port = htons(a->port) };
 	to.sin_addr.s_addr = a->host;
 	int r = seal_and_send(s, &to, TAG_ENET, b, count);
@@ -302,6 +318,11 @@ int enet_socket_send(ENetSocket s, const ENetAddress* a, const ENetBuffer* b, si
 }
 
 int enet_socket_receive(ENetSocket s, ENetAddress* a, ENetBuffer* b, size_t count) {
+	if (in.plain) {
+		int r = enet_socket_receive_plain(s, a, b, count);
+		if (r > 0) in.enet_rx++;
+		return r;
+	}
 	for (;;) {
 		uint8_t raw[INET_MTU + 128], plain[INET_MTU + 128], reply[NP_HANDSHAKE_MAX];
 		ENetBuffer rb = { raw, sizeof(raw) };
@@ -1066,6 +1087,15 @@ static bool enet_connect(bool host, volatile bool* running) {
 			 * a link that is really gone is ENet's to notice. 15 s, not ENet's
 			 * default 30, so a dead peer frees the device in reasonable time. */
 			enet_peer_timeout(in.peer, 0, 5000, 15000);
+			if (in.plain) {
+				in.peer_addr.sin_family = AF_INET;
+				in.peer_addr.sin_addr.s_addr = ev.peer->address.host;
+				in.peer_addr.sin_port = htons(ev.peer->address.port);
+				char a[INET_ADDRSTRLEN];
+				inet_ntop(AF_INET, &in.peer_addr.sin_addr, a, sizeof(a));
+				inet_log("connected over ENet (plain) with %s:%u\n", a, ev.peer->address.port);
+				return true;
+			}
 			char fp[3];
 			np_fingerprint(&in.pipe, fp);
 			inet_log("connected over ENet, fingerprint %s\n", fp);
@@ -1073,7 +1103,7 @@ static bool enet_connect(bool host, volatile bool* running) {
 		}
 		if (r > 0 && ev.type == ENET_EVENT_TYPE_RECEIVE) enet_packet_destroy(ev.packet);
 	}
-	inet_log("ENet did not connect\n");
+	if (!in.plain || !host) inet_log("ENet did not connect\n");   /* a plain host simply had no caller yet */
 	return false;
 }
 
@@ -1322,7 +1352,8 @@ int Inet_connect(bool host, uint16_t default_port,
 		struct sockaddr_in a;
 		socklen_t al = sizeof(a);
 		getsockname(in.host->socket, (struct sockaddr*)&a, &al);
-		inet_log("%s on UDP port %u, room %s\n", host ? "hosting" : "joining", ntohs(a.sin_port), in.room);
+		if (in.plain) inet_log("%s a LAN link on UDP port %u\n", host ? "hosting" : "joining", ntohs(a.sin_port));
+		else inet_log("%s on UDP port %u, room %s\n", host ? "hosting" : "joining", ntohs(a.sin_port), in.room);
 	}
 	in.on_datagram = on_datagram;
 	if (host && !in.token[0]) {
@@ -1332,7 +1363,11 @@ int Inet_connect(bool host, uint16_t default_port,
 		np_random(t, sizeof(t));
 		for (int i = 0; i < 8; i++) snprintf(in.token + 2 * i, 3, "%02x", t[i]);
 	}
-	if (!pair(host, running) || !enet_connect(host, running)) { forget_session(); return -1; }
+	if (in.plain) {
+		/* A LAN link: the host waits for a caller, the guest calls inet_peer. */
+		if (!host && !parse_addr(in.peer_spec, &in.peer_addr)) { inet_log("bad inet_peer '%s'\n", in.peer_spec); return -1; }
+		if (!enet_connect(host, running)) { forget_session(); return -1; }
+	} else if (!pair(host, running) || !enet_connect(host, running)) { forget_session(); return -1; }
 
 	int sv[2];
 	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) < 0) { forget_session(); return -1; }

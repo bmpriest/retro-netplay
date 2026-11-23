@@ -9,6 +9,7 @@
 
 #include "netsetup.h"
 #include "internet.h"
+#include "sessionlink.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -64,12 +65,77 @@ static void publish_status(const char* status_path, const NS_SessionInfo* sessio
 	else remove(temporary);
 }
 
+/* The session's internet room and passkey, when it is an internet session. */
+static bool session_internet(char room[8], char passkey[16]) {
+	char line[256], path[600];
+	room[0] = passkey[0] = '\0';
+	snprintf(path, sizeof(path), "%s/session", NS_statePath());
+	FILE* f = fopen(path, "r");
+	if (!f) return false;
+	while (fgets(line, sizeof(line), f)) {
+		line[strcspn(line, "\r\n")] = '\0';
+		if (!strncmp(line, "inet_room=", 10)) snprintf(room, 8, "%.4s", line + 10);
+		else if (!strncmp(line, "inet_passkey=", 13)) snprintf(passkey, 16, "%.8s", line + 13);
+	}
+	fclose(f);
+	return room[0] && passkey[0];
+}
+
+/* The session link's handlers (sessionlink.h). */
+static void link_invite(const char* nonce, const char* system, const char* rom, const char* core, const char* nick) {
+	NS_inviteRun(system, rom, core, nick, nonce);
+}
+
+static void start_link(bool host) {
+	char nick[NS_NICK_LEN];
+	NS_nickname(nick, sizeof(nick));
+	SL_Handlers h = { link_invite, host ? NULL : NS_guestAgentHostEnded };
+	if (!SL_start(NS_statePath(), host, nick, &h))
+		fprintf(stderr, "netplay broker: no session link (local socket)\n");
+}
+
+/* --invite SYSTEM ROM CORE: offer a game to the session peer (the launcher
+ * hook runs this, detached, as a game starts) - over the session link, or
+ * the old datagrams for a peer without one. */
+static int invite(const char* system, const char* rom, const char* core) {
+	char req[1024], reply[64] = "";
+	snprintf(req, sizeof(req), "INVITE\t%s\t%s\t%s", system, rom, core);
+	if (SL_request(NS_statePath(), req, reply, sizeof(reply), 5000) && !strncmp(reply, "GOT", 3)) {
+		fprintf(stderr, "invitation for %s %s: received over the session link\n", system, rom);
+		return 0;
+	}
+	fprintf(stderr, "invitation for %s %s: link %s - trying the LAN datagrams\n", system, rom, reply[0] ? reply : "absent");
+	return NS_inviteSend(system, rom, core) ? 0 : 1;
+}
+
 int main(int argc, char* argv[]) {
 	NS_init();
-	if (argc > 1 && !strcmp(argv[1], "--guest")) return NS_guestAgentRun();
-	/* --invite SYSTEM ROM CORE: offer a game to the session peer (the
-	 * launcher hook runs this, detached, as a game starts). */
-	if (argc == 5 && !strcmp(argv[1], "--invite")) return NS_inviteSend(argv[2], argv[3], argv[4]) ? 0 : 1;
+	if (argc > 1 && !strcmp(argv[1], "--guest")) {
+		/* The guest's agent: the session link to the host beside the old
+		 * end-of-session listener, both until the session ends. */
+		NS_SessionInfo s;
+		char room[8], passkey[16];
+		bool internet = session_internet(room, passkey);
+		start_link(false);
+		if (NS_sessionInfo(&s) && !NI_linkStart(false, s.host, internet ? room : NULL, internet ? passkey : NULL))
+			fprintf(stderr, "guest agent: no session link to the host\n");
+		NS_guestAgentBeforeEnd = NI_linkStop;
+		int rc = NS_guestAgentRun();
+		/* Still linked: this device ended the session itself. Say so, so the
+		 * host shows the guest gone rather than reconnecting. */
+		char reply[16];
+		SL_request(NS_statePath(), "LEAVE", reply, sizeof(reply), 1000);
+		NI_linkStop();
+		return rc;
+	}
+	if (argc == 5 && !strcmp(argv[1], "--invite")) return invite(argv[2], argv[3], argv[4]);
+	/* --invite-result NONCE accepted|declined|missing|busy: invite.sh's
+	 * answer to an invitation that came over the session link. */
+	if (argc == 4 && !strcmp(argv[1], "--invite-result")) {
+		char req[128], reply[32] = "";
+		snprintf(req, sizeof(req), "RESULT\t%.23s\t%.15s", argv[2], argv[3]);
+		return SL_request(NS_statePath(), req, reply, sizeof(reply), 3000) && !strcmp(reply, "OK") ? 0 : 1;
+	}
 
 	char pid_path[512], status_path[512];
 	snprintf(pid_path, sizeof(pid_path), "%s/broker.pid", NS_statePath());
@@ -96,18 +162,9 @@ int main(int argc, char* argv[]) {
 
 	/* An internet session's guest arrives through the rendezvous server and
 	 * the encrypted path, not on the LAN listener. */
-	char room[8] = "", passkey[16] = "", line[256], session_path[600];
-	snprintf(session_path, sizeof(session_path), "%s/session", NS_statePath());
-	FILE* sf = fopen(session_path, "r");
-	if (sf) {
-		while (fgets(line, sizeof(line), sf)) {
-			line[strcspn(line, "\r\n")] = '\0';
-			if (!strncmp(line, "inet_room=", 10)) snprintf(room, sizeof(room), "%.4s", line + 10);
-			else if (!strncmp(line, "inet_passkey=", 13)) snprintf(passkey, sizeof(passkey), "%.8s", line + 13);
-		}
-		fclose(sf);
-	}
-	bool internet = room[0] && passkey[0];
+	char room[8], passkey[16];
+	bool internet = session_internet(room, passkey);
+	start_link(true);
 	if (internet) {
 		if (!NI_serveStart(room, passkey)) {
 			fprintf(stderr, "netplay broker could not serve room %s over the internet\n", room);
@@ -119,6 +176,8 @@ int main(int argc, char* argv[]) {
 		fprintf(stderr, "netplay broker could not open compatibility listener\n");
 		remove(pid_path);
 		return 1;
+	} else if (!NI_linkStart(true, NULL, NULL, NULL)) {
+		fprintf(stderr, "netplay broker: no session link listener (UDP %d)\n", SL_LAN_PORT);
 	}
 
 	NS_inviteListen();
@@ -135,7 +194,11 @@ int main(int argc, char* argv[]) {
 	}
 
 	if (internet) NI_serveStop();
-	else NS_compatServeStop();
+	else {
+		NI_linkStop();
+		NS_compatServeStop();
+	}
+	SL_stop();
 	NS_announceStop();
 	remove(status_path);
 	remove(pid_path);

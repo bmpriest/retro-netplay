@@ -23,6 +23,13 @@ int NI_joinSync(const char* room, const char* passkey, char* err, int errlen);
 bool NI_serveStart(const char* room, const char* passkey);
 void NI_serveStop(void);
 
+/* The session link's connection (sessionlink.h; SL_start first). Host on a
+ * LAN: wait for the guest's agent. Guest: call the host - host_ip on a LAN,
+ * or room and passkey over the internet. An internet host's link is served
+ * by NI_serveStart's loop instead. */
+bool NI_linkStart(bool host, const char* host_ip, const char* room, const char* passkey);
+void NI_linkStop(void);
+
 /* True once after the broker's room locked (too many wrong passkeys). */
 bool NI_roomClosed(void);
 

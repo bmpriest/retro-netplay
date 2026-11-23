@@ -793,6 +793,16 @@ def main_menu() -> bool:
     status = fields(control("status"))
     if status.get("armed") == "1":
         detail = "Hosting" if status.get("role") == "host" else "Joined " + status.get("host", "")
+        # The session link: the other player by name, and whether they are
+        # still there.
+        link, nick = status.get("link", ""), status.get("peer_nick", "")
+        if link in ("connected", "lost", "left") and nick:
+            state = {"connected": "connected", "left": "left the session"}.get(link, "reconnecting")
+            if status.get("role") == "host":
+                detail += f" · Guest: {nick} - {state}"
+            else:
+                detail = f"Joined {nick} · Host: {state}"
+        rtt = status.get("link_rtt_ms", "0") if link == "connected" else ""
         if status.get("cable", "off") != "off":
             detail += " · USB cable " + status["cable"]
         rows = [("session", "Session status", detail, ""),
@@ -814,7 +824,11 @@ def main_menu() -> bool:
         attempt("Netplay", "Ending session", "end")
     elif key == "session":
         guests = status.get("guests", "0")
-        message("Session", detail + (f" · {guests} guest(s)" if status.get("role") == "host" else ""))
+        text = detail + (f" · {guests} guest(s)" if status.get("role") == "host" and not status.get("peer_nick") else "")
+        if rtt:
+            route = {"lan": "Local", "direct": "Direct", "relay": "Relayed"}.get(status.get("link_route", ""), "")
+            text += f" · {route} connection, {rtt} ms" if route else f" · {rtt} ms"
+        message("Session", text)
     return True
 
 

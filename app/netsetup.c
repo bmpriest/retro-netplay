@@ -1,4 +1,5 @@
 #include "netsetup.h"
+#include "sessionlink.h"
 #include "engines.h"
 #include "usbnet.h"
 
@@ -2695,6 +2696,23 @@ bool NS_sessionInfo(NS_SessionInfo* out) {
 	}
 
 	out->broker_running = broker_pid() != 0;
+
+	/* The session link's view (sessionlink.h), either role. */
+	snprintf(path, sizeof(path), "%s/link.status", ns_state);
+	f = fopen(path, "r");
+	while (f && fgets(line, sizeof(line), f)) {
+		char* nl = strpbrk(line, "\r\n");
+		if (nl) *nl = '\0';
+		char* value = strchr(line, '=');
+		if (!value) continue;
+		*value++ = '\0';
+		if (!strcmp(line, "link")) snprintf(out->link, sizeof(out->link), "%s", value);
+		else if (!strcmp(line, "peer_nick")) snprintf(out->peer_nick, sizeof(out->peer_nick), "%s", value);
+		else if (!strcmp(line, "route")) snprintf(out->link_route, sizeof(out->link_route), "%s", value);
+		else if (!strcmp(line, "rtt_ms")) out->link_rtt_ms = atoi(value);
+	}
+	if (f) fclose(f);
+
 	if (out->role != NS_ROLE_HOST || !out->broker_running) return true;
 
 	snprintf(path, sizeof(path), "%s/broker.status", ns_state);
@@ -2898,11 +2916,39 @@ bool NS_guestAgentStart(void) {
 /* The guest agent: runs for a guest's session and ends it when the host says
  * the session is over. Exits on its own once the session is gone some other
  * way. A second agent for the same session finds the port taken and leaves. */
+static volatile bool agent_host_ended;
+void (*NS_guestAgentBeforeEnd)(void);
+
+void NS_guestAgentHostEnded(void) { agent_host_ended = true; }
+
+/* The host ended the session: this device's end of it. */
+static void agent_end_session(void) {
+	if (NS_guestAgentBeforeEnd) NS_guestAgentBeforeEnd();
+	/* After an ad hoc session the host's network is going away with it:
+	 * put the station network back now rather than after the watchdog's
+	 * strikes, and before ending the session, whose own restore only runs
+	 * while the host's network is still there. */
+	char record[512];
+	snprintf(record, sizeof(record), "%s/wifi_restore", ns_state);
+	if (file_exists(record)) NS_wifiRestore();
+	NS_endSession();
+}
+
 int NS_guestAgentRun(void) {
 	NS_SessionInfo s;
 	if (!NS_sessionInfo(&s) || s.role != NS_ROLE_CLIENT) return 1;
 	struct in_addr host;
-	if (inet_pton(AF_INET, s.host, &host) != 1) { ns_log("guest agent: no host address\n"); return 1; }
+	if (inet_pton(AF_INET, s.host, &host) != 1) {
+		/* An internet session: no address to listen to, only the session
+		 * link (the broker's --guest runs it beside us). */
+		ns_log("guest agent: no host address - the session link carries the end\n");
+		while (NS_isArmed() && !agent_host_ended) usleep(500 * 1000);
+		if (agent_host_ended) {
+			ns_log("guest agent: the host ended the session (link)\n");
+			agent_end_session();
+		}
+		return 0;
+	}
 
 	int fd = socket(AF_INET, SOCK_DGRAM, 0);
 	if (fd < 0) return 1;
@@ -2939,6 +2985,13 @@ int NS_guestAgentRun(void) {
 		struct pollfd p[2] = { { .fd = fd, .events = POLLIN }, { .fd = invites, .events = POLLIN } };
 		int ready = poll(p, invites >= 0 ? 2 : 1, 1000);
 		if (!NS_isArmed()) { ns_log("guest agent: session ended here - exiting\n"); break; }
+		if (agent_host_ended) {
+			ns_log("guest agent: the host ended the session (link)\n");
+			close(fd);
+			fd = -1;
+			agent_end_session();
+			break;
+		}
 		if (invites >= 0 && (p[1].revents & POLLIN)) NS_inviteTick();
 		if (ready <= 0 || !(p[0].revents & POLLIN)) continue;
 
@@ -2958,14 +3011,7 @@ int NS_guestAgentRun(void) {
 		/* Free the port before the slow part, for the next session's agent. */
 		close(fd);
 		fd = -1;
-		/* After an ad hoc session the host's network is going away with it:
-		 * put the station network back now rather than after the watchdog's
-		 * strikes, and before ending the session, whose own restore only runs
-		 * while the host's network is still there. */
-		char record[512];
-		snprintf(record, sizeof(record), "%s/wifi_restore", ns_state);
-		if (file_exists(record)) NS_wifiRestore();
-		NS_endSession();
+		agent_end_session();
 		break;
 	}
 	if (fd >= 0) close(fd);
@@ -3028,7 +3074,9 @@ static bool invite_from_peer(const NS_SessionInfo* s, const struct in_addr* from
 	return dot && strcmp(ip, mine) && !strncmp(ip, mine, (size_t)(dot - mine) + 1);
 }
 
-static void invite_run_handler(char* const fields[4]) {
+/* fields: system, rom, core, nick, and the session link's nonce ("" from
+ * the old datagrams, which take no answer back). */
+static void invite_run_handler(char* const fields[5]) {
 	char script[512];
 	snprintf(script, sizeof(script), "%s/launcher/invite.sh", ns_pak);
 	if (access(script, R_OK) != 0) { ns_log("invitations: no %s on this firmware\n", script); return; }
@@ -3041,7 +3089,7 @@ static void invite_run_handler(char* const fields[4]) {
 	for (int fd = STDERR_FILENO + 1; fd < max_fd; fd++) close(fd);
 	setenv("SDCARD_PATH", ns_sd, 1);
 	setenv("PLATFORM", ns_platform, 1);
-	execl("/bin/sh", "sh", script, "receive", fields[0], fields[1], fields[2], fields[3], (char*)NULL);
+	execl("/bin/sh", "sh", script, "receive", fields[0], fields[1], fields[2], fields[3], fields[4], (char*)NULL);
 	_exit(127);
 }
 
@@ -3075,8 +3123,13 @@ void NS_inviteTick(void) {
 		snprintf(invite_seen[invite_seen_next], sizeof(invite_seen[0]), "%s", field[1]);
 		invite_seen_next = (invite_seen_next + 1) % 8;
 		ns_log("invitation from %s: %s with %s\n", field[5], field[3], field[4]);
-		invite_run_handler((char* const[]){ field[2], field[3], field[4], field[5] });
+		invite_run_handler((char* const[]){ field[2], field[3], field[4], field[5], "" });
 	}
+}
+
+void NS_inviteRun(const char* system, const char* rom, const char* core, const char* nick, const char* nonce) {
+	if (strstr(rom, "..")) return;
+	invite_run_handler((char* const[]){ (char*)system, (char*)rom, (char*)core, (char*)nick, (char*)nonce });
 }
 
 static void invite_send_to(int fd, const char* ip, const char* msg, size_t len) {
@@ -3531,6 +3584,15 @@ bool NS_arm(NS_Role role, const char* peer_ip, char* err, int errlen) {
 
 void NS_disarm(void) {
 	char cmd[1200];
+	/* The session link first: the only way an internet guest hears it, and
+	 * a LAN guest's agent acknowledges it there. The old datagrams follow
+	 * for a guest from before the link (they are acted on once). */
+	NS_SessionInfo s;
+	if (NS_sessionInfo(&s) && s.role == NS_ROLE_HOST && s.broker_running) {
+		char reply[32] = "";
+		SL_request(ns_state, "END", reply, sizeof(reply), 2500);
+		ns_log("session end over the link: %s\n", reply[0] ? reply : "no answer");
+	}
 	notify_guests_session_end();
 	NS_brokerStop();
 	NS_announceStop();

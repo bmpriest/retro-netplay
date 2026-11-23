@@ -3,6 +3,7 @@
  */
 #include "internet.h"
 #include "netsetup.h"
+#include "sessionlink.h"
 #include "../shim/inet.h"
 #include "../shim/pipe.h"
 
@@ -82,8 +83,13 @@ static void* serve_loop(void* arg) {
 			break;
 		}
 		if (fd < 0) { if (serving) sleep(1); continue; }
-		NS_compatServeFd(fd, "internet guest");
-		close(fd);
+		/* One room serves both: a guest arming (its core manifest first) and,
+		 * after it, the guest's agent holding the session link. */
+		if (SL_isLink(fd, 5000)) SL_attach(fd);
+		else {
+			NS_compatServeFd(fd, "internet guest");
+			close(fd);
+		}
 		Inet_disconnect();
 	}
 	Inet_shutdown();
@@ -109,6 +115,74 @@ bool NI_serveStart(const char* room, const char* passkey) {
 void NI_serveStop(void) {
 	if (!serve_started) return;
 	serving = false;
+	SL_stop();   /* lets a link the loop is holding go */
 	pthread_join(serve_thread, NULL);
 	serve_started = false;
+}
+
+/* ---- The session link's connection (sessionlink.h) ----
+ * The host's broker on a LAN waits for its guest's agent on SL_LAN_PORT; a
+ * guest's agent calls its host - plain on a LAN, through the room on the
+ * internet - and calls again whenever the link drops, for the whole session.
+ * (An internet host serves the link from serve_loop, on its room.) */
+static volatile bool linking;
+static pthread_t link_thread;
+static bool link_started, link_host, link_internet;
+
+static void* link_loop(void* arg) {
+	(void)arg;
+	while (linking) {
+		int fd = Inet_connect(link_host, SL_LAN_PORT, NULL, &linking);
+		if (fd < 0) {
+			/* A host's wait simply ends empty; a guest calls again shortly.
+			 * Over the internet each call is a rendezvous join: not too often. */
+			int tenths = link_host ? 0 : link_internet ? 50 : 20;
+			for (int i = 0; i < tenths && linking; i++) usleep(100 * 1000);
+			continue;
+		}
+		if (link_host) {
+			if (SL_isLink(fd, 5000)) SL_attach(fd);
+			else close(fd);
+		} else if (SL_sayLink(fd)) SL_attach(fd);
+		else close(fd);
+		Inet_disconnect();
+		for (int i = 0; i < 10 && linking && !link_host; i++) usleep(100 * 1000);
+	}
+	Inet_shutdown();
+	return NULL;
+}
+
+bool NI_linkStart(bool host, const char* host_ip, const char* room, const char* passkey) {
+	if (link_started) return true;
+	link_host = host;
+	link_internet = !host && room && room[0] && passkey && passkey[0];
+	if (link_internet) {
+		if (!NS_settings()->rendezvous[0]) return false;
+		configure(room, passkey, "0");
+	} else {
+		Inet_configure("transport", "enet");
+		Inet_configure("inet_plain", "1");
+		char v[64];
+		if (host) {
+			snprintf(v, sizeof(v), "%d", SL_LAN_PORT);
+			Inet_configure("inet_port", v);
+		} else {
+			if (!host_ip || !host_ip[0]) return false;
+			snprintf(v, sizeof(v), "%s:%d", host_ip, SL_LAN_PORT);
+			Inet_configure("inet_peer", v);
+		}
+	}
+	if (!Inet_enabled()) return false;
+	linking = true;
+	if (pthread_create(&link_thread, NULL, link_loop, NULL) != 0) { linking = false; return false; }
+	link_started = true;
+	return true;
+}
+
+void NI_linkStop(void) {
+	if (!link_started) return;
+	linking = false;
+	SL_stop();
+	pthread_join(link_thread, NULL);
+	link_started = false;
 }

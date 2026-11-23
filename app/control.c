@@ -491,6 +491,10 @@ static void ctl_print_status(void) {
 	printf("network=%s\nhost=%s\nbroker=%d\nguests=%d\n",
 	       si.network[0] ? si.network : "wifi", si.host,
 	       si.broker_running ? 1 : 0, si.guest_count);
+	/* The session link: what the other device is called and whether it is
+	 * still there (link=waiting|connected|lost|left, empty with no daemon). */
+	printf("link=%s\npeer_nick=%s\nlink_route=%s\nlink_rtt_ms=%d\n",
+	       si.link, si.peer_nick, si.link_route, si.link_rtt_ms);
 	for (int i = 0; i < si.guest_count && i < 4; i++)
 		printf("guest%d=%s\n", i, si.guest[i].ip);
 }

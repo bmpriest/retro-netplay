@@ -4353,6 +4353,42 @@ void retro_reset(void) {
 	core.reset();
 }
 
+/* The answer to the invitation this game sent as it opened: the session
+ * link's daemon writes it to invite-result in the state directory
+ * (app/sessionlink.h). Shown in place of the waiting message until the other
+ * player arrives; NULL with no answer newer than this launch. Read at most
+ * once a second. */
+static const char* invite_wait_message(void) {
+	static char msg[96];
+	static struct timeval checked;
+	static time_t launched;
+	if (!launched) launched = time(NULL) - 20;   /* the invitation goes just before the game opens */
+	if (checked.tv_sec && elapsed_ms(&checked) < 1000) return msg[0] ? msg : NULL;
+	gettimeofday(&checked, NULL);
+	msg[0] = '\0';
+	const char* state = getenv("NETPLAY_STATE");
+	if (!state || !state[0]) return NULL;
+	char path[600], line[96], result[16] = "", nick[40] = "";
+	long when = 0;
+	snprintf(path, sizeof(path), "%s/invite-result", state);
+	FILE* f = fopen(path, "r");
+	if (!f) return NULL;
+	while (fgets(line, sizeof(line), f)) {
+		line[strcspn(line, "\r\n")] = '\0';
+		if (!strncmp(line, "result=", 7)) snprintf(result, sizeof(result), "%.15s", line + 7);
+		else if (!strncmp(line, "nick=", 5)) snprintf(nick, sizeof(nick), "%.39s", line + 5);
+		else if (!strncmp(line, "time=", 5)) when = atol(line + 5);
+	}
+	fclose(f);
+	if (when < (long)launched) return NULL;
+	const char* who = nick[0] ? nick : "The other player";
+	if (!strcmp(result, "accepted")) snprintf(msg, sizeof(msg), "%s accepted - waiting for them...", who);
+	else if (!strcmp(result, "declined")) snprintf(msg, sizeof(msg), "%s declined the invitation", who);
+	else if (!strcmp(result, "missing")) snprintf(msg, sizeof(msg), "%s doesn't have this game", who);
+	else if (!strcmp(result, "busy")) snprintf(msg, sizeof(msg), "%s is busy (in a game)", who);
+	return msg[0] ? msg : NULL;
+}
+
 static const char* recovery_status_message(void) {
 	if (recovery_kind == NETLINK_RECOVERY_RESET)
 		return NetLink_getRole() == NETLINK_ROLE_HOST
@@ -5204,9 +5240,11 @@ static bool dual_link_tick(void) {
 	if (peer_pause_tick(dual_frame)) return true;
 	if (!dual_bootstrap_tick()) {
 		if (fe_input_poll) fe_input_poll();
+		const char* invited = NetLink_isConnected() ? NULL : invite_wait_message();
 		present_paused_frame(dual_frame,
 		                     exit_requested ? "Switching to link cable..."
 		                     : dual_failed ? dual_error
+		                     : invited ? invited
 		                     : dual_verdict_agreed ? "Synchronizing linked consoles..."
 		                     : "Starting instanced link...");
 		present_paused_audio();
@@ -6833,8 +6871,9 @@ void retro_run(void) {
 			static unsigned recovery_wait;
 			char failure_message[224];
 			if (recovery_failed) failure_overlay_message(failure_message, sizeof(failure_message));
+			const char* invited = NetLink_isConnected() ? NULL : invite_wait_message();
 			present_paused_frame(recovery_wait++, recovery_failed ? failure_message
-			                     : recovery_status_message());
+			                     : invited ? invited : recovery_status_message());
 			present_paused_audio();
 			return;
 		}

@@ -47,7 +47,7 @@ ifeq (,$(filter $(FIRMWARE),nextui spruce))
 $(error invalid FIRMWARE '$(FIRMWARE)'. Supported: nextui spruce)
 endif
 
-SOURCE   = main.c control.c netsetup.c cableproto.c engines.c hints.c onboarding.c qoi.c nextui/chordcap.c \
+SOURCE   = main.c control.c netsetup.c linkreq.c cableproto.c engines.c hints.c onboarding.c qoi.c nextui/chordcap.c \
            $(COMMON)/api.c $(COMMON)/utils.c $(COMMON)/config.c $(COMMON)/scaler.c \
            $(PLATDIR)/platform.c
 
@@ -61,9 +61,11 @@ INCDIR  += -I$(SDKPREFIX)/include
 endif
 
 # Internet play: the app's join and the broker's serving run over the shim's
-# encrypted transport (inet.c on ENet, sealed by pipe.c). Only these two
-# link it; the quick menu and the cable daemon do not.
-INTERNET_SOURCE = internet.c ../shim/inet.c ../shim/turn.c ../shim/pipe.c ../shim/enet_unix.c \
+# encrypted transport (inet.c on ENet, sealed by pipe.c), and so does the
+# session link both daemons hold (sessionlink.c). Only these link it; the
+# quick menu and the cable daemon do not, and reach the link's daemon through
+# linkreq.c like everything that links netsetup.c.
+INTERNET_SOURCE = internet.c sessionlink.c ../shim/inet.c ../shim/turn.c ../shim/pipe.c ../shim/enet_unix.c \
            ../shim/vendor/monocypher/monocypher.c \
            $(addprefix ../shim/vendor/enet/,callbacks.c compress.c host.c list.c packet.c peer.c protocol.c)
 INCDIR  += -I../shim -I../shim/vendor/enet/include
@@ -71,7 +73,7 @@ SOURCE  += $(INTERNET_SOURCE)
 
 BIN      = ../bin/$(PLATFORM)
 ifeq (spruce,$(FIRMWARE))
-SOURCE   = spruce/engine.c control.c netsetup.c cableproto.c engines.c $(INTERNET_SOURCE)
+SOURCE   = spruce/engine.c control.c netsetup.c linkreq.c cableproto.c engines.c $(INTERNET_SOURCE)
 BIN      = ../bin/spruce/$(SPRUCE_RUNTIME_PLATFORM)
 FIRMWARE_FLAGS = -DNETPLAY_SPRUCE
 endif
@@ -105,18 +107,18 @@ else
 	$(CROSS_COMPILE)gcc $(SOURCE) -o $(PRODUCT) $(CFLAGS) $(LDFLAGS)
 endif
 	@echo "built $(PRODUCT)"
-	$(CROSS_COMPILE)gcc broker.c netsetup.c cableproto.c engines.c $(INTERNET_SOURCE) -o $(BROKER_PRODUCT) $(CFLAGS) $(BROKER_LDFLAGS)
+	$(CROSS_COMPILE)gcc broker.c netsetup.c linkreq.c cableproto.c engines.c $(INTERNET_SOURCE) -o $(BROKER_PRODUCT) $(CFLAGS) $(BROKER_LDFLAGS)
 	@echo "built $(BROKER_PRODUCT)"
 	$(CROSS_COMPILE)gcc wifi-ps.c -o $(WIFIPS_PRODUCT) -O2 -s -Wall -std=gnu99
 	@echo "built $(WIFIPS_PRODUCT)"
 ifeq (nextui,$(FIRMWARE))
 	# Like the broker: netsetup.c's hosting without the frontend. It reads
 	# evdev itself and has Varnish draw, so it links no SDL at all.
-	$(CROSS_COMPILE)gcc nextui/quickmenu.c netsetup.c cableproto.c engines.c -o $(QUICKMENU_PRODUCT) $(CFLAGS) $(BROKER_LDFLAGS)
+	$(CROSS_COMPILE)gcc nextui/quickmenu.c netsetup.c linkreq.c cableproto.c engines.c -o $(QUICKMENU_PRODUCT) $(CFLAGS) $(BROKER_LDFLAGS)
 	@echo "built $(QUICKMENU_PRODUCT)"
 endif
 ifneq (,$(filter $(PLATFORM),tg5040 h700))
-	$(CROSS_COMPILE)gcc usbnet.c cableproto.c brick-power.c netsetup.c \
+	$(CROSS_COMPILE)gcc usbnet.c cableproto.c brick-power.c netsetup.c linkreq.c \
 		-o $(CABLE_PRODUCT) $(CFLAGS) $(BROKER_LDFLAGS) -lpthread
 	@echo "built $(CABLE_PRODUCT)"
 endif

@@ -28,6 +28,9 @@
  *                        the internet ("inet: stun mapped A P")
  *   inet_port=P          local port (default: netlink's port for a host, any
  *                        for a guest)
+ *   inet_plain=1         a LAN session link (app/sessionlink.c): ENet as it
+ *                        is, no rendezvous and no pipe; the host waits for a
+ *                        caller, the guest calls inet_peer. No passkey needed.
  */
 #ifndef NETPLAY_INET_H
 #define NETPLAY_INET_H
@@ -65,6 +68,10 @@ bool Inet_sendDatagram(const void* data, size_t len);
  * session keys. The socket (and its NAT mapping) stays for the next
  * Inet_connect. */
 void Inet_disconnect(void);
+
+/* The connected link's round trip (ENet's mean) and its route: "lan" (plain
+ * mode), "direct", or "relay". False with no peer connected. */
+bool Inet_linkInfo(unsigned* rtt_ms, const char** route);
 
 /* Why the last Inet_connect failed, for the player ("passkey refused", "no
  * host is waiting in that room", ...); empty when it did not say. */
