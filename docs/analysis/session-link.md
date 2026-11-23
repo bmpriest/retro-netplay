@@ -146,12 +146,45 @@ Internet"), wrapping small for a long nickname.
 - The LAN listener takes a link from any device on the network (one at a
   time), as the old invitations took any address on the host's subnet.
 
-## Open (for the end)
+## Decided (2026-11-22, after the device tests)
 
-- spruce has no Host/Join over Internet yet; its screens are new UI.
-- LAN screens keep today's text; whether they should show the link state
-  (connected / round trip) too.
-- The guest's internet headline on two lines (the design's one line does
-  not fit 1024 px in the large font).
-- Wording of the in-game invitation results above, and of the lost state
-  ("Guest: Bea - reconnecting...", "Host: reconnecting...").
+- spruce gets Host and Join over Internet: NextUI's flow in spruce's look
+  (below). Built.
+- LAN screens stay as they are for now; how the link state fits NextUI's
+  screens is still to be worked out (they are getting cramped).
+- The internet guest's two-line headline stays.
+
+## spruce: Host and Join over Internet
+
+- Host > "Host over Internet" opens a room (`ctl host internet`) and shows
+  the code screen: "On the other device: Join over Internet, then enter",
+  ROOM | PASSWORD over the 4 digits and 8 button badges, "Waiting for the
+  other player...". It goes back to the menu by itself once the guest's link
+  is up; until then the session row reads "Hosting over the Internet · Room
+  5598 · waiting for a guest" and VIEW shows the code again.
+- Join is now a list, as NextUI's: Find hosts, Join over USB cable (where
+  there is one), Join over Internet - the code entry: UP/DOWN chooses each
+  room digit and A goes on, then each password button as shown; L deletes,
+  R moves on, START cancels (B, X and the D-pad are password buttons; PyUI
+  reports one button at a time, so not NextUI's START+SELECT).
+- Badges (`glyphs.code_symbol`) are drawn in the theme's badge colours: A B
+  X Y lettered, the D-pad a cross with the pressed arm in ink. All eight are
+  made before a code screen shows: making the first one stalled PyUI long
+  enough to lose a quick press.
+- `ctl status` gives `inet_room` and `inet_passkey` for it.
+- On the H700 (spruce, .44) with a Brick: entered a room from the code
+  screen and joined; hosted one, the Brick joined with the code the screen
+  showed, and the screen gave way to "Guest: Benji - connected".
+
+Seen on the way: with the H700's Wi-Fi poor (pings of 0.2-2 s), three
+joins in a row paired the pipe but ENet never connected, and the host
+locked its room ("aaaaa"): from the host a guest whose confirmation never
+arrives cannot be told from a wrong guess, so a lossy link can use up the
+five attempts. Working as designed, but a real guest on a bad link can lock
+a room in two tries (see Open).
+
+## Open
+
+- Wording of the in-game invitation results and the link states (above).
+- A lossy link can lock a room: each join retries three times, and every
+  new HELLO is a guess as far as the host can know.

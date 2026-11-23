@@ -349,7 +349,9 @@ def attempt(title: str, detail: str, *args: str) -> bool:
     try:
         answer = working(title, detail, lambda: control(*args))
     except Exception as error:
-        message(title, str(error))
+        # A failing command's stdout ends "error <why>": the why is the message.
+        text = str(error)
+        message(title, text[6:] if text.startswith("error ") else text)
         return False
     if answer.startswith("error "):
         message(title, answer[6:])
@@ -450,9 +452,208 @@ def host() -> None:
     if status.get("can_cable") == "1":
         choices.append(("cable", "Host over USB cable",
                         cable_hint(status), ""))
+    choices.append(("internet", "Host over Internet", "Play from anywhere with a room code", ""))
     choice = menu("Host", choices)
-    if choice:
-        attempt("Hosting", "Checking and starting session", "host", choice[0])
+    if not choice:
+        return
+    if choice[0] == "internet":
+        if attempt("Hosting", "Opening a room", "host", "internet"):
+            show_code()
+        return
+    attempt("Hosting", "Checking and starting session", "host", choice[0])
+
+
+# ---- Internet sessions: the room code (NextUI's flow in spruce's look) ----
+# The code is a 4-digit room and an 8-button password (UDLRABXY), made on the
+# host. The host's player reads it out; the guest's enters it.
+ROOM_LEN, CODE_LEN = 4, 12
+
+
+def draw_code(code: list[str], cursor: int, y: int) -> int:
+    """ROOM | PASSWORD over the 4 digits and the 8 button badges, centred, from y.
+    cursor is the slot being entered, -1 for a code only shown. Returns the y below."""
+    from devices.device import Device
+    from display.display import Display
+    from display.font_purpose import FontPurpose
+    from display.render_mode import RenderMode
+    from themes.theme import Theme
+    from . import glyphs
+
+    width = int(Device.get_device().screen_width())
+    b = code_badge_size()
+    gap, sep = max(3, b // 10), b // 3
+    big, small = FontPurpose.DESCRIPTIVE_LIST_TITLE, FontPurpose.DESCRIPTIVE_LIST_DESCRIPTION
+    digit_w = max(int(Display.get_text_dimensions(big, "0")[0]) + 4, b // 2)
+    room_w = ROOM_LEN * digit_w + (ROOM_LEN - 1) * gap
+    pass_w = 8 * b + 7 * gap
+    x0 = (width - (room_w + 2 * sep + pass_w)) // 2
+    xp = x0 + room_w + 2 * sep
+    dim, ink = Theme.text_color(small), Theme.text_color(big)
+    Display.render_text("ROOM", x0 + room_w // 2, y, dim, small, RenderMode.TOP_CENTER_ALIGNED)
+    Display.render_text("PASSWORD", xp + pass_w // 2, y, dim, small, RenderMode.TOP_CENTER_ALIGNED)
+    y += int(Display.get_text_dimensions(small, "ROOM")[1]) + 6
+    for i in range(CODE_LEN):
+        room = i < ROOM_LEN
+        x = x0 + i * (digit_w + gap) if room else xp + (i - ROOM_LEN) * (b + gap)
+        w = digit_w if room else b
+        if code[i]:
+            if room:
+                Display.render_text(code[i], x + w // 2, y + b // 2, ink, big, RenderMode.MIDDLE_CENTER_ALIGNED)
+            else:
+                badge = glyphs.code_symbol(code[i], b)
+                if badge:
+                    Display.render_image(str(badge), x, y)
+                else:
+                    Display.render_text(code[i], x + w // 2, y + b // 2, ink, big, RenderMode.MIDDLE_CENTER_ALIGNED)
+        if cursor >= 0:   # slots being entered are underlined, the cursor's thicker and brighter
+            Display.render_box(ink if i == cursor else dim, x, y + b + 3, w, 4 if i == cursor else 2)
+    Display.render_box(ink, x0 + room_w + sep - 1, y - 2, 2, b + 4)
+    return y + b + 14
+
+
+def code_badge_size() -> int:
+    from devices.device import Device
+    return max(24, int(Device.get_device().screen_height()) // 12)
+
+
+def prepare_code_badges() -> None:
+    """Make all eight badges before a code screen shows: the first one drawn
+    costs PyUI a moment, and a press made meanwhile was lost (2026-11-22)."""
+    from . import glyphs
+    for symbol in "UDLRABXY":
+        glyphs.code_symbol(symbol, code_badge_size())
+
+
+def write_lines(text: str, y: int, purpose=None) -> int:
+    """Wrapped, centred text from y; returns the y below."""
+    from devices.device import Device
+    from display.display import Display
+    from display.font_purpose import FontPurpose
+    from display.render_mode import RenderMode
+    from themes.theme import Theme
+    purpose = purpose or FontPurpose.LIST
+    width = int(Device.get_device().screen_width())
+    step = int(Display.get_text_dimensions(purpose, "Ag")[1]) + 4
+    for line in Display.split_message(text, purpose, clip_to_device_width=True):
+        Display.render_text(line, width // 2, y, Theme.text_color(purpose), purpose, RenderMode.TOP_CENTER_ALIGNED)
+        y += step
+    return y
+
+
+def show_code() -> None:
+    """The host's code until the guest's link is up (NextUI shows it on its main
+    screen); then back to the menu, whose session row has the guest."""
+    global FOOTER_CONTEXT
+    import time
+    from controller.controller import Controller
+    from controller.controller_inputs import ControllerInput
+    from display.display import Display
+    from display.font_purpose import FontPurpose
+    from .buttons import Button
+
+    previous = FOOTER_CONTEXT
+    FOOTER_CONTEXT = lambda: [(Button.B, "BACK")]
+    prepare_code_badges()
+    try:
+        status, checked = {}, 0.0
+        while True:
+            if time.monotonic() - checked >= 1:
+                status, checked = fields(control("status")), time.monotonic()
+                if status.get("armed") != "1" or status.get("link") in ("connected", "lost", "left"):
+                    return
+            room, passkey = status.get("inet_room", ""), status.get("inet_passkey", "")
+            Display.clear("Hosting over the Internet")
+            y = Display.get_top_bar_height() + 16
+            y = write_lines("On the other device: Join over Internet, then enter", y)
+            code = list(room.ljust(ROOM_LEN)[:ROOM_LEN] + passkey.ljust(8)[:8])
+            y = draw_code([c.strip() for c in code], -1, y + 14)
+            write_lines("Waiting for the other player...", y + 6, FontPurpose.DESCRIPTIVE_LIST_DESCRIPTION)
+            Display.present()
+            if not Controller.get_input(timeout=0.25):
+                continue
+            pressed = Controller.last_input()
+            if pressed == ControllerInput.B:
+                return
+            if pressed == ControllerInput.X and attempt("Netplay", "Ending session", "end"):
+                raise SessionEnded()
+    finally:
+        FOOTER_CONTEXT = previous
+
+
+def join_internet() -> None:
+    """Enter the host's code: the room's digits with UP/DOWN (A to the next),
+    then each password button as shown. B, X and the D-pad are password
+    buttons here, so START cancels; L and R move the cursor."""
+    global FOOTER_CONTEXT
+    from controller.controller import Controller
+    from controller.controller_inputs import ControllerInput as CI
+    from display.display import Display
+    from display.font_purpose import FontPurpose
+    from .buttons import Button
+
+    symbols = {CI.DPAD_UP: "U", CI.DPAD_DOWN: "D", CI.DPAD_LEFT: "L", CI.DPAD_RIGHT: "R",
+               CI.A: "A", CI.B: "B", CI.X: "X", CI.Y: "Y"}
+    code, cursor, note = [""] * CODE_LEN, 0, ""
+    previous = FOOTER_CONTEXT
+    FOOTER_CONTEXT = lambda: [(Button.L1, "DELETE"), (Button.R1, "NEXT"), (Button.START, "CANCEL")]
+    prepare_code_badges()
+    try:
+        while True:
+            Display.clear("Join over Internet")
+            y = Display.get_top_bar_height() + 16
+            y = write_lines("Enter the room and password shown on the host's screen.", y)
+            y = write_lines("Room: UP/DOWN chooses each digit, A goes to the next." if cursor < ROOM_LEN
+                            else "Password: press each button as it is shown.",
+                            y + 4, FontPurpose.DESCRIPTIVE_LIST_DESCRIPTION)
+            y = draw_code(code, cursor, y + 14)
+            if note:
+                write_lines(note, y, FontPurpose.DESCRIPTIVE_LIST_DESCRIPTION)
+            Display.present()
+            if not Controller.get_input():
+                continue
+            pressed = Controller.last_input()
+            if pressed is None:
+                continue
+            # A held button repeats; a password press counts once.
+            first = Controller.return_count_of_current_input <= 1
+            complete = False
+            if pressed == CI.START:
+                return
+            if pressed == CI.L1 and first:
+                if cursor > 0 and not (cursor == CODE_LEN - 1 and code[cursor]):
+                    cursor -= 1
+                code[cursor] = ""
+            elif pressed == CI.R1 and first:
+                if cursor < CODE_LEN - 1 and code[cursor]:
+                    cursor += 1
+            elif cursor < ROOM_LEN:
+                digit = code[cursor]
+                if pressed == CI.DPAD_UP:
+                    code[cursor] = "0" if not digit or digit == "9" else str(int(digit) + 1)
+                elif pressed == CI.DPAD_DOWN:
+                    code[cursor] = "9" if not digit or digit == "0" else str(int(digit) - 1)
+                elif pressed == CI.A and first:
+                    code[cursor] = digit or "0"
+                    cursor += 1
+            elif pressed in symbols and first:
+                code[cursor] = symbols[pressed]
+                note = ""
+                if cursor < CODE_LEN - 1:
+                    cursor += 1
+                else:
+                    complete = True
+            if complete:
+                if not all(code):
+                    note = "Fill every slot first."
+                    continue
+                room, passkey = "".join(code[:ROOM_LEN]), "".join(code[ROOM_LEN:])
+                if attempt("Joining", f"Joining room {room}", "join", "internet", room, passkey):
+                    return
+                # Stay to correct it (attempt showed why): the room kept, the password cleared.
+                code[ROOM_LEN:] = [""] * 8
+                cursor = ROOM_LEN
+    finally:
+        FOOTER_CONTEXT = previous
 
 
 def cable_hint(status: dict) -> str:
@@ -462,18 +663,21 @@ def cable_hint(status: dict) -> str:
 
 def join() -> None:
     status = fields(control("status"))
+    rows = [("find", "Find hosts", "WiFi and ad hoc", "")]
     if status.get("can_cable") == "1":
-        choice = menu("Join", [
-            ("find", "Find hosts", "WiFi and ad hoc", ""),
-            ("cable", "Join over USB cable",
-             cable_hint(status) + " Both players choose USB cable.", ""),
-        ])
-        if choice is None:
-            return
-        if choice[0] == "cable":
-            attempt("Joining", "Linking over the USB cable and looking for the host",
-                    "join", "cable", "30")
-            return
+        rows.append(("cable", "Join over USB cable",
+                     cable_hint(status) + " Both players choose USB cable.", ""))
+    rows.append(("internet", "Join over Internet", "Enter the code from the host's screen", ""))
+    choice = menu("Join", rows)
+    if choice is None:
+        return
+    if choice[0] == "internet":
+        join_internet()
+        return
+    if choice[0] == "cable":
+        attempt("Joining", "Linking over the USB cable and looking for the host",
+                "join", "cable", "30")
+        return
     while True:
         if not join_once():
             return
@@ -796,8 +1000,17 @@ def main_menu() -> bool:
         # The session link: the other player by name, and whether they are
         # still there.
         link, nick = status.get("link", ""), status.get("peer_nick", "")
-        if link in ("connected", "lost", "left") and nick:
-            state = {"connected": "connected", "left": "left the session"}.get(link, "reconnecting")
+        room = status.get("inet_room", "")
+        joined = link in ("connected", "lost", "left")
+        state = {"connected": "connected", "left": "left the session"}.get(link, "reconnecting")
+        if room and status.get("role") == "host":
+            detail = f"Hosting over the Internet · Room {room} · " + (
+                f"Guest: {nick or 'guest'} - {state}" if joined else "waiting for a guest")
+        elif room:
+            detail = (f"Joined {nick}'s room {room} over the Internet" if nick
+                      else f"Joined room {room} over the Internet")
+            detail += f" · Host: {state if joined else 'connecting'}"
+        elif joined and nick:
             if status.get("role") == "host":
                 detail += f" · Guest: {nick} - {state}"
             else:
@@ -822,6 +1035,8 @@ def main_menu() -> bool:
     elif key == "config": configuration()
     elif key == "end" and confirm("End session", "Disconnect and restore normal play?"):
         attempt("Netplay", "Ending session", "end")
+    elif key == "session" and room and status.get("role") == "host" and not joined:
+        show_code()
     elif key == "session":
         guests = status.get("guests", "0")
         text = detail + (f" · {guests} guest(s)" if status.get("role") == "host" and not status.get("peer_nick") else "")
