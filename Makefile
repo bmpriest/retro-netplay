@@ -701,7 +701,7 @@ app-spruce:
 dist-spruce: $(foreach p,$(SPRUCE_PLATFORMS),check-shim-$(if $(filter my285,$(p)),my282,$(p)) check-spruce-app-$(p)) check-spruce-cable-tg5040 check-netplay-cores check-udhcpd check-compatibility \
              $(DRASTIC_RADIO)
 	@rm -rf "$(SPRUCE_STAGE)" "$(SPRUCE_ARCHIVE)"
-	@D="$(SPRUCE_STAGE)/App/Netplay"; mkdir -p "$$D/backup" && \
+	@D="$(SPRUCE_STAGE)/App/Netplay"; \
 	launcher/flatten.sh spruce "$$D/launcher" && \
 	mv "$$D/launcher/launch.sh" "$$D/launcher/config.json" "$$D/" && \
 	mv "$$D/launcher/session.conf.example" "$$D/launcher/pak_hints.json" \
@@ -759,6 +759,9 @@ test:
 	@/tmp/netplay-engines-test --matrix | diff -u docs/engine-matrix.md - || { echo "docs/engine-matrix.md is stale: regenerate with --matrix"; exit 1; }
 	@./testing/test-cableproto.sh
 	@./testing/test-brick-cable.sh
+	@sh ./shim/test/regressions.sh
+	@sh ./testing/test-compat-deadline.sh
+	@sh ./testing/test-save-backup.sh
 	@./shim/test/run.sh
 	@./shim/test/link.sh
 	@./shim/test/dual.sh
@@ -818,7 +821,7 @@ dist-complete: dist-full dist-spruce
 
 dist-base: $(BASE_DIST_CHECKS)
 	@rm -rf "$(BASE_STAGE)" "$(BASE_ARCHIVE)"
-	@mkdir -p "$(BASE_STAGE)/$(PAK)/launcher" "$(BASE_STAGE)/$(PAK)/state" "$(BASE_STAGE)/$(PAK)/backup" dist
+	@mkdir -p "$(BASE_STAGE)/$(PAK)/launcher" "$(BASE_STAGE)/$(PAK)/state" dist
 
 	@cp pak.json README.md "$(BASE_STAGE)/$(PAK)/"
 	@git rev-parse HEAD > "$(BASE_STAGE)/$(PAK)/SOURCE_COMMIT"

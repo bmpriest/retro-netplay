@@ -3077,15 +3077,11 @@ static bool desync_recovery_allowed(void) {
  * libretro joypad callback. Continuing solo changes only this emulator process:
  * the durable session and save/persistence restrictions remain in force. */
 static void dual_reset_bootstrap(void);
+static void ra_retry_session(void);
 
 static void retry_failed_session(void) {
 	if (ra_mode) {
-		/* A RetroArch session restarts from its handshake: the host sends a
-		 * fresh SYNC and state to whoever connects. */
-		recovery_failed = 0;
-		recovery_error[0] = '\0';
-		input_stall_since.tv_sec = input_stall_since.tv_usec = 0;
-		shim_log("user chose to wait; RetroArch session continues\n");
+		ra_retry_session();
 		return;
 	}
 	NetLink_stop();
@@ -5830,7 +5826,32 @@ static void ra_start(void) {
 	const char* maxp = getenv("NETPLAY_RA_MAX_PROTOCOL");
 	if (maxp) cfg.max_protocol = (uint32_t)atoi(maxp);
 	if (!RaProto_start(&cfg)) recovery_fail("Could not start RetroArch netplay.");
-	ra_started = 1;
+	else ra_started = 1;
+}
+
+/* A finished client worker cannot reconnect itself. Discard all state from
+ * its handshake before starting another one, including future-dated events. */
+static void ra_retry_session(void) {
+	RaProto_stop();
+	for (int i = 0; i < ra_held_count; i++) RaProto_freeEvent(&ra_held[i]);
+	ra_held_count = 0;
+	ra_started = ra_timeline = ra_link_ready = 0;
+	ra_send_started = ra_playing = ra_peer_playing = 0;
+	ra_peer_paused = ra_need_sync = ra_state_pending = ra_request_outstanding = 0;
+	ra_reset_pending = 0;
+	ra_stall_ticks = ra_behind_ticks = ra_catching_up = 0;
+	ra_next_send = ra_player_from = ra_peer_from = ra_last_stall_frame = 0;
+	ra_devices = 0;
+	ra_peer_until = UINT32_MAX;
+	ra_local_port = 1; ra_remote_port = 0;
+	memset(ra_own_crc, 0, sizeof(ra_own_crc));
+	memset(ra_peer_crc, 0, sizeof(ra_peer_crc));
+	memset(local_inputs, 0, sizeof(local_inputs));
+	recovery_failed = 0;
+	recovery_error[0] = '\0';
+	input_stall_since.tv_sec = input_stall_since.tv_usec = 0;
+	ra_start();
+	shim_log("user chose to retry the RetroArch connection\n");
 }
 
 static void ra_report(void) {
@@ -5913,11 +5934,11 @@ static bool ra_step(bool present) {
 
 static void ra_tick(void) {
 	bool host = NetLink_getRole() == NETLINK_ROLE_HOST;
-	RaProto_markFrame();
-	if (!ra_started) ra_start();
+	if (!ra_started && !recovery_failed) ra_start();
+	if (ra_started) RaProto_markFrame();
 
 	RaProtoEvent ev;
-	while (RaProto_pollEvent(&ev)) ra_handle_event(&ev);
+	while (ra_started && RaProto_pollEvent(&ev)) ra_handle_event(&ev);
 
 	if (recovery_failed) {
 		if (fe_input_poll) fe_input_poll();
