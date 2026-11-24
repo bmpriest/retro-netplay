@@ -183,8 +183,11 @@ arrives cannot be told from a wrong guess, so a lossy link can use up the
 five attempts. Working as designed, but a real guest on a bad link can lock
 a room in two tries (see Open).
 
-## Open
+## Decided (2026-11-23)
 
-- Wording of the in-game invitation results and the link states (above).
-- A lossy link can lock a room: each join retries three times, and every
-  new HELLO is a guess as far as the host can know.
+- The wording of the in-game invitation results and the link states stays as
+  above.
+- A lossy link that locks a room is left as it is: a guest struggling that
+  much to join would not have a playable session.
+
+Tests still outstanding are listed in [upcoming.md](../upcoming.md).

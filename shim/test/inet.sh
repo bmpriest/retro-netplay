@@ -41,6 +41,12 @@ if [ -n "${NETEM:-}" ]; then
 	tc qdisc add dev lo root netem $NETEM || exit 3
 	# NETEM_LATER: the link changes mid-session, NETEM_AT seconds in.
 	[ -n "${NETEM_LATER:-}" ] && ( sleep "${NETEM_AT:-10}"; tc qdisc change dev lo root netem $NETEM_LATER ) &
+	# NETEM_OUTAGE_MS: everything lost for that long, 2 s after the host
+	# connects - a burst no number of redundant copies covers.
+	[ -n "${NETEM_OUTAGE_MS:-}" ] && (
+		t=300; until grep -q 'connected over ENet' "$P_OUT/$P_LABEL-host.log" 2>/dev/null || [ $t -le 0 ]; do sleep 0.1; t=$((t - 1)); done
+		sleep 2; tc qdisc change dev lo root netem loss 100%
+		sleep "$(awk "BEGIN {print $NETEM_OUTAGE_MS / 1000}")"; tc qdisc change dev lo root netem $NETEM ) &
 fi
 printf 'role=host\nport=%s\nmode=%s\ninput_delay=8\ntransport=enet\ninet_passkey=UDLRABXY\ninet_room=4821\n' \
 	"$P_PORT" "${P_MODE:-netplay}" > "$P_OUT/$P_LABEL-host.session"
@@ -67,7 +73,7 @@ pair() { # <label> <guest passkey> <frames> [netem spec]
 	NETEM=${4:-} ${4:+unshare -rn} sh "$OUT/pair.sh"
 	PORT=$((PORT + 2))
 }
-export P_LABEL P_KEY P_FRAMES P_OUT P_SHIM P_PORT P_FRAME_MS NETEM P_MODE P_ENV P_HOST_ENV NETEM_LATER NETEM_AT P_AUTO P_EXTRA P_CORE
+export P_LABEL P_KEY P_FRAMES P_OUT P_SHIM P_PORT P_FRAME_MS NETEM NETEM_OUTAGE_MS P_MODE P_ENV P_HOST_ENV NETEM_LATER NETEM_AT P_AUTO P_EXTRA P_CORE
 
 fail=0
 say() { if [ "$1" -eq 0 ]; then echo "  ok   $2"; else echo "  FAIL $2"; fail=1; fi; }
@@ -215,11 +221,12 @@ say $? "3000 packets each way at once all arrive, with no stalled-write drop"
 # Burst loss, the shape cellular showed: netem's Gilbert model, ~10% lost in
 # runs of ~11 packets, plus 40 ms each way. Bursts longer than the 8 entries
 # each input datagram carries must come back by datagram request, without
-# waiting on ENet's retransmission.
+# waiting on ENet's retransmission. The random bursts alone outlast the 8
+# copies only some runs, so a 200 ms outage 2 s after connect makes sure.
 SPEC="loss gemodel 1% 9% 100% 0% delay 40ms 5ms"
 if command -v unshare >/dev/null && \
    unshare -rn sh -c 'ip link set lo up && tc qdisc add dev lo root netem loss 0% && tc qdisc del dev lo root' 2>/dev/null; then
-	pair burst UDLRABXY "$FRAMES" "$SPEC"
+	NETEM_OUTAGE_MS=200; pair burst UDLRABXY "$FRAMES" "$SPEC"; NETEM_OUTAGE_MS=
 	frames=$(sed -n 's/.*session totals: \([0-9]*\) frames.*/\1/p' "$OUT/burst-host.log" | tail -1)
 	hstalled=$(sed -n 's/.*session totals: [0-9]* frames, stalled \([0-9]*\).*/\1/p' "$OUT/burst-host.log" | tail -1)
 	# Counted from connect: a burst can swallow the first ENet connect, which
@@ -234,8 +241,8 @@ if command -v unshare >/dev/null && \
 	resent=$(cat "$OUT/burst-host.log" "$OUT/burst-client.log" | grep -c 'by datagram on request')
 	reqs=$(cat "$OUT/burst-host.log" "$OUT/burst-client.log" | grep -c 'requested missing input')
 	stalled=$(sed -n 's/.*session totals: [0-9]* frames, stalled \([0-9]*\).*/\1/p' "$OUT/burst-host.log" "$OUT/burst-client.log" | awk '{t+=$1} END {print t+0}')
-	# Needs a burst longer than the 8 copies each datagram carries, which a
-	# session cut short by a late connect may never see.
+	# The outage needs the session still running 2 s after connect, which a
+	# session cut short by a late connect may not be.
 	if [ "$played" -ge $((FRAMES / 2)) ]; then
 		[ "$resent" -gt 0 ]; say $? "lost inputs came back by datagram ($reqs requests, $resent datagram answers, $stalled frames stalled)"
 	else

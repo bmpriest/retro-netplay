@@ -38,6 +38,30 @@ on the A30 and Mini family is untested.
 Shipped in v1.1.0 for Bricks, with H700 as the USB host only
 ([cable.md](cable.md)). Open: other devices as the gadget end.
 
+### Internet play and the session link: tests outstanding
+
+Built and tested on the house Wi-Fi only (two Bricks, a Brick and the spruce
+H700). Not yet tried:
+
+- A real internet session from outside the house (only relay or
+  outside-network runs count as internet tests).
+- A session that goes through the TURN relay; and the Worker's per-host TURN
+  logins once deployed (`METERED_SECRET`), after which `METERED_KEY` is
+  removed and revoked.
+- The session link over ad hoc and the USB cable.
+- A v1.1.0 peer: invitations and the session end falling back to the old
+  datagrams.
+- An invitation sent from spruce, and the inviter's "accepted - waiting for
+  them..." screen (the guest connected before it could show).
+- spruce's internet Host and Join on devices other than the H700, and at
+  screen sizes other than 640x480.
+
+Known limits, left as they are: an internet host serves one connection at a
+time, so a second arming while a guest's link is up gets "no room"; the LAN
+link listener takes a link from any device on the network; a guest on a very
+lossy link can lock a room in about two joins (decided: such a link would not
+play well anyway).
+
 ### Onboarding and RetroArch
 
 First-run onboarding is implemented (`launcher/common/pak_onboarding.json`), including the
