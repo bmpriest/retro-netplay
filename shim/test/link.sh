@@ -1172,12 +1172,13 @@ else
 fi
 
 echo
-echo "== rollback runs fceumm's sound quality Low"
-# High and Very High cost a Brick 5.2 and 7.5 ms a frame against Low's 2.4,
-# which leaves rollback no room to replay. A host asking for rollback runs Low
-# whatever its own setting, and the guest takes it as a host-decided option.
+echo "== every fceumm session runs sound quality Low"
+# High and Very High keep unsaved samples, so a mid-play load parts the
+# devices' states, and they cost a Brick 5.2 and 7.5 ms a frame against Low's
+# 2.4. A host runs Low whatever its own setting, rollback or not, and the guest
+# takes it as a host-decided option.
 PORTFQ=$((PORT + 60))
-printf 'role=host\nport=%s\nmode=netplay\nrollback=1\n'         "$PORTFQ" > "$OUT/hfq.session"
+printf 'role=host\nport=%s\nmode=netplay\n'                    "$PORTFQ" > "$OUT/hfq.session"
 printf 'role=client\nport=%s\npeer=127.0.0.1\nmode=netplay\n' "$PORTFQ" > "$OUT/cfq.session"
 HARNESS_OPTIONS='fceumm_sndquality=High' FAKE_CORE_NAME=FCEUmm HARNESS_EXPECT_CORE_NAME=FCEUmm \
 	FAKE_CORE_REPORT_OPTIONS=fceumm_sndquality NETPLAY_REAL_CORE="$OUT/fake_libretro.so" \
@@ -1190,7 +1191,7 @@ HARNESS_OPTIONS='fceumm_sndquality=Very High' FAKE_CORE_NAME=FCEUmm HARNESS_EXPE
 CFQ=$!
 wait $HFQ 2>/dev/null || true
 wait $CFQ 2>/dev/null || true
-expect "$OUT/hfq.log" "rollback: fceumm sound quality Low" "host with rollback chose Low"
+expect "$OUT/hfq.log" "fceumm sound quality Low for the session" "host without rollback chose Low"
 expect "$OUT/hfq.log" "core:option-load fceumm_sndquality=Low" "host core loaded the game with Low"
 expect "$OUT/cfq.log" "core:option-load fceumm_sndquality=Low" "guest core loaded the game with Low"
 

@@ -1666,14 +1666,18 @@ static void ensure_loaded(void) {
 
 		input_delay = session_input_delay(session);
 		rb_read_session(session);
-		/* fceumm's High and Very High sound take 5.2 and 7.5 ms a frame on a
-		 * Brick against Low's 2.4 (NextUI's FC.pak sets High), which leaves
-		 * rollback no room to replay. Host-decided, so the guest follows. */
-		if (rb_requested && netplay_mode && !ra_mode && core_is_fceumm()) {
+		/* Every fceumm session runs sound quality Low (NextUI's FC.pak sets
+		 * High). High and Very High keep unsaved samples in WaveHi, so any
+		 * state load mid-play (a resync, a reconnect, a rollback) leaves the
+		 * filter accumulators apart and the next whole-state check fails
+		 * (docs/upstream.md). They also take 5.2 and 7.5 ms a frame on a Brick
+		 * against Low's 2.4, which leaves rollback no room to replay.
+		 * Host-decided, so the guest follows; a RetroArch peer keeps its own. */
+		if (netplay_mode && !ra_mode && core_is_fceumm()) {
 			const char* q = current_option_value("fceumm_sndquality");
 			if (!q || strcmp(q, "Low")) {
 				set_option_override("fceumm_sndquality", "Low");
-				shim_log("rollback: fceumm sound quality Low for the session (was %s)\n", q ? q : "not known yet");
+				shim_log("fceumm sound quality Low for the session (was %s)\n", q ? q : "not known yet");
 			}
 		}
 		/* NETPLAY_DUAL_DISABLE is set by the launcher when a previous process of
