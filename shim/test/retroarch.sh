@@ -180,6 +180,11 @@ model_ok hd; say $? "session survives ($(sed -n 's/^model: //p' "$OUT/hd.model")
 say $? "one mismatch, agreement after the state"
 grep -q "RetroArch client asked for a savestate" "$OUT/hd.shim"; say $? "served the client's request"
 
+echo
+echo "== Wait reconnects a client after its RetroArch host disappears"
+python3 -I ra_retry.py "$OUT" "$SHIM" "$MODEL" $((BASE + 6))
+say $? "the same shim process joins a replacement host and agrees on its state"
+
 if [ "$fail" -eq 0 ]; then echo "PASS"; else
 	echo "FAIL"
 	for f in "$OUT"/*.model; do echo "--- $f"; cat "$f"; done
