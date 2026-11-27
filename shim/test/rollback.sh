@@ -24,6 +24,12 @@
 #                second mismatch ends it; lockstep then holds
 #   canon        the same core, loading every frame it saves: no desync
 #   too-large    a state too large to save every frame is never offered
+#   stretch-rare a core whose frame (9 ms) leaves no replay inside the base
+#                budget, guessing wrong a few times a minute: the stretched
+#                budget keeps rollback on
+#   stretch-busy the same core guessing wrong every frame: the stretch goes
+#                off, and with no room left both leave for lockstep, in sync
+#   stretch-none the rare case with the stretch off: it leaves at once
 #   save-fails-host, save-fails-client
 #                one save fails mid-game on that device: it stops and holds
 #                until the resync, both leave for lockstep, and stay in sync
@@ -123,6 +129,13 @@ run canon     1 "$LOCKSTEP_DELAY" "$RB" "$RB" "FAKE_LOAD_RESETS=1 NETPLAY_ROLLBA
 # devices save at different frames for that resync, and unless both save again
 # on the loaded state they run differently afterwards.
 run save-arms 1 "$LOCKSTEP_DELAY" "$RB" "$RB" "FAKE_SAVE_ARMS_AFTER=30 NETPLAY_ROLLBACK_CANON=1 NETPLAY_TEST_LEAVE_AT=600"
+# The replay budget stretches only while late frames are rare.
+# Twice the frames: leaving takes two poor pacing reports (600 frames each).
+SLOW="FAKE_CORE_RUN_US=9000"
+RUN_FRAMES=$((FRAMES * 2)) run stretch-rare 1 "$LOCKSTEP_DELAY" "$RB" "$RB" "$SLOW HARNESS_VARY_EVERY=300"
+RUN_FRAMES=$((FRAMES * 2)) run stretch-busy 1 "$LOCKSTEP_DELAY" "$RB" "$RB" "$SLOW"
+RUN_FRAMES=$((FRAMES * 2)) run stretch-none 1 "$LOCKSTEP_DELAY" "$RB" "$RB" "$SLOW HARNESS_VARY_EVERY=300 NETPLAY_ROLLBACK_STRETCH=0"
+RUN_FRAMES=
 run too-large 0 3 "$RB" "$RB" "FAKE_STATE_PAD=3000000"
 # A save that fails mid-game: the device must stop at once and hold for the
 # resync, not run on unsaved (2026-11-21).
@@ -143,7 +156,7 @@ skipped() { [ -f "$OUT/$1-skipped" ]; }
 
 echo
 printf '%-10s %7s %8s %10s %8s %8s\n' case frames stalled rollbacks in-sync desyncs
-for c in clean lockstep short rollback one-sided inexact canon save-arms too-large save-fails-host save-fails-client; do
+for c in clean lockstep short rollback one-sided inexact canon save-arms stretch-rare stretch-busy stretch-none too-large save-fails-host save-fails-client; do
 	skipped $c && { printf '%-10s %7s\n' $c skipped; continue; }
 	printf '%-10s %7s %8s %10s %8s %8s\n' $c "$(frames_of $c)" "$(stalled_of $c)" \
 		"$(rollbacks_of $c)" "$(count $c 'in sync at frame')" "$(count $c 'DESYNC')"
@@ -189,6 +202,19 @@ if ! skipped inexact; then
 		[ -n "$last" ] && [ "$after" -ge 1 ] && [ "$late" -eq 0 ]
 	else false; fi
 	say $? "save arms the core: after leaving rollback, lockstep stays in sync"
+fi
+
+if ! skipped stretch-rare; then
+	ran stretch-rare && [ "$(count stretch-rare 'rollback ended')" -eq 0 ] && \
+		[ "$(count stretch-rare 'budget back to')" -eq 0 ] && [ "$(rollbacks_of stretch-rare)" -gt 0 ] && \
+		[ "$(count stretch-rare 'in sync at frame')" -ge 3 ] && [ "$(count stretch-rare 'DESYNC')" -eq 0 ]
+	say $? "stretch, rare guesses wrong: rollback stays on, in sync ($(rollbacks_of stretch-rare) rollbacks)"
+	ran stretch-busy && [ "$(count stretch-busy 'budget back to 80%')" -ge 1 ] && \
+		[ "$(count stretch-busy 'rollback ended')" -eq 2 ] && [ "$(count stretch-busy 'DESYNC')" -eq 0 ]
+	say $? "stretch, wrong every frame: budget back to 80%, both leave for lockstep, in sync"
+	ran stretch-none && [ "$(count stretch-none 'no time left in a frame to replay')" -ge 1 ] && \
+		[ "$(count stretch-none 'rollback ended')" -eq 2 ] && [ "$(count stretch-none 'DESYNC')" -eq 0 ]
+	say $? "no stretch: the same core has no room and leaves for lockstep"
 fi
 
 [ "$(count too-large 'rollback not offered: the state is too large')" -eq 2 ] && ran too-large && \

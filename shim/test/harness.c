@@ -147,8 +147,12 @@ static int16_t fe_input_state(unsigned p, unsigned d, unsigned i, unsigned id) {
 		return (int16_t)((b >> id) & 1);
 	}
 	if (getenv("HARNESS_VARY_INPUT")) {
+		/* HARNESS_VARY_EVERY=N: a new input every N reads, not every read -
+		 * guesses then fail only that often. */
 		static int tick = 0;
-		return (int16_t)(buttons + (++tick & 7));
+		const char* every = getenv("HARNESS_VARY_EVERY");
+		int n = every && atoi(every) > 0 ? atoi(every) : 1;
+		return (int16_t)(buttons + ((++tick / n) & 7));
 	}
 	return (int16_t)buttons;
 }

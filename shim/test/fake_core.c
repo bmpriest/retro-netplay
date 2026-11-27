@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <time.h>
 
 #include "libretro.h"
 #ifdef FAKE_DUAL
@@ -222,6 +223,14 @@ void retro_run(void) {
 			report_options("option-update");
 	}
 	state_blob[1]++;
+	/* FAKE_CORE_RUN_US: a frame that costs that much, for the replay budget. */
+	if (getenv("FAKE_CORE_RUN_US")) {
+		struct timespec a, b;
+		long us = atol(getenv("FAKE_CORE_RUN_US"));
+		clock_gettime(CLOCK_MONOTONIC, &a);
+		do clock_gettime(CLOCK_MONOTONIC, &b);
+		while ((b.tv_sec - a.tv_sec) * 1000000L + (b.tv_nsec - a.tv_nsec) / 1000 < us);
+	}
 	if (getenv("FAKE_SAVE_ARMS_AFTER")) {
 		unsigned f = state_frame() + 1;
 		state_blob[12] = (unsigned char)f;

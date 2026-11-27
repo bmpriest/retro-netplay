@@ -385,6 +385,15 @@ static int rb_delay_floor = 2;  /* the session's rollback_delay */
 static int rb_delay_agreed;
 static int rb_window_max = 6;
 static int rb_budget_pct = 80;
+/* The budget a frame may stretch to while that is rare: a rollback beyond the
+ * base budget makes that one frame late, which a player does not notice a few
+ * times a minute but does many times a second. rb_window() uses it while
+ * rb_stretch_on; rb_note_tick() turns it off once frames that ran a rollback
+ * past the base budget pass RB_STRETCH_LATE in one pacing report, and
+ * rb_report() turns it back on after RB_STRETCH_QUIET quiet reports.
+ * rollback_stretch=0 (or anything at or below the base) leaves it off. */
+static int rb_stretch_pct = 150;
+static int rb_stretch_on = 1;
 static int rb_replaying;      /* inside a replayed frame's core.run */
 static int rb_skip_video;     /* this core may skip drawing replayed frames */
 static int rb_host_leave_pending;
@@ -1470,11 +1479,12 @@ static void adopt_measured_delay(int proposed) {
  *                       the transport floor is 3 or less - ad hoc - else 2)
  *   rollback_window=N   most frames to run ahead of the peer's input (1-8)
  *   rollback_budget=P   percent of a frame's time a replay may use
+ *   rollback_stretch=P  percent it may use while late frames are rare (0: off)
  *   rollback_canon=0|1  override the per-core save discipline
  * Environment variables of the same names in capitals, prefixed NETPLAY_,
  * override the file: the host test suites use them. */
 static void rb_read_session(const char* path) {
-	int delay = 0, window = 0, budget = 0;
+	int delay = 0, window = 0, budget = 0, stretch = -1;
 	FILE* f = fopen(path, "r");
 	if (f) {
 		char line[256];
@@ -1484,6 +1494,7 @@ static void rb_read_session(const char* path) {
 			else if (sscanf(line, "rollback_delay=%d", &n) == 1) delay = n;
 			else if (sscanf(line, "rollback_window=%d", &n) == 1) window = n;
 			else if (sscanf(line, "rollback_budget=%d", &n) == 1) budget = n;
+			else if (sscanf(line, "rollback_stretch=%d", &n) == 1) stretch = n;
 			else if (sscanf(line, "rollback_canon=%d", &n) == 1) rb_canon_forced = n != 0;
 		}
 		fclose(f);
@@ -1493,11 +1504,13 @@ static void rb_read_session(const char* path) {
 	if ((e = getenv("NETPLAY_ROLLBACK_DELAY")) && *e) delay = atoi(e);
 	if ((e = getenv("NETPLAY_ROLLBACK_WINDOW")) && *e) window = atoi(e);
 	if ((e = getenv("NETPLAY_ROLLBACK_BUDGET")) && *e) budget = atoi(e);
+	if ((e = getenv("NETPLAY_ROLLBACK_STRETCH")) && *e) stretch = atoi(e);
 	if ((e = getenv("NETPLAY_ROLLBACK_CANON")) && *e) rb_canon_forced = atoi(e) != 0;
 	rb_delay = delay >= 1 && delay <= 8 ? delay : (input_delay <= 3 ? 1 : 2);
 	rb_delay_floor = rb_delay;
 	if (window >= 1 && window <= RB_MAX_WINDOW) rb_window_max = window;
 	if (budget >= 10 && budget <= 200) rb_budget_pct = budget;
+	if (stretch == 0 || (stretch >= 10 && stretch <= 200)) rb_stretch_pct = stretch;
 }
 
 static const char* find_option_override(const char* key) {
@@ -6083,6 +6096,14 @@ static void ra_tick(void) {
  * of frames at about twice rollback's input delay (cellular, 2026-11-17), so
  * rollback at 15% is still the better trade. */
 #define RB_POOR_STALL_PCT_INET 25
+/* Frames in one pacing report (10 s) that may run a rollback past a whole
+ * frame's time before the stretch is turned off - one every second and a
+ * half or so - and the reports in a row with no more rollbacks than that
+ * before it is turned back on. A rollback that runs past the base budget but
+ * still inside the frame is not late: on a Mini Flip one frame of Contra III
+ * replayed takes 15-16.5 ms. */
+#define RB_STRETCH_LATE  6
+#define RB_STRETCH_QUIET 3
 
 static uint8_t* rb_slot[RB_RING];       /* state | save RAM | RTC, before that frame ran */
 static uint32_t rb_slot_frame[RB_RING];
@@ -6108,6 +6129,9 @@ static unsigned rb_poor_reports;
 static int      rb_probed;
 static uint32_t rb_stat_rollbacks, rb_stat_replayed, rb_stat_deepest, rb_stat_predicted;
 static uint32_t rb_stat_holds, rb_stat_tick_max;
+static uint32_t rb_stat_late;           /* frames a rollback made longer than a frame */
+static uint32_t rb_total_late;
+static unsigned rb_stretch_quiet;
 static uint32_t rb_total_rollbacks, rb_total_replayed, rb_total_predicted;
 
 static void rb_average(uint32_t* avg, uint64_t sample) {
@@ -6173,8 +6197,11 @@ static void rb_agree(uint32_t peer_mode) {
 		int theirs = (int)((peer_mode >> 16) & 0xffu);
 		rb_delay_agreed = theirs > rb_delay ? theirs : rb_delay;
 		if (rb_delay_agreed < 1) rb_delay_agreed = 1;
-		shim_log("rollback agreed with the peer: delay %d, window up to %d%s%s\n",
-		         rb_delay_agreed, rb_window_max, rb_canon ? ", loading every frame" : "",
+		shim_log("rollback agreed with the peer: delay %d, window up to %d, budget %d%% "
+		         "(%d%% while late frames are rare)%s%s\n",
+		         rb_delay_agreed, rb_window_max, rb_budget_pct,
+		         rb_stretch_pct > rb_budget_pct ? rb_stretch_pct : rb_budget_pct,
+		         rb_canon ? ", loading every frame" : "",
 		         rb_dual ? ", paired consoles" : "");
 	} else if (live || peer_offers) {
 		shim_log("rollback not used: %s\n",
@@ -6368,8 +6395,9 @@ static void rb_leave(const char* who) {
 	rb_host_leave_pending = 0;
 	rb_broken = 0;
 	shim_log("rollback ended by the %s; continuing in lockstep, delay %d "
-	         "(%u rollbacks, %u frames replayed, %u predicted)\n",
-	         who, input_delay, rb_total_rollbacks, rb_total_replayed, rb_total_predicted);
+	         "(%u rollbacks, %u frames replayed, %u predicted, %u late)\n",
+	         who, input_delay, rb_total_rollbacks, rb_total_replayed, rb_total_predicted,
+	         rb_total_late);
 	show_runtime_notice("Rollback off for this game.");
 }
 
@@ -6432,17 +6460,46 @@ static void rb_break(const char* why) {
 /* How many frames this device may run ahead of the peer's confirmed input:
  * as many as it could replay, with this frame, inside the budgeted share of
  * one frame's time. */
-static int rb_window(void) {
-	if (!rb_us_run) return rb_window_max < 2 ? rb_window_max : 2;
+static long rb_interval_us(void) {
 	double fps = av_fps > 1.0 ? av_fps : 60.0;
-	long interval = (long)(1e6 / fps);
+	return (long)(1e6 / fps);
+}
+
+static int rb_stretching(void) {
+	return rb_stretch_on && rb_stretch_pct > rb_budget_pct;
+}
+
+static int rb_window_at(int budget_pct) {
+	if (!rb_us_run) return rb_window_max < 2 ? rb_window_max : 2;
+	long interval = rb_interval_us();
 	long canon = rb_canon ? (long)rb_us_load : 0;
 	long frame_cost = (long)rb_us_run + (long)rb_us_save + canon;
 	long replay_cost = (long)(rb_us_replay ? rb_us_replay : rb_us_run) + (long)rb_us_save + canon;
-	long left = interval * rb_budget_pct / 100 - frame_cost - (long)rb_us_load;
+	long left = interval * budget_pct / 100 - frame_cost - (long)rb_us_load;
 	if (left <= 0 || replay_cost <= 0) return 0;
 	long w = left / replay_cost;
 	return w > rb_window_max ? rb_window_max : (int)w;
+}
+
+static int rb_window(void) {
+	return rb_window_at(rb_stretching() ? rb_stretch_pct : rb_budget_pct);
+}
+
+/* After each frame: a frame that ran a rollback and took longer than a whole
+ * frame was shown late, which only the stretch allows. More than RB_STRETCH_LATE of them
+ * in one report and the stretch goes off at once, not at the report: late
+ * frames put this device behind, and being behind means more guessing. */
+static void rb_note_tick(uint64_t tick, int rolled_back) {
+	if (!rolled_back || !rb_stretching()) return;
+	if ((long)tick <= rb_interval_us()) return;
+	rb_stat_late++;
+	rb_total_late++;
+	if (rb_stat_late > RB_STRETCH_LATE) {
+		rb_stretch_on = 0;
+		rb_stretch_quiet = 0;
+		shim_log("rollback: budget back to %d%% (%u late frames this report; window %d)\n",
+		         rb_budget_pct, rb_stat_late, rb_window());
+	}
 }
 
 static bool rb_remote_input(uint32_t frame, uint32_t* out) {
@@ -6606,10 +6663,23 @@ static void rb_report(void) {
 	unsigned total = stat_frames + stat_stalls;
 	int window = rb_window();
 	shim_log("rollback: %u rollbacks, %u frames replayed (deepest %u), %u predicted, "
-	         "%u held, window %d, run %u replay %u save %u load %u us, worst tick %u us\n",
+	         "%u held, window %d, run %u replay %u save %u load %u us, worst tick %u us, "
+	         "budget %d%%, %u late\n",
 	         rb_stat_rollbacks, rb_stat_replayed, rb_stat_deepest, rb_stat_predicted,
 	         rb_stat_holds, window, rb_us_run, rb_us_replay, rb_us_save, rb_us_load,
-	         rb_stat_tick_max);
+	         rb_stat_tick_max, rb_stretching() ? rb_stretch_pct : rb_budget_pct, rb_stat_late);
+	/* Off: rollbacks this report at the base budget stand for the late frames
+	 * the stretch would have made. Quiet long enough and it comes back. */
+	if (!rb_stretch_on && rb_stretch_pct > rb_budget_pct) {
+		rb_stretch_quiet = rb_stat_rollbacks <= RB_STRETCH_LATE ? rb_stretch_quiet + 1 : 0;
+		if (rb_stretch_quiet >= RB_STRETCH_QUIET) {
+			rb_stretch_on = 1;
+			rb_stretch_quiet = 0;
+			window = rb_window();
+			shim_log("rollback: budget %d%% again (rollbacks rare for %d reports; window %d)\n",
+			         rb_stretch_pct, RB_STRETCH_QUIET, window);
+		}
+	}
 	unsigned poor = NetLink_isInternet() ? RB_POOR_STALL_PCT_INET : RB_POOR_STALL_PCT;
 	bool waiting = total && stat_stalls * 100u / total >= poor;
 	if (window == 0 || waiting) {
@@ -6620,7 +6690,7 @@ static void rb_report(void) {
 		rb_poor_reports = 0;
 	}
 	rb_stat_rollbacks = rb_stat_replayed = rb_stat_deepest = rb_stat_predicted = 0;
-	rb_stat_holds = rb_stat_tick_max = 0;
+	rb_stat_holds = rb_stat_tick_max = rb_stat_late = 0;
 }
 
 /* One frontend frame of a rollback session, from input sampling to the core
@@ -6699,6 +6769,7 @@ static void rb_frame(void) {
 		return;
 	}
 	uint64_t tick_started = rb_now_us();
+	uint32_t rollbacks_before = rb_stat_rollbacks;
 	uint64_t frontend_us = 0;
 
 	uint32_t target = RB_NOW + (uint32_t)rb_delay_agreed;
@@ -6829,6 +6900,7 @@ static void rb_frame(void) {
 	uint64_t tick = rb_now_us() - tick_started;
 	tick = tick > frontend_us ? tick - frontend_us : 0;
 	if (tick > rb_stat_tick_max) rb_stat_tick_max = (uint32_t)tick;
+	rb_note_tick(tick, rb_stat_rollbacks != rollbacks_before);
 
 	if (rb_dual) { dual_report_pacing(); return; }
 	netplay_reportPacing();
