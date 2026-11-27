@@ -5223,11 +5223,6 @@ bool NS_hotspotActive(void) { return hotspot_running || joined_hotspot; }
  * an option that would fail. Platforms differ here and the answer is not
  * knowable in advance - probe rather than assume. */
 bool NS_canHostAdhoc(void) {
-#ifdef NETPLAY_ONION
-	/* Not offered on Onion yet: its hotspot scripts own hostapd and the
-	 * 8188fu's AP mode is unmeasured. House Wi-Fi only. */
-	return false;
-#endif
 	/* Cached: this is called from render, several times per frame, and the
 	 * uncached version spawns a shell running `iw dev` each time. The set of
 	 * wireless interfaces does not change under us during a session - hostapd

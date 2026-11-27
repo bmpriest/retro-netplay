@@ -296,12 +296,32 @@ static bool keyboard(const char *title, const char *initial, char *out, size_t n
 
 /* ------------------------------------------------------------ host / join */
 
+/* Ad hoc: this device makes the network, so the other player needs no router.
+ * Offered only where the engine finds an AP-capable interface. */
 static void host(void)
 {
-    char *const args[] = {"host", "wifi", NULL};
-    if (attempt("Host", "Checking and starting the session", args))
-        message("Host", "Hosting on this Wi-Fi network. Start a game: the other player joins "
-                        "from their Netplay menu.");
+    static char st[OUT_MAX];
+    char *const sargs[] = {"status", NULL};
+    ask(sargs, st, sizeof st);
+    bool adhoc = false;
+    if (field_on(st, "can_host_adhoc")) {
+        static ListRow rows[4];
+        List list;
+        list_init(&list, rows, 4);
+        list_add(&list, 1, "This Wi-Fi network", NULL, "Both players on the same router");
+        list_add(&list, 2, "Ad hoc network", NULL, "This device makes the network: no router needed");
+        int id = menu("Host", NULL, &list, "{A} Select    {B} Back", BTN_NONE, 0);
+        if (id < 0) return;
+        adhoc = id == 2;
+    }
+    char *const args[] = {"host", adhoc ? "adhoc" : "wifi", NULL};
+    if (!attempt("Host", adhoc ? "Starting the ad hoc network and the session"
+                               : "Checking and starting the session", args))
+        return;
+    message("Host", adhoc ? "Hosting on this device's own network. The other player picks it "
+                            "from Join in their Netplay menu, then you both start the same game."
+                          : "Hosting on this Wi-Fi network. Start a game: the other player joins "
+                            "from their Netplay menu.");
 }
 
 typedef struct {
@@ -357,12 +377,10 @@ static void join(void)
             char desc[LIST_DESC_MAX];
             const char *label = p->nick[0] ? p->nick : p->ssid[0] ? p->ssid : p->ip;
             if (p->hotspot)
-                snprintf(desc, sizeof desc, "%s - ad hoc network, not supported here yet",
-                         p->platform);
+                snprintf(desc, sizeof desc, "%s - ad hoc network %s", p->platform, p->ssid);
             else
                 snprintf(desc, sizeof desc, "%s - %s", p->platform, p->ip);
-            ListRow *r = list_add(&list, i, label, p->protocol == 1 ? "RetroArch" : "Linkplay", desc);
-            if (r && p->hotspot) r->kind = LIST_DISABLED;
+            list_add(&list, i, label, p->protocol == 1 ? "RetroArch" : "Linkplay", desc);
         }
         if (list.selected < 0) {
             if (!confirm("Join", "No hosts found on this network.\n\nLook again?")) return;
@@ -372,7 +390,10 @@ static void join(void)
         if (id == MENU_EXTRA) continue;
         if (id < 0) return;
         Peer *p = &peers[id];
-        char *const jargs[] = {"join-peer", p->ip, p->protocol == 1 ? "retroarch" : "linkplay", NULL};
+        /* An ad hoc host also hands over its network's name and passphrase:
+         * the engine moves this device onto that network first. */
+        char *const jargs[] = {"join-peer", p->ip, p->protocol == 1 ? "retroarch" : "linkplay",
+                               p->hotspot ? p->ssid : NULL, p->hotspot ? p->psk : NULL, NULL};
         if (attempt("Join", "Connecting and checking cores", jargs))
             message("Join", "Joined. Start the same game as the host: Netplay connects when "
                             "both of you are in it.");
