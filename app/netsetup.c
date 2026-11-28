@@ -54,6 +54,17 @@ typedef struct __attribute__((packed)) {
 	char     nick[NS_NICK_LEN];
 } NS_Announce2;
 
+/* Version 3 adds the host's netplay features (shim/netplay_features.h). Sent
+ * as a third packet, after the other two, and it starts with a whole version
+ * 2 packet: a build before it receives into a version 2 buffer, so the
+ * datagram arrives cut to that size and reads as one more version 2 - the
+ * same fields again. A host whose version 3 never arrives is a legacy build.
+ * docs/compatibility.md. */
+typedef struct __attribute__((packed)) {
+	NS_Announce2 v2;
+	uint32_t features;
+} NS_Announce3;
+
 static NS_Protocol arm_protocol = NS_PROTO_LINKPLAY;
 static NS_Protocol announce_protocol = NS_PROTO_LINKPLAY;
 static char announce_nick[NS_NICK_LEN];
@@ -3830,6 +3841,12 @@ void NS_announceTick(void) {
 	a2.protocol = htonl((uint32_t)announce_protocol);
 	snprintf(a2.nick, sizeof(a2.nick), "%s", announce_nick);
 	sendto(announce_fd, &a2, sizeof(a2), 0, (struct sockaddr*)&to, sizeof(to));
+	NS_Announce3 a3;
+	memset(&a3, 0, sizeof(a3));
+	a3.v2 = a2;
+	a3.v2.v1.version = htonl(3);
+	a3.features = htonl(NPF_LOCAL);
+	sendto(announce_fd, &a3, sizeof(a3), 0, (struct sockaddr*)&to, sizeof(to));
 	/* The USB bridge is point to point; broadcast cannot reach its peer. Send
 	 * the same versioned announcements directly when the cable is live. */
 	char cable_ip[NS_IP_LEN];
@@ -3837,6 +3854,7 @@ void NS_announceTick(void) {
 	    inet_pton(AF_INET, cable_ip, &to.sin_addr) == 1) {
 		sendto(announce_fd, &a, sizeof(a), 0, (struct sockaddr*)&to, sizeof(to));
 		sendto(announce_fd, &a2, sizeof(a2), 0, (struct sockaddr*)&to, sizeof(to));
+		sendto(announce_fd, &a3, sizeof(a3), 0, (struct sockaddr*)&to, sizeof(to));
 	}
 
 	gettimeofday(&last_announce, NULL);
@@ -3932,17 +3950,21 @@ int NS_discoverTick(NS_Peer* peers, int max) {
 	if (discover_fd < 0) return count;
 	if (peers == NULL) { count = 0; return 0; }
 
+	NS_Announce3 a3;
 	NS_Announce2 a2;
 	NS_Announce a;
 	struct sockaddr_in from;
 	socklen_t flen = sizeof(from);
 	ssize_t got;
 
-	while ((got = recvfrom(discover_fd, &a2, sizeof(a2), 0, (struct sockaddr*)&from, &flen)) > 0) {
-		if (got != (ssize_t)sizeof(NS_Announce) && got != (ssize_t)sizeof(NS_Announce2)) continue;
+	while ((got = recvfrom(discover_fd, &a3, sizeof(a3), 0, (struct sockaddr*)&from, &flen)) > 0) {
+		if (got != (ssize_t)sizeof(NS_Announce) && got != (ssize_t)sizeof(NS_Announce2) &&
+		    got != (ssize_t)sizeof(NS_Announce3)) continue;
+		a2 = a3.v2;
 		a = a2.v1;
 		if (ntohl(a.magic) != DISCOVERY_MAGIC) continue;
-		bool v2 = got == (ssize_t)sizeof(NS_Announce2) && ntohl(a.version) >= 2;
+		bool v3 = got == (ssize_t)sizeof(NS_Announce3) && ntohl(a.version) >= 3;
+		bool v2 = (got == (ssize_t)sizeof(NS_Announce2) && ntohl(a.version) >= 2) || v3;
 
 		char ip[NS_IP_LEN];
 		inet_ntop(AF_INET, &from.sin_addr, ip, sizeof(ip));
@@ -3953,8 +3975,9 @@ int NS_discoverTick(NS_Peer* peers, int max) {
 		int known = -1;
 		for (int i = 0; i < count; i++)
 			if (!strcmp(peers[i].ip, ip)) { known = i; break; }
-		/* A version 2 packet completes the entry its version 1 twin made. */
+		/* A version 2 or 3 packet completes the entry its version 1 twin made. */
 		if (known >= 0) gettimeofday(&peers[known].seen, NULL);
+		if (known >= 0 && v3) peers[known].features = ntohl(a3.features);
 		if (known >= 0 && v2) {
 			if (cable) {
 				peers[known].cable = true;
@@ -3968,6 +3991,7 @@ int NS_discoverTick(NS_Peer* peers, int max) {
 		}
 		if (known >= 0 || count >= max) continue;
 		memset(&peers[count], 0, sizeof(peers[count]));
+		if (v3) peers[count].features = ntohl(a3.features);
 		if (v2) {
 			peers[count].protocol = ntohl(a2.protocol) == NS_PROTO_RETROARCH
 			                      ? NS_PROTO_RETROARCH : NS_PROTO_LINKPLAY;

@@ -467,7 +467,7 @@ int NC_nudgeMain(void) {
  *   --ctl pak dsperate|drastic install
  *   --ctl set adhoc_switch|compatibility_cores 0|1
  *   --ctl set instanced 0|1|2      paired cores: off, all, selected
- *   --ctl peers [SECONDS]          one tab-separated line per discovered host
+ *   --ctl peers [SECONDS]          one tab-separated line per discovered host (last: its NPF_* features, hex)
  *   --ctl join-peer IP PROTOCOL [SSID PSK]
  *   --ctl checks | cores | settings | off | restore-wifi
  *   --ctl sync                     guest: compare cores and agree armGBA's link
@@ -668,16 +668,16 @@ int NC_ctlMain(int argc, char* argv[]) {
 		NS_discoverStop();
 		int sn = NS_scanAdhoc(scanned, NS_MAX_PEERS);
 		for (int i = 0; i < n; i++)
-			printf("peer\t%s\t%s\t%s\t%d\t%d\t%s\t%s\n", found[i].ip,
+			printf("peer\t%s\t%s\t%s\t%d\t%d\t%s\t%s\t%x\n", found[i].ip,
 			       found[i].nick, found[i].platform, found[i].protocol, found[i].hotspot,
-			       found[i].ssid, found[i].psk);
+			       found[i].ssid, found[i].psk, (unsigned)found[i].features);
 		for (int i = 0; i < sn; i++) {
 			bool duplicate = false;
 			for (int j = 0; j < n; j++)
 				if (found[j].hotspot && !strcmp(found[j].ssid, scanned[i].ssid)) duplicate = true;
 			if (!duplicate)
-				printf("peer\t%s\t%s\t%s\t%d\t%d\t%s\t%s\n", NS_HOTSPOT_HOST_IP,
-				       "", scanned[i].platform, scanned[i].protocol, 1, scanned[i].ssid, scanned[i].psk);
+				printf("peer\t%s\t%s\t%s\t%d\t%d\t%s\t%s\t%x\n", NS_HOTSPOT_HOST_IP,
+				       "", scanned[i].platform, scanned[i].protocol, 1, scanned[i].ssid, scanned[i].psk, 0u);
 		}
 		return 0;
 	}

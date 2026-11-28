@@ -62,13 +62,30 @@ peer's first frame, at most a heartbeat later even from v1.1.0).
 Rollback's own later additions (re-entry, `RB_MODE_REENTER`) are agreed inside
 rollback's identity bits, between builds that both have `NPF_ROLLBACK`.
 
-## Not covered yet
+## The app's own messages
 
-The app's other datagrams - host announcements (55438), session end (55440),
-invitations (55441) - and the internet rendezvous have their own formats and
-fall back by their own rules (an unknown field is ignored). They carry no
-feature bits yet; the next change to one of them that an old build would
-misread should add them there the same way.
+The app announces the same bits outside the game too, so a device can tell
+what a host or a session peer can do before anything is armed:
+
+- **Host announcements** (UDP 55438): a version 3 packet with `features`,
+  sent after the version 1 and 2 packets every time. It starts with a whole
+  version 2 packet, and a build before it receives into a version 2 buffer,
+  so to v1.1.0 it arrives cut to that size and reads as one more version 2 -
+  the same fields again. A host whose version 3 never arrives is a legacy
+  build. `--ctl peers` prints the bits as its last column (`NS_Peer.features`).
+- **The session link** (invitations and the session end between two
+  current builds): `HELLO` carries the bits as its fifth field, and
+  `link.status` shows the peer's as `peer_features=`. A `HELLO` without
+  one is a build from before it. New link messages are gated on these.
+- **The datagram fallbacks** - invitations (`NETPLAY-INVITE 1`, UDP 55441)
+  and the session end (`NETPLAY-END 1`, UDP 55440) - are what v1.1.0
+  speaks. They are frozen: a v1.1.0 receiver takes an invitation of exactly
+  six lines and nothing else, so nothing is added to them. Anything new goes
+  on the session link instead.
+
+The internet rendezvous is only spoken by builds after v1.1.0, and has no
+bits yet; the first change to it an older build would misread adds them
+the same way.
 
 ## Tests
 
@@ -82,3 +99,7 @@ misread should add them there the same way.
   make it announce fewer (`shim/test/adapt.sh` uses it for a legacy guest).
 - `testing/test-rollback-agree.sh` covers the app's side: rollback only for a
   peer with `NPF_ROLLBACK`.
+- `testing/test-announce-features.sh`: a legacy host's two announcements give
+  no bits, a current host's three give `NPF_LOCAL`, and the version 3 packet
+  cut to a version 2 buffer (as v1.1.0 receives it) reads as that version 2.
+- `shim/test/session-link.sh`: both sides of a link see each other's bits.

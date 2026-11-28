@@ -9,6 +9,7 @@
 #define _GNU_SOURCE
 #include "sessionlink.h"
 #include "../shim/inet.h"
+#include "../shim/netplay_features.h"
 
 #include <errno.h>
 #include <stdarg.h>
@@ -50,6 +51,10 @@ static struct {
 	bool ever;                 /* a link has been up this session */
 	bool peer_left;            /* the guest ended its session (LEFT) */
 	char peer_nick[32];
+	/* The peer's NPF_* bits from its HELLO's fifth field; a HELLO without
+	 * one is a build from before it (none). New messages on the link are
+	 * gated on these, as the shim's are (docs/compatibility.md). */
+	uint32_t peer_features;
 	char rbuf[4096];
 	size_t rlen;
 
@@ -122,9 +127,9 @@ static void status_text(char* out, size_t n) {
 	unsigned rtt = 0;
 	const char* route = "";
 	bool up = sl.fd >= 0 && Inet_linkInfo(&rtt, &route);
-	snprintf(out, n, "link=%s\npeer_nick=%s\nroute=%s\nrtt_ms=%u\n",
+	snprintf(out, n, "link=%s\npeer_nick=%s\nroute=%s\nrtt_ms=%u\npeer_features=%x\n",
 	         sl.peer_left ? "left" : up ? "connected" : sl.ever ? "lost" : "waiting",
-	         sl.peer_nick, up ? route : "", up ? rtt : 0);
+	         sl.peer_nick, up ? route : "", up ? rtt : 0, up ? (unsigned)sl.peer_features : 0u);
 }
 
 static void write_status(bool force) {
@@ -188,7 +193,8 @@ static void peer_line(char* line) {
 	int n = split(line, f, 8);
 	if (!strcmp(f[0], "HELLO") && n >= 4) {
 		snprintf(sl.peer_nick, sizeof(sl.peer_nick), "%s", f[3]);
-		sl_log("peer %s (version %s, %s)\n", f[3], f[1], f[2]);
+		sl.peer_features = n >= 5 ? (uint32_t)strtoul(f[4], NULL, 16) : 0;
+		sl_log("peer %s (version %s, %s, features %08x)\n", f[3], f[1], f[2], sl.peer_features);
 		write_status(true);
 	} else if (!strcmp(f[0], "INVITE") && n >= 6) {
 		char got[64];
@@ -302,7 +308,8 @@ static void* serve(void* arg) {
 		int fd = sl.fd;
 		if (fd >= 0 && !sl.hello_sent) {
 			char hello[96];
-			snprintf(hello, sizeof(hello), "HELLO\t%d\t%s\t%s\n", SL_VERSION, sl.host ? "host" : "guest", sl.nick);
+			snprintf(hello, sizeof(hello), "HELLO\t%d\t%s\t%s\t%x\n", SL_VERSION, sl.host ? "host" : "guest",
+			         sl.nick, (unsigned)NPF_LOCAL);
 			sl.hello_sent = true;
 			if (!link_send(hello)) { detach("could not greet the peer"); fd = -1; }
 		}
@@ -388,6 +395,7 @@ void SL_attach(int fd) {
 	sl.fd = fd;
 	sl.rlen = 0;
 	sl.hello_sent = false;
+	sl.peer_features = 0;
 	sl.ever = true;
 	sl.peer_left = false;
 	sl_log("link up\n");

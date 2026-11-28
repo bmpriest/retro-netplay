@@ -43,6 +43,7 @@ typedef struct {
 	bool    hotspot;                /* host will move to its own network */
 	bool    scanned;                /* found by SSID scan, not by announcement */
 	bool    cable;                  /* announcement arrived from the USB peer */
+	uint32_t features;              /* NPF_* from a version 3 announcement; 0 from a legacy host */
 	struct timeval seen;            /* last announcement (NS_discoverTick expires it) */
 	char    ssid[NS_SSID_LEN];
 	char    psk[NS_PSK_LEN];

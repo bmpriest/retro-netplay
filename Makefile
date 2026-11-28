@@ -762,6 +762,7 @@ test:
 	@sh ./shim/test/regressions.sh
 	@sh ./testing/test-compat-deadline.sh
 	@sh ./testing/test-rollback-agree.sh
+	@./testing/test-announce-features.sh
 	@sh ./testing/test-save-backup.sh
 	@./shim/test/run.sh
 	@./shim/test/link.sh
