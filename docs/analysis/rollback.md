@@ -242,7 +242,10 @@ continue in lockstep at the delay lockstep had negotiated.
 no time to replay is often a passing spell - a burst on the Wi-Fi, a heavy
 scene - so the host starts rollback again: 30 s after the first leave,
 doubling with each one to 5 minutes, at the first pacing report whose
-lockstep stalled less than 5% of frames (`rb_consider_reentry`). It starts a
+lockstep stalled less than the share that makes rollback leave (15%, 25% on
+the internet; `rb_consider_reentry`). Lockstep at its higher delay stalls
+more than rollback on the same link - 6-17% a report at delay 5 against 4-7%
+at 2 on house Wi-Fi - so a first try at 5% never let a Brick pair back in. It starts a
 resync of its own kind (`NETLINK_RECOVERY_SYNC_ROLLBACK`, carrying the delay:
 the agreed one, or more if an internet link has grown since); both sides turn
 rollback on at that barrier, as at the start. The player sees "Rollback off

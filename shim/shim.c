@@ -3380,9 +3380,13 @@ static bool netplay_recovery_tick(void) {
 			}
 			reset_netplay_timeline(recovery_resume_frame);
 			recovery_phase = RECOVERY_HOST_WAIT_ACK;
-			shim_log("authoritative resync %u sent after mismatch at frame %u; "
-			         "resume frame %u\n", recovery_epoch, mismatch_frame,
-			         recovery_resume_frame);
+			if (leave || enter)
+				shim_log("authoritative resync %u sent to %s rollback; resume frame %u\n",
+				         recovery_epoch, leave ? "leave" : "start", recovery_resume_frame);
+			else
+				shim_log("authoritative resync %u sent after mismatch at frame %u; "
+				         "resume frame %u\n", recovery_epoch, mismatch_frame,
+				         recovery_resume_frame);
 			return true;
 		}
 
@@ -6429,7 +6433,7 @@ static void rb_leave(const char* who, int final) {
 	gettimeofday(&rb_left_at, NULL);
 	rb_host_leave_pending = rb_host_leave_final = 0;
 	rb_broken = 0;
-	shim_log("rollback ended by the %s; continuing in lockstep, delay %d%s "
+	shim_log("rollback ended on the %s; continuing in lockstep, delay %d%s "
 	         "(%u rollbacks, %u frames replayed, %u predicted, %u late)\n",
 	         who, input_delay, final ? ", for the rest of the session" : "",
 	         rb_total_rollbacks, rb_total_replayed, rb_total_predicted, rb_total_late);
@@ -6438,12 +6442,16 @@ static void rb_leave(const char* who, int final) {
 
 /* Re-entry. RB_REENTER_MS after the first leave, doubling with each one to
  * RB_REENTER_MAX_MS, the host starts rollback again at a resync barrier if
- * the last pacing report in lockstep stalled less than RB_REENTER_STALL_PCT
- * (a link that would make rollback wait is not one to go back to).
+ * the last pacing report in lockstep stalled less than rollback's own leave
+ * threshold (RB_POOR_STALL_PCT, or _INET). Lockstep runs at the higher delay
+ * and stalls more than rollback on the same link (house Wi-Fi, two Bricks,
+ * 2026-11-28: 6-17% per report in lockstep at delay 5, 4-7% in rollback at
+ * 2), so a link lockstep plays under that threshold is one rollback can
+ * stay on. A leave for no room to replay is the game's cost, not the link's;
+ * the doubling wait is what bounds those.
  * NETPLAY_ROLLBACK_REENTER_MS sets the first wait; 0 turns re-entry off. */
 #define RB_REENTER_MS        30000
 #define RB_REENTER_MAX_MS   300000
-#define RB_REENTER_STALL_PCT 5
 
 static long rb_reenter_wait_ms(void) {
 	static long base = -2;
@@ -6465,7 +6473,8 @@ static void rb_consider_reentry(unsigned stall_pct) {
 		return;
 	long wait = rb_reenter_wait_ms();
 	if (wait < 0 || elapsed_ms(&rb_left_at) < wait) return;
-	if (stall_pct >= RB_REENTER_STALL_PCT) {
+	unsigned poor = NetLink_isInternet() ? RB_POOR_STALL_PCT_INET : RB_POOR_STALL_PCT;
+	if (stall_pct >= poor) {
 		shim_log("rollback: not starting again yet (lockstep stalled %u%%)\n", stall_pct);
 		return;
 	}
@@ -6496,7 +6505,7 @@ static void rb_enter(const char* who, int delay) {
 	if (delay >= 1) rb_delay_agreed = delay;
 	rb_leave_requested = rb_host_leave_pending = rb_host_leave_final = 0;
 	rb_poor_reports = 0;
-	shim_log("rollback started again by the %s: delay %d\n", who, rb_delay_agreed);
+	shim_log("rollback started again on the %s: delay %d\n", who, rb_delay_agreed);
 	show_runtime_notice("Rollback on again.");
 }
 
