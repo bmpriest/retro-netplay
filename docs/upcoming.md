@@ -56,6 +56,21 @@ H700). Not yet tried:
 - spruce's internet Host and Join on devices other than the H700, and at
   screen sizes other than 640x480.
 
+Not yet done:
+
+- A security review of the PAKE: it is a CPace variant with its own hash and
+  encoding, checked against no test vectors, and its session identifier holds
+  only the room number (no purpose or unique session ID).
+- The TURN client takes a matching response without checking its
+  MESSAGE-INTEGRITY (`shim/turn.c`).
+- Fuzzing the hand-written internet parsers (`shim/pipe.c`, the rendezvous
+  line parser, the STUN/TURN attribute walker) in `make test`.
+- NAT testing beyond one carrier and one house network: symmetric NAT and
+  CGNAT, for example in a Linux NAT namespace rig.
+- Keeping the session when the network changes: a re-pair through
+  `Inet_connect` drops the game today, where it could resync as a reconnect
+  does.
+
 Known limits, left as they are: an internet host serves one connection at a
 time, so a second arming while a guest's link is up gets "no room"; the LAN
 link listener takes a link from any device on the network; a guest on a very

@@ -379,6 +379,20 @@ roll back: the other console exists only on the other device.
   have no video scaling or audio output. The window budget excludes the time
   spent in the frontend's callbacks but 80% may still be too generous on a
   device whose frontend is slow; it needs a played session per platform.
+- **No way back in.** Leaving rollback is for the rest of the game
+  (`rb_leave`). The budget stretch makes a slow game shrink its window
+  instead of leaving, but a session that left on stalls or a second mismatch
+  could offer rollback again at a resync barrier after a quiet spell of
+  lockstep.
+- **The delay is set once.** `rb_delay_from_link` takes the median round
+  trip at the handshake and never changes it. It could follow the link the
+  way lockstep's delay does (p90, at an agreed frame), or follow observed
+  input lateness and replay depth.
+- **Equal memory is not equal state.** The checks compare game RAM, which
+  avoids false mismatches from sound buffers and pointers, but CPU
+  registers, mapper state, timers or video state can differ while RAM agrees
+  and show up later. A per-core digest of the deterministic state, or a
+  narrow exclusion of known presentation fields, would close it.
 - **Deciding it for the player.** `rollback=1` is a setting today. It should
   become part of what the devices agree at arm time, like engines, so that it
   is only written when both builds have it.
