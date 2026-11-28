@@ -1852,12 +1852,17 @@ static bool settle_engines(void) {
  * cannot keep up. */
 static bool rollback_chosen;
 static bool rollback_decided;   /* the host's manifest carries rollback_chosen */
+/* The peer's build knows the agreement, and with it the delay switch: both
+ * shims may then change the delay during a LAN game (delay_adapt=1). A
+ * v1.1.0 shim has no delay switch. */
+static bool peer_current;
 
 static void decide_rollback(void) {
 	char v[8];
 	bool peer_knows = peer_link_opts_present &&
 	                  link_opt_value(peer_link_opts, "netplay_rollback", v, sizeof(v)) && !strcmp(v, "1");
 	rollback_chosen = NS_settings()->rollback && peer_knows;
+	peer_current = peer_knows;
 	rollback_decided = true;
 	if (NS_settings()->rollback && !peer_knows)
 		ns_log("rollback: the guest's build predates the agreement; lockstep\n");
@@ -1867,8 +1872,9 @@ static void decide_rollback(void) {
 
 static void accept_host_rollback(void) {
 	char v[8];
-	rollback_chosen = peer_link_opts_present &&
-	                  link_opt_value(peer_link_opts, "rollback_chosen", v, sizeof(v)) && !strcmp(v, "1");
+	peer_current = peer_link_opts_present &&
+	               link_opt_value(peer_link_opts, "rollback_chosen", v, sizeof(v));
+	rollback_chosen = peer_current && !strcmp(v, "1");
 	ns_log("rollback: host chose %s\n", rollback_chosen ? "on" : "off");
 }
 
@@ -1881,8 +1887,8 @@ static bool write_rollback_file(const char* path) {
 	if (!out) { fclose(in); return false; }
 	char line[700];
 	while (fgets(line, sizeof(line), in))
-		if (strncmp(line, "rollback=", 9)) fputs(line, out);
-	fprintf(out, "rollback=%d\n", rollback_chosen ? 1 : 0);
+		if (strncmp(line, "rollback=", 9) && strncmp(line, "delay_adapt=", 12)) fputs(line, out);
+	fprintf(out, "rollback=%d\ndelay_adapt=%d\n", rollback_chosen ? 1 : 0, peer_current ? 1 : 0);
 	fclose(in);
 	if (fclose(out) != 0 || rename(tmp, path) != 0) {
 		remove(tmp);
@@ -2484,7 +2490,7 @@ int NS_compatSyncFd(int fd, char* err, int errlen) {
 	bool peer_force_compatibility = false;
 	uint32_t peer_instanced = 0;
 	engine_choice[0] = engine_hints[0] = '\0';   /* a guest sends no decision */
-	rollback_decided = rollback_chosen = false;
+	rollback_decided = rollback_chosen = peer_current = false;
 	int64_t deadline = core_now_ms() + CORE_IO_MS;
 	if (!send_manifest_to(fd, mine, n, deadline)) {
 		snprintf(err, errlen, "manifest exchange failed");

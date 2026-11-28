@@ -180,6 +180,10 @@
       "on": "Disconnects from connected Wi-Fi to create Ad Hoc Network on quieter channel.",
       "off": "Disconnects from connected Wi-Fi to create Ad Hoc Network on quieter channel."
     },
+    "rollback": {
+      "on": "Experimental: less input lag in shared-screen games when you host.",
+      "off": "Both devices wait for each other's input. Joiners follow the host."
+    },
     "host_protocol": {
       "linkplay": "Host for Netplay devices. Joiners pick the protocol up.",
       "retroarch": "Host for RetroArch netplay (spruce, Onion, muOS...) too."

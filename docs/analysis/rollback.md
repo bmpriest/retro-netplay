@@ -8,7 +8,7 @@ itself when the guess was wrong. This is the evaluation of how to get it, what
 was built on `feat/rollback`, and what the devices and cores allow.
 
 Status: implemented in the shim, off by default (`rollback=1` in the session;
-`netplay.elf --ctl set rollback 1` on the host), covered by
+Settings > Rollback on the host, or `netplay.elf --ctl set rollback 1`), covered by
 `shim/test/rollback.sh`, and run between two Bricks over house WiFi and over
 TURN on the A30 and Mini Flip. Not yet tried through the full UI path.
 
@@ -240,24 +240,45 @@ continue in lockstep at the delay lockstep had negotiated.
 
 **A leave for pacing is for now** (2026-11-28). Waiting on the peer or having
 no time to replay is often a passing spell - a burst on the Wi-Fi, a heavy
-scene - so the host starts rollback again: 30 s after the first leave,
-doubling with each one to 5 minutes, at the first pacing report whose
-lockstep stalled less than the share that makes rollback leave (15%, 25% on
-the internet; `rb_consider_reentry`). Lockstep at its higher delay stalls
-more than rollback on the same link - 6-17% a report at delay 5 against 4-7%
-at 2 on house Wi-Fi - so a first try at 5% never let a Brick pair back in. It starts a
-resync of its own kind (`NETLINK_RECOVERY_SYNC_ROLLBACK`, carrying the delay:
-the agreed one, or more if an internet link has grown since); both sides turn
-rollback on at that barrier, as at the start. The player sees "Rollback off
-for now." and then "Rollback on again." A mismatch or a failed save is a
-leave for good ("Rollback off for this game."): the guest marks its request
-final (`RB_RESYNC_FINAL`) and the host passes that on in the leave. A
-reconnect keeps a session that left for now able to start again; one that
-left for good no longer offers. Both builds must offer re-entry
-(`RB_MODE_REENTER` in the session identity); with an older peer every leave
-is for good, as before. Paired consoles (Gambatte Dual) leave by a delay
-switch, not a resync, and do not come back yet. `NETPLAY_ROLLBACK_REENTER_MS`
-sets the first wait (0: never); `shim/test/rollback.sh` "reenter".
+scene - so the host starts rollback again: no sooner than 30 s after the
+first leave, doubling with each one to 5 minutes, and then only at a pacing
+report that says rollback would have kept up (`rb_consider_reentry`).
+
+Lockstep's own stall share cannot say that. It runs at the higher delay, and
+on house Wi-Fi stalls 6-17% of every report at delay 5 where rollback at 2
+stalls 4-7%; a first rule (re-enter under 5% lockstep stalls) never let a
+Brick pair back in, and a second (under 15%) passed nearly every report. So
+lockstep measures what rollback needs instead: how late each frame's input
+from the peer came, against the frame it is for. One that arrived m frames
+early was `input_delay - m` frames in transit; one lockstep waited w frames
+for, `input_delay + w`. Rollback at delay d with window W holds for each
+frame past d + W, so those excess frames over the report's frames are the
+share rollback would have stalled; it starts again when that is under half
+its leave threshold (7%, 12% on the internet), so a link that only just
+passes is not one it leaves again at once. This is the host's side of the
+link; a lockstep wait also stops the peer and makes its next inputs later
+still, so the estimate errs high. The log gives both numbers: "it would have
+stalled N%, lockstep M%, latest input K frames".
+
+No time to replay is the device's cost, not the link's, and lockstep cannot
+measure it. The guest marks such a request (`RB_RESYNC_CPU`); the host counts
+both devices' and makes the second one final.
+
+It starts a resync of its own kind (`NETLINK_RECOVERY_SYNC_ROLLBACK`,
+carrying the delay: the agreed one, or more if an internet link has grown
+since); both sides turn rollback on at that barrier, as at the start. The
+player sees "Rollback off for now." and then "Rollback on again." A mismatch
+or a failed save is a leave for good ("Rollback off for this game."): the
+guest marks its request final (`RB_RESYNC_FINAL`) and the host passes that
+on in the leave. A reconnect keeps a session that left for now able to start
+again; one that left for good no longer offers. Both builds must offer
+re-entry (`RB_MODE_REENTER` in the session identity); with an older peer
+every leave is for good, as before. Paired consoles (Gambatte Dual) leave by
+a delay switch, not a resync, and do not come back yet.
+`NETPLAY_ROLLBACK_REENTER_MS` sets the first wait (0: never). On the Bricks
+over house Wi-Fi, a forced leave came back 36 s later and stayed in sync.
+`shim/test/rollback.sh`: "reenter", "reenter-slow" (a link rollback cannot
+cover stays in lockstep), "reenter-cpu" (the second such leave is final).
 
 A failed save, load or replay stops the device at once (`rb_break`): it runs
 no further frame and holds the picture ("Resynchronizing...") until the
@@ -419,9 +440,9 @@ roll back: the other console exists only on the other device.
   registers, mapper state, timers or video state can differ while RAM agrees
   and show up later. A per-core digest of the deterministic state, or a
   narrow exclusion of known presentation fields, would close it.
-- **A menu row.** The host decides at arm time (above), but the setting is
-  still only reachable by `--ctl`; NextUI's, spruce's and Onion's settings
-  need a row for it.
+- **A menu row on Onion.** NextUI's and spruce's Settings have "Rollback"
+  after Hybrid Network Traffic (the host's setting decides); Onion's app is
+  on `cfw/onion`.
 - **32-bit devices.** The A30 and Minis run these cores slower; the window
   will often be 0 or 1 there. Nothing breaks - the window is per device - but
   whether delay 2 with a window of 1 beats lockstep at 5 on those needs

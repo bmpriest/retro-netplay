@@ -768,6 +768,7 @@ test:
 	@./shim/test/dual.sh
 	@./shim/test/retroarch.sh
 	@./shim/test/rollback.sh
+	@./shim/test/adapt.sh
 	@./shim/test/romscan.sh
 	@./shim/test/pipe.sh
 	@./shim/test/inet.sh

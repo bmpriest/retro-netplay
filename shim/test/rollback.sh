@@ -35,6 +35,11 @@
 #                until the resync, both leave for lockstep, and stay in sync
 #   reenter      a leave for pacing is for now: after the re-entry wait the
 #                host starts rollback again at a resync, both run it, in sync
+#   reenter-slow the same leave on a link rollback cannot cover (100 ms each
+#                way, a window of 2): lockstep's measured lateness keeps it off
+#   reenter-cpu  two leaves for no time to replay: the first comes back, the
+#                second is for good (frame 2800: the resyncs jump the frame
+#                count by about 500 each, and re-entry lands near 2300)
 #
 # The inexact and save-fails cases run with a short re-entry wait too: a
 # mismatch or a failed save is a leave for good, so rollback stays off.
@@ -123,11 +128,13 @@ run lockstep  1 "$LOCKSTEP_DELAY" "" "" ""
 run short     1 2 "" "" ""
 run rollback  1 "$LOCKSTEP_DELAY" "$RB" "$RB" ""
 run one-sided 0 3 "$RB" "" ""
-# Twice the frames: rollback ends near frame 1700 here, and the claim below
-# needs a check after that; at the default length whether one landed before
-# the run stopped was luck ("0 checks", three times on 2026-11-17).
+# Three times the frames: rollback ends near frame 1700 here, and the claim
+# below needs a check after that; at the default length whether one landed
+# before the run stopped was luck ("0 checks", three times on 2026-11-17), and
+# at twice it still was when the second mismatch came late (frame 3300 of
+# about 3500, twice on 2026-11-28).
 REENTER_SOON="NETPLAY_ROLLBACK_REENTER_MS=2000"
-RUN_FRAMES=$((FRAMES * 2)) run inexact 1 "$LOCKSTEP_DELAY" "$RB" "$RB" "FAKE_LOAD_RESETS=1 $REENTER_SOON"
+RUN_FRAMES=$((FRAMES * 3)) run inexact 1 "$LOCKSTEP_DELAY" "$RB" "$RB" "FAKE_LOAD_RESETS=1 $REENTER_SOON"
 RUN_FRAMES=
 run canon     1 "$LOCKSTEP_DELAY" "$RB" "$RB" "FAKE_LOAD_RESETS=1 NETPLAY_ROLLBACK_CANON=1"
 # A core whose save arms something the state does not carry (picodrive's idle
@@ -150,7 +157,15 @@ for side in host client; do
 done
 # Leaves at frame 400 as pacing would, then rollback comes back.
 RUN_FRAMES=$((FRAMES * 2)) run reenter 1 "$LOCKSTEP_DELAY" "$RB" "$RB" "NETPLAY_TEST_LEAVE_AT=400 $REENTER_SOON"
+RUN_FRAMES=$((FRAMES * 2)) run reenter-cpu 1 "$LOCKSTEP_DELAY" "$RB" "$RB" "NETPLAY_TEST_LEAVE_AT=400,2800 NETPLAY_TEST_LEAVE_CPU=1 $REENTER_SOON"
 RUN_FRAMES=
+SLOW_RB="${RB}rollback_window=2
+"
+saved="$DELAY_MS $JITTER_MS $LOSS"
+DELAY_MS=100 JITTER_MS=5 LOSS=0
+RUN_FRAMES=$((FRAMES * 2)) run reenter-slow 1 20 "$SLOW_RB" "$SLOW_RB" "NETPLAY_TEST_LEAVE_AT=400 $REENTER_SOON"
+RUN_FRAMES=
+set -- $saved; DELAY_MS=$1 JITTER_MS=$2 LOSS=$3
 
 both() { cat "$OUT/$1-host.log" "$OUT/$1-client.log" 2>/dev/null; }
 count() { both "$1" | grep -c "$2"; }
@@ -165,7 +180,7 @@ skipped() { [ -f "$OUT/$1-skipped" ]; }
 
 echo
 printf '%-10s %7s %8s %10s %8s %8s\n' case frames stalled rollbacks in-sync desyncs
-for c in clean lockstep short rollback one-sided inexact canon save-arms stretch-rare stretch-busy stretch-none too-large save-fails-host save-fails-client reenter; do
+for c in clean lockstep short rollback one-sided inexact canon save-arms stretch-rare stretch-busy stretch-none too-large save-fails-host save-fails-client reenter reenter-cpu reenter-slow; do
 	skipped $c && { printf '%-10s %7s\n' $c skipped; continue; }
 	printf '%-10s %7s %8s %10s %8s %8s\n' $c "$(frames_of $c)" "$(stalled_of $c)" \
 		"$(rollbacks_of $c)" "$(count $c 'in sync at frame')" "$(count $c 'DESYNC')"
@@ -252,6 +267,22 @@ if ! skipped reenter; then
 		[ "$(count reenter 'rollback started again')" -eq 2 ] && [ -n "$last" ] && \
 		[ "$after" -ge 1 ] && [ "$replayed" -gt 0 ] && [ "$(count reenter 'DESYNC')" -eq 0 ]
 	say $? "a leave for pacing: rollback starts again on both, replays and stays in sync ($after checks, $replayed rollbacks after)"
+fi
+
+if ! skipped reenter-cpu; then
+	ran reenter-cpu && [ "$(count reenter-cpu 'rollback ended')" -eq 4 ] && \
+		[ "$(count reenter-cpu 'rollback started again')" -eq 2 ] && \
+		[ "$(count reenter-cpu 'for the rest of the session')" -eq 2 ] && \
+		[ "$(count reenter-cpu 'no time to replay again')" -eq 1 ] && [ "$(count reenter-cpu 'DESYNC')" -eq 0 ]
+	say $? "no time to replay: rollback comes back once, the second leave is for good, in sync"
+fi
+
+if ! skipped reenter-slow; then
+	ran reenter-slow && [ "$(count reenter-slow 'rollback ended')" -eq 2 ] && \
+		[ "$(count reenter-slow 'started again')" -eq 0 ] && \
+		[ "$(count reenter-slow 'not starting again yet')" -ge 2 ] && \
+		[ "$(count reenter-slow 'for the rest of the session')" -eq 0 ] && [ "$(count reenter-slow 'DESYNC')" -eq 0 ]
+	say $? "a link rollback cannot cover: it stays in lockstep, in sync ($(count reenter-slow 'not starting again yet') reports said why)"
 fi
 
 [ "$fail" -eq 0 ] && echo PASS || echo FAIL

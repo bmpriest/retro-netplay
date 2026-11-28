@@ -722,6 +722,8 @@ def settings() -> None:
              "RetroArch" if values.get("host_protocol") == "retroarch" else "Linkplay"),
             ("hybrid_network", "Hybrid Network Traffic", "UDP inputs and hashes; applies to the next session",
              "On" if values.get("hybrid_network", "1") == "1" else "Off"),
+            ("rollback", "Rollback", "Experimental: less input lag; the host decides",
+             "On" if values.get("rollback") == "1" else "Off"),
             ("compatibility_cores", "Compatibility cores", "Use matched cores when builds differ",
              "On" if values.get("compatibility_cores") == "1" else "Off"),
             ("disable_powersave", "Disable Wi-Fi Power Saving", "May improve connection timing",

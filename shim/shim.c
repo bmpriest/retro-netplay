@@ -379,6 +379,10 @@ static int      input_scheduled;
  * only sent to a host that offered re-entry. */
 #define RB_RESYNC_LEAVE 0x80000000u
 #define RB_RESYNC_FINAL 0x40000000u
+/* ...because it had no time left in a frame to replay (the device's cost,
+ * not the link's): the host makes the second such leave final. */
+#define RB_RESYNC_CPU   0x20000000u
+#define RB_CPU_LEAVES_FINAL 2     /* leaves for no time to replay before they are final */
 static int rb_requested;      /* session asked for it */
 static int rb_offer;          /* this device can do it for this core */
 static int rb_agreed;         /* and so can the peer, the same way */
@@ -406,6 +410,8 @@ static int rb_replaying;      /* inside a replayed frame's core.run */
 static int rb_skip_video;     /* this core may skip drawing replayed frames */
 static int rb_host_leave_pending;
 static int rb_host_leave_final;
+static int rb_host_leave_cpu;
+static unsigned rb_cpu_leaves;        /* leaves for no time to replay, either device's */
 static int rb_host_enter_pending;
 static unsigned rb_leaves;            /* this session's leaves, for the re-entry backoff */
 static struct timeval rb_left_at;
@@ -419,6 +425,9 @@ static void rb_leave(const char* who, int final);
 static void rb_enter(const char* who, int delay);
 static int rb_reentry_delay(void);
 static void rb_consider_reentry(unsigned stall_pct);
+static void rb_note_lockstep_lateness(uint32_t frame);
+static void rb_note_lockstep_ran(uint32_t frame, unsigned waited);
+static int rb_window(void);
 static uint32_t rb_resync_frame(uint32_t frame);
 static void rb_report(void);
 static void rb_read_session(const char* path);
@@ -1370,6 +1379,12 @@ static bool relaxed_identity(void) {
 
 /* The session's own delay when auto: the app's floor for the transport. */
 static int input_delay_floor;
+/* LAN: both builds change the delay during play (delay_adapt=1, which the
+ * app writes after the core exchange when the peer's build knows it; a
+ * v1.1.0 shim has no delay switch and would leave the host waiting at the
+ * switch frame). Internet sessions always do: no older build plays them. */
+static int session_delay_adapt;
+static bool delay_adapts(void) { return NetLink_isInternet() || session_delay_adapt; }
 
 static int session_input_delay(const char* path) {
 	FILE* f = fopen(path, "r");
@@ -1381,6 +1396,8 @@ static int session_input_delay(const char* path) {
 		if (sscanf(line, "input_delay=%d", &n) == 1 && n >= 1 && n <= 20) {
 			v = n;
 			input_delay_pinned = 1;
+		} else if (!strncmp(line, "delay_adapt=", 12)) {
+			session_delay_adapt = line[12] == '1';
 		} else if (!strncmp(line, "input_delay_auto=1", 18)) {
 			/* Negotiate, but keep the number above as the fallback for a link
 			 * that never answers a probe - the app picks it from the transport
@@ -3346,9 +3363,17 @@ static bool netplay_recovery_tick(void) {
 			 * starts it again, the same way (rb_consider_reentry). */
 			bool leave = rb_host_leave_pending || (mismatch_frame & RB_RESYNC_LEAVE);
 			bool final = rb_host_leave_final || (mismatch_frame & RB_RESYNC_FINAL);
-			mismatch_frame &= ~(RB_RESYNC_LEAVE | RB_RESYNC_FINAL);
-			rb_host_leave_pending = rb_host_leave_final = 0;
+			bool cpu = rb_host_leave_cpu || (mismatch_frame & RB_RESYNC_CPU);
+			mismatch_frame &= ~(RB_RESYNC_LEAVE | RB_RESYNC_FINAL | RB_RESYNC_CPU);
+			rb_host_leave_pending = rb_host_leave_final = rb_host_leave_cpu = 0;
 			if (leave && !rb_active) leave = false;
+			/* No time to replay is the game's cost on one of the devices,
+			 * which lockstep cannot measure: one more try, then for good. */
+			if (leave && cpu && ++rb_cpu_leaves >= RB_CPU_LEAVES_FINAL && !final) {
+				final = true;
+				shim_log("rollback: no time to replay again (%u times); not starting it again\n",
+				         rb_cpu_leaves);
+			}
 			bool enter = rb_host_enter_pending && !leave && !rb_active && rb_demoted;
 			rb_host_enter_pending = 0;
 			int enter_delay = enter ? rb_reentry_delay() : 0;
@@ -3486,10 +3511,13 @@ static bool netplay_recovery_tick(void) {
 // fps well under the core's own rate means this device cannot keep up, while a
 // high stall share with healthy fps means we are waiting on the peer. Both feel
 // like "lag" and the fixes are opposite.
-/* Internet sessions: the host re-judges the delay during play and changes it
- * at a resync barrier when the link has moved by enough to be worth the
- * hitch a resync costs - down 2 frames or more, or up 3 - at most every
- * DELAY_ADAPT_MIN_MS, from the 90th percentile of ~6 s of round trips. */
+/* The host re-judges the delay during play and changes it at a frame both
+ * agree in advance when the link has moved by enough to be worth the hitch -
+ * down 2 frames or more, or up 3 - at most every DELAY_ADAPT_MIN_MS, from
+ * the 90th percentile of ~6 s of round trips (the 95th on LAN). Internet sessions since
+ * 2026-11-17; LAN since 2026-11-28 (delay_adapts), where the handshake still
+ * sizes from the worst round trip and one spike while a guest loaded a
+ * PlayStation disc set delay 11 for a whole game (median 8.4 ms). */
 #define DELAY_ADAPT_MIN_MS  20000
 #define DELAY_ADAPT_SAMPLES 30
 /* The host's judgement of the delay during an internet session, shared by
@@ -3517,9 +3545,14 @@ static int link_delay_proposal(const char* how) {
 	}
 	if (!delay_changed_at.tv_sec) { gettimeofday(&delay_changed_at, NULL); return 0; }
 	if (elapsed_ms(&delay_changed_at) < min_ms) return 0;
+	/* LAN sizes from the 95th percentile, favouring smoothness: at the 90th
+	 * CTR between two Bricks over house Wi-Fi sat at delay 5 with 6-12% of
+	 * frames stalled a report (2026-11-28). Internet keeps the 90th; its
+	 * spikes are rarer and far larger, and the 95th would follow them. */
+	unsigned pct = NetLink_isInternet() ? 90 : 95;
 	uint32_t p90 = 0;
 	unsigned n = 0;
-	if (!NetLink_rttPercentile(90, &p90, &n) || n < DELAY_ADAPT_SAMPLES) return 0;
+	if (!NetLink_rttPercentile(pct, &p90, &n) || n < DELAY_ADAPT_SAMPLES) return 0;
 	int proposed = delay_for_rtt(p90);
 	if (proposed < input_delay_floor) proposed = input_delay_floor;   /* as at the handshake */
 	/* Two reports in a row (~20 s of evidence) must agree on the direction:
@@ -3529,8 +3562,8 @@ static int link_delay_proposal(const char* how) {
 	int dir = proposed <= input_delay - 2 ? -1 : proposed >= input_delay + 3 ? 1 : 0;
 	if (!dir || dir != leaning) { leaning = dir; return 0; }
 	leaning = 0;
-	shim_log("link p90 %u.%ums over %u round trips -> delay %d; changing from %d %s\n",
-	         p90 / 1000, (p90 % 1000) / 100, n, proposed, input_delay, how);
+	shim_log("link p%u %u.%ums over %u round trips -> delay %d; changing from %d %s\n",
+	         pct, p90 / 1000, (p90 % 1000) / 100, n, proposed, input_delay, how);
 	return proposed;
 }
 
@@ -3546,7 +3579,7 @@ static void propose_delay_switch(uint32_t frame) {
 }
 
 static void consider_delay_change(void) {
-	if (!NetLink_isInternet() || input_delay_pinned || rb_active || !netplay_synced ||
+	if (!delay_adapts() || input_delay_pinned || rb_active || !netplay_synced ||
 	    NetLink_getRole() != NETLINK_ROLE_HOST || recovery_phase != RECOVERY_IDLE || dual_switch_state)
 		return;
 	propose_delay_switch(netplay_frame);
@@ -5067,7 +5100,7 @@ static void dual_report_pacing(void) {
 	dual_pair_run_us = 0;
 	dual_pair_run_max_us = 0;
 	stat_since = now;
-	if (NetLink_isInternet() && !input_delay_pinned && NetLink_getRole() == NETLINK_ROLE_HOST &&
+	if (delay_adapts() && !input_delay_pinned && NetLink_getRole() == NETLINK_ROLE_HOST &&
 	    dual_bootstrapped && !dual_switch_state && !rb_active)
 		propose_delay_switch(dual_frame);
 }
@@ -5077,8 +5110,8 @@ static void dual_report_pacing(void) {
  * reached the switch frame without the guest's answer, and running on could
  * leave the two on different delays. */
 static bool delay_switch_tick(uint32_t frame) {
-	/* LAN sessions switch only to leave paired rollback. */
-	if (!NetLink_isInternet() && !(rb_agreed && rb_dual)) return false;
+	/* Sessions that do not adapt switch only to leave paired rollback. */
+	if (!delay_adapts() && !(rb_agreed && rb_dual)) return false;
 	uint32_t f, d;
 	bool ok;
 	if (NetLink_getRole() == NETLINK_ROLE_CLIENT && NetLink_takeDelaySwitch(&f, &d)) {
@@ -6431,7 +6464,7 @@ static void rb_leave(const char* who, int final) {
 	if (final) rb_final = 1;
 	rb_leaves++;
 	gettimeofday(&rb_left_at, NULL);
-	rb_host_leave_pending = rb_host_leave_final = 0;
+	rb_host_leave_pending = rb_host_leave_final = rb_host_leave_cpu = 0;
 	rb_broken = 0;
 	shim_log("rollback ended on the %s; continuing in lockstep, delay %d%s "
 	         "(%u rollbacks, %u frames replayed, %u predicted, %u late)\n",
@@ -6442,16 +6475,31 @@ static void rb_leave(const char* who, int final) {
 
 /* Re-entry. RB_REENTER_MS after the first leave, doubling with each one to
  * RB_REENTER_MAX_MS, the host starts rollback again at a resync barrier if
- * the last pacing report in lockstep stalled less than rollback's own leave
- * threshold (RB_POOR_STALL_PCT, or _INET). Lockstep runs at the higher delay
- * and stalls more than rollback on the same link (house Wi-Fi, two Bricks,
- * 2026-11-28: 6-17% per report in lockstep at delay 5, 4-7% in rollback at
- * 2), so a link lockstep plays under that threshold is one rollback can
- * stay on. A leave for no room to replay is the game's cost, not the link's;
- * the doubling wait is what bounds those.
+ * the last pacing report says rollback would have kept up with the link.
+ *
+ * Lockstep's own stall share does not say that: it runs at the higher delay,
+ * and on house Wi-Fi it stalls 6-17% of every report at delay 5 where
+ * rollback at 2 stalls 4-7% (two Bricks, 2026-11-28). What rollback needs is
+ * each input of the peer's within its delay plus its window, so lockstep
+ * measures that (rb_note_lockstep_lateness): how late each frame's input came
+ * against the frame it is for. One that arrived m frames before it was
+ * needed was input_delay - m frames in transit; one lockstep waited w frames
+ * for, input_delay + w. Rollback at delay d with window W would have held
+ * for each frame past d + W, so those excess frames over the report's frames
+ * is the share rollback would have stalled. It starts again when that is
+ * under half the share that makes it leave (RB_POOR_STALL_PCT, or _INET) -
+ * half, so a link that only just passes is not one it leaves again at once.
+ * The estimate is the host's side of the link; the guest's is the same
+ * link the other way. A lockstep wait also stops the peer, whose next
+ * inputs then come later still, so the estimate errs high, not low.
+ *
+ * A leave for no time to replay is the device's cost, which no link measure
+ * sees: the window is floored at 1 for the estimate, the doubling wait spaces
+ * the tries, and the second such leave is final (RB_CPU_LEAVES_FINAL).
  * NETPLAY_ROLLBACK_REENTER_MS sets the first wait; 0 turns re-entry off. */
 #define RB_REENTER_MS        30000
 #define RB_REENTER_MAX_MS   300000
+#define RB_REENTER_MIN_FRAMES 300
 
 static long rb_reenter_wait_ms(void) {
 	static long base = -2;
@@ -6465,22 +6513,59 @@ static long rb_reenter_wait_ms(void) {
 	return wait < RB_REENTER_MAX_MS ? wait : RB_REENTER_MAX_MS;
 }
 
+/* This report's lockstep frames, as rollback would have seen them. */
+static unsigned rb_ls_frames, rb_ls_excess, rb_ls_worst;
+static int rb_ls_early = -1;   /* the current frame's lateness when it was first tried */
+static uint32_t rb_ls_frame;
+
+/* Lockstep, at a frame's first try: how far the peer's newest input is
+ * behind the one we just sent for frame + input_delay. */
+static void rb_note_lockstep_lateness(uint32_t frame) {
+	if (!rb_demoted || rb_final || rb_active) return;
+	uint32_t newest;
+	if (!NetLink_remoteInputNewest(&newest)) return;
+	int late = (int)(frame + (uint32_t)input_delay - newest);
+	rb_ls_early = late < 0 ? 0 : late;
+	rb_ls_frame = frame;
+}
+
+/* ...and when it ran, after `waited` frames held for that input. */
+static void rb_note_lockstep_ran(uint32_t frame, unsigned waited) {
+	if (!rb_demoted || rb_final || rb_active) return;
+	int late = waited ? input_delay + (int)waited
+	         : (rb_ls_early >= 0 && rb_ls_frame == frame) ? rb_ls_early : -1;
+	rb_ls_early = -1;
+	if (late < 0) return;
+	int window = rb_window();
+	if (window < 1) window = 1;
+	int over = late - (rb_delay_agreed + window);
+	rb_ls_frames++;
+	if (over > 0) rb_ls_excess += (unsigned)over;
+	if ((unsigned)late > rb_ls_worst) rb_ls_worst = (unsigned)late;
+}
+
 /* Host, at a lockstep pacing report. */
 static void rb_consider_reentry(unsigned stall_pct) {
+	unsigned frames = rb_ls_frames, excess = rb_ls_excess, worst = rb_ls_worst;
+	rb_ls_frames = rb_ls_excess = rb_ls_worst = 0;
 	if (NetLink_getRole() != NETLINK_ROLE_HOST || !rb_agreed || !rb_demoted || rb_final ||
 	    !rb_peer_reenter || rb_active || rb_host_enter_pending || !netplay_synced ||
 	    recovery_phase != RECOVERY_IDLE)
 		return;
 	long wait = rb_reenter_wait_ms();
 	if (wait < 0 || elapsed_ms(&rb_left_at) < wait) return;
+	if (frames < RB_REENTER_MIN_FRAMES) return;   /* a short report says little */
+	unsigned would = excess >= frames ? 100u : excess * 100u / frames;
 	unsigned poor = NetLink_isInternet() ? RB_POOR_STALL_PCT_INET : RB_POOR_STALL_PCT;
-	if (stall_pct >= poor) {
-		shim_log("rollback: not starting again yet (lockstep stalled %u%%)\n", stall_pct);
+	if (would * 2 >= poor) {
+		shim_log("rollback: not starting again yet (it would have stalled %u%%; "
+		         "lockstep %u%%, latest input %u frames)\n", would, stall_pct, worst);
 		return;
 	}
 	rb_host_enter_pending = 1;
-	shim_log("rollback: starting again after %ld s in lockstep (leave %u)\n",
-	         elapsed_ms(&rb_left_at) / 1000, rb_leaves);
+	shim_log("rollback: starting again after %ld s in lockstep (leave %u; it would have "
+	         "stalled %u%%, lockstep %u%%, latest input %u frames)\n",
+	         elapsed_ms(&rb_left_at) / 1000, rb_leaves, would, stall_pct, worst);
 }
 
 /* The delay a re-entry runs at: the agreed one, or more if the link has
@@ -6518,7 +6603,7 @@ static uint32_t rb_resync_frame(uint32_t frame) {
 	return frame | RB_RESYNC_LEAVE | (rb_peer_reenter ? RB_RESYNC_FINAL : 0);
 }
 
-static void rb_request_leave(const char* why, int final) {
+static void rb_request_leave(const char* why, int final, int cpu) {
 	if (!rb_active || rb_leave_requested || rb_host_leave_pending) return;
 	if (rb_dual) {
 		/* No state crosses: the host names a frame (rb_propose_leave), and a
@@ -6532,10 +6617,12 @@ static void rb_request_leave(const char* why, int final) {
 	if (NetLink_getRole() == NETLINK_ROLE_HOST) {
 		rb_host_leave_pending = 1;
 		rb_host_leave_final = final;
+		rb_host_leave_cpu = cpu;
 	} else {
 		if (recovery_phase != RECOVERY_IDLE) return;
 		offer_state_basis();
-		uint32_t req = RB_NOW | RB_RESYNC_LEAVE | (final && rb_peer_reenter ? RB_RESYNC_FINAL : 0);
+		uint32_t req = RB_NOW | RB_RESYNC_LEAVE | (final && rb_peer_reenter ? RB_RESYNC_FINAL : 0) |
+		               (cpu && rb_peer_reenter ? RB_RESYNC_CPU : 0);
 		if (!NetLink_requestResync(req)) return;
 		recovery_phase = RECOVERY_CLIENT_WAIT_BEGIN;
 		recovery_clock_start();
@@ -6564,7 +6651,7 @@ static void rb_break(const char* why) {
 		gettimeofday(&rb_broken_since, NULL);
 	}
 	rb_broken = 1;
-	rb_request_leave(why, 1);
+	rb_request_leave(why, 1, 0);
 }
 
 /* How many frames this device may run ahead of the peer's confirmed input:
@@ -6795,7 +6882,7 @@ static void rb_report(void) {
 	if (window == 0 || waiting) {
 		if (++rb_poor_reports >= RB_POOR_REPORTS)
 			rb_request_leave(window == 0 ? "no time left in a frame to replay"
-			                             : "mostly waiting for the other player", 0);
+			                             : "mostly waiting for the other player", 0, window == 0);
 	} else {
 		rb_poor_reports = 0;
 	}
@@ -6853,22 +6940,24 @@ static void rb_frame(void) {
 	 * removed. */
 	if (rb_active && access("/tmp/netplay-test-leave-rollback", F_OK) == 0) {
 		remove("/tmp/netplay-test-leave-rollback");
-		rb_request_leave("test hook", 0);
+		rb_request_leave("test hook", 0, getenv("NETPLAY_TEST_LEAVE_CPU") != NULL);
 	}
-	/* ...or NETPLAY_TEST_LEAVE_AT=FRAME, for the host suites: once, so a
-	 * re-entry after it stays. */
+	/* ...or NETPLAY_TEST_LEAVE_AT=FRAME[,FRAME...], for the host suites:
+	 * each frame once, so a re-entry after it stays. NETPLAY_TEST_LEAVE_CPU
+	 * makes them leaves for no time to replay. */
 	{
-		static int fired;
-		const char* at = getenv("NETPLAY_TEST_LEAVE_AT");
-		if (rb_active && !fired && at && *at && RB_NOW >= (uint32_t)atol(at)) {
-			fired = 1;
-			rb_request_leave("test hook", 0);
+		static const char* next;
+		if (!next) next = getenv("NETPLAY_TEST_LEAVE_AT");
+		if (rb_active && next && *next && RB_NOW >= (uint32_t)atol(next)) {
+			const char* comma = strchr(next, ',');
+			next = comma ? comma + 1 : "";
+			rb_request_leave("test hook", 0, getenv("NETPLAY_TEST_LEAVE_CPU") != NULL);
 		}
 	}
 	if (rb_broken) {
 		/* rb_break: the leave request may not have gone out yet (a guest
 		 * mid-recovery), so keep asking; no frame runs meanwhile. */
-		rb_request_leave("a saved state failed", 1);
+		rb_request_leave("a saved state failed", 1, 0);
 		if (fe_input_poll) fe_input_poll();
 		if (elapsed_ms(&rb_broken_since) > peer_wait_timeout_ms()) {
 			recovery_fail("Rollback could not restore a saved state.");
@@ -7130,6 +7219,7 @@ void retro_run(void) {
 			NetLink_sendInput(target, local);
 			last_scheduled = target;
 			input_scheduled = 1;
+			rb_note_lockstep_lateness(netplay_frame);
 		}
 
 		// Our own input for the current frame was decided INPUT_DELAY frames
@@ -7184,6 +7274,8 @@ void retro_run(void) {
 			return;
 		}
 		input_stall_since.tv_sec = input_stall_since.tv_usec = 0;
+		if (!gap && netplay_frame - timeline_start_frame >= (uint32_t)input_delay)
+			rb_note_lockstep_ran(netplay_frame, stall_run);
 		stall_run = 0;
 
 		int host = (NetLink_getRole() == NETLINK_ROLE_HOST);

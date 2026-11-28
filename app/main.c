@@ -504,7 +504,7 @@ enum { CONF_NICKNAME, CONF_CORES, CONF_SETTINGS, CONF_DEBUG, CONF_OFF };
 /* "Use simple client" (NS_Settings.simple_client) stays hidden: it was planned
  * but never implemented. The setting is still read and written. */
 enum { SET_QUICK_MENU, SET_STATUS_ICON, SET_COMPAT, SET_GAMESWITCHER, SET_POWERSAVE, SET_ADHOC_SWITCH,
-	   SET_HOST_PROTOCOL, SET_HYBRID_NETWORK };
+	   SET_HOST_PROTOCOL, SET_HYBRID_NETWORK, SET_ROLLBACK };
 enum { DEBUG_FORCE_COMPAT, DEBUG_VERBOSE_LOGS, DEBUG_SAVE_BACKUPS, DEBUG_CHECKS, DEBUG_RESTORE_WIFI };
 enum { OPT_DUAL, OPT_INSTANCED, OPT_REMOVE, OPT_PAIRED_MGBA };
 enum { REM_NETPLAY, REM_DEVICE, REM_BACKUP, REM_CANCEL };
@@ -785,6 +785,10 @@ static void build_settings_rows(void) {
 	r = add_row(ROW_VALUE, SET_HYBRID_NETWORK, "Hybrid Network Traffic",
 	            "UDP inputs and hashes with reliable TCP state. Applies to the next session.");
 	snprintf(r->value, sizeof(r->value), "%s", on_off(c->hybrid_network));
+
+	r = add_row(ROW_VALUE, SET_ROLLBACK, "Rollback",
+	            HINT_getf("settings.rollback.%s", c->rollback ? "on" : "off"));
+	snprintf(r->value, sizeof(r->value), "%s", on_off(c->rollback));
 
 	r = add_row(ROW_VALUE, SET_COMPAT, "Use compatibility cores",
 	            HINT_getf("settings.compat.%s", c->compatibility_cores ? "on" : "off"));
@@ -1773,6 +1777,11 @@ static void change_setting(int id, int dir) {
 		break;
 	case SET_HYBRID_NETWORK:
 		c->hybrid_network = !c->hybrid_network;
+		break;
+	case SET_ROLLBACK:
+		/* Read by the next Host's core exchange (decide_rollback); a
+		 * joiner follows its host whatever this says. */
+		c->rollback = !c->rollback;
 		break;
 	case SET_HOST_PROTOCOL:
 		/* Read by the next Host; an armed session keeps its protocol. */
