@@ -2,6 +2,7 @@
 #include "sessionlink.h"
 #include "engines.h"
 #include "usbnet.h"
+#include "netplay_features.h"
 
 #include <limits.h>
 #include <arpa/inet.h>
@@ -1842,39 +1843,41 @@ static bool settle_engines(void) {
 	return ok;
 }
 
+/* The peer's netplay features (shim/netplay_features.h), from the
+ * netplay_features= its manifest carries; a build that sends none is a
+ * legacy one (v1.1.0) and has none. The shims agree the same bits again on
+ * the connection; the app needs them earlier, to decide the session. */
+static uint32_t peer_features(void) {
+	char v[16];
+	if (!peer_link_opts_present || !link_opt_value(peer_link_opts, "netplay_features", v, sizeof(v)))
+		return 0;
+	return (uint32_t)strtoul(v, NULL, 16);
+}
+
 /* Rollback is decided by the host at arm time, like the engines: the guest's
- * own setting does not count. Every build that takes part sends
- * netplay_rollback=1 with its manifest, meaning its shim accepts a session
- * identity with rollback's offer bits. A v1.1.0 shim refuses those ("mode
- * differs"), so rollback is only turned on for a peer that sent it, and a
- * session with an older peer on either side is plain lockstep. The shim still
- * decides per game whether it can afford rollback, and leaves it when it
- * cannot keep up. */
+ * own setting does not count. A v1.1.0 shim refuses a session identity with
+ * rollback's offer bits ("mode differs"), so rollback is only turned on for a
+ * peer with NPF_ROLLBACK, and a session with an older peer on either side is
+ * plain lockstep. The shim still decides per game whether it can afford
+ * rollback, and leaves it when it cannot keep up. */
 static bool rollback_chosen;
 static bool rollback_decided;   /* the host's manifest carries rollback_chosen */
-/* The peer's build knows the agreement, and with it the delay switch: both
- * shims may then change the delay during a LAN game (delay_adapt=1). A
- * v1.1.0 shim has no delay switch. */
-static bool peer_current;
 
 static void decide_rollback(void) {
-	char v[8];
-	bool peer_knows = peer_link_opts_present &&
-	                  link_opt_value(peer_link_opts, "netplay_rollback", v, sizeof(v)) && !strcmp(v, "1");
+	bool peer_knows = (peer_features() & NPF_ROLLBACK) != 0;
 	rollback_chosen = NS_settings()->rollback && peer_knows;
-	peer_current = peer_knows;
 	rollback_decided = true;
 	if (NS_settings()->rollback && !peer_knows)
-		ns_log("rollback: the guest's build predates the agreement; lockstep\n");
+		ns_log("rollback: the guest's build cannot take part (features %08x); lockstep\n",
+		       peer_features());
 	else
 		ns_log("rollback: host chose %s\n", rollback_chosen ? "on" : "off");
 }
 
 static void accept_host_rollback(void) {
 	char v[8];
-	peer_current = peer_link_opts_present &&
-	               link_opt_value(peer_link_opts, "rollback_chosen", v, sizeof(v));
-	rollback_chosen = peer_current && !strcmp(v, "1");
+	rollback_chosen = (peer_features() & NPF_ROLLBACK) && peer_link_opts_present &&
+	                  link_opt_value(peer_link_opts, "rollback_chosen", v, sizeof(v)) && !strcmp(v, "1");
 	ns_log("rollback: host chose %s\n", rollback_chosen ? "on" : "off");
 }
 
@@ -1887,8 +1890,8 @@ static bool write_rollback_file(const char* path) {
 	if (!out) { fclose(in); return false; }
 	char line[700];
 	while (fgets(line, sizeof(line), in))
-		if (strncmp(line, "rollback=", 9) && strncmp(line, "delay_adapt=", 12)) fputs(line, out);
-	fprintf(out, "rollback=%d\ndelay_adapt=%d\n", rollback_chosen ? 1 : 0, peer_current ? 1 : 0);
+		if (strncmp(line, "rollback=", 9)) fputs(line, out);
+	fprintf(out, "rollback=%d\n", rollback_chosen ? 1 : 0);
 	fclose(in);
 	if (fclose(out) != 0 || rename(tmp, path) != 0) {
 		remove(tmp);
@@ -2065,13 +2068,15 @@ static bool send_manifest_to(int fd, NS_CoreInfo* m, int n, int64_t deadline) {
 		if (w > 0 && (size_t)w < sizeof(local_link_opts) - used) used += (size_t)w;
 		else local_link_opts[used] = '\0';
 	}
-	/* The host's rollback_chosen is sent after its decision; a guest's
-	 * manifest goes first and carries only that it knows the agreement. */
+	/* This build's features, always; the host's rollback_chosen after its
+	 * decision (a guest's manifest goes first). */
 	if (rollback_decided)
 		w = snprintf(local_link_opts + used, sizeof(local_link_opts) - used,
-		             "netplay_rollback=1\nrollback_chosen=%d\n", rollback_chosen ? 1 : 0);
+		             "netplay_features=%x\nrollback_chosen=%d\n", (unsigned)NPF_LOCAL,
+		             rollback_chosen ? 1 : 0);
 	else
-		w = snprintf(local_link_opts + used, sizeof(local_link_opts) - used, "netplay_rollback=1\n");
+		w = snprintf(local_link_opts + used, sizeof(local_link_opts) - used,
+		             "netplay_features=%x\n", (unsigned)NPF_LOCAL);
 	if (w <= 0 || (size_t)w >= sizeof(local_link_opts) - used) local_link_opts[used] = '\0';
 	uint32_t hdr[5] = { htonl(CORE_MAGIC), htonl((uint32_t)n),
 	                    htonl(NS_settings()->compatibility_cores ? 1u : 0u),
@@ -2490,7 +2495,7 @@ int NS_compatSyncFd(int fd, char* err, int errlen) {
 	bool peer_force_compatibility = false;
 	uint32_t peer_instanced = 0;
 	engine_choice[0] = engine_hints[0] = '\0';   /* a guest sends no decision */
-	rollback_decided = rollback_chosen = peer_current = false;
+	rollback_decided = rollback_chosen = false;
 	int64_t deadline = core_now_ms() + CORE_IO_MS;
 	if (!send_manifest_to(fd, mine, n, deadline)) {
 		snprintf(err, errlen, "manifest exchange failed");

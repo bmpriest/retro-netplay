@@ -1,8 +1,8 @@
 #!/bin/sh
-# The input delay follows a LAN link during play (delay_adapt=1, which the app
-# writes when both builds have the delay switch): two harnesses with the real
-# shim and the fake core over a loopback shaped by netem, whose shaping
-# changes mid-session.
+# The input delay follows a LAN link during play when both builds have the
+# delay switch (NPF_DELAY_SWITCH): two harnesses with the real shim and the
+# fake core over a loopback shaped by netem, whose shaping changes
+# mid-session.
 #
 #   ./adapt.sh
 #
@@ -11,8 +11,9 @@
 #              round trip, then the host lowers it at a frame both agree
 #   raise      10 ms, then 150 ms: raised the same way; the frames a rise
 #              leaves unscheduled play neutral on both
-#   no-adapt   the lower link without delay_adapt (a v1.1.0 peer): the delay
-#              stays where the handshake put it
+#   no-adapt   the lower link with a guest that sends no features, as v1.1.0
+#              (NETLINK_TEST_FEATURES=legacy): the delay stays where the
+#              handshake put it (compat.sh plays the real v1.1.0)
 # Each must stay in sync with no resync. Skipped where unshare or netem is
 # unavailable.
 
@@ -50,7 +51,6 @@ for role in host client; do
 	{
 		printf 'role=%s\nport=%s\nmode=netplay\ninput_delay=5\ninput_delay_auto=1\n' "$role" "$P_PORT"
 		[ "$role" = client ] && printf 'peer=127.0.0.1\n'
-		printf '%b' "$P_EXTRA"
 	} > "$P_OUT/$P_LABEL-$role.session"
 done
 env NETPLAY_DELAY_ADAPT_MS=3000 HARNESS_BUTTONS=17 FAKE_STATE_INPUTS=1 NETPLAY_REAL_CORE="$P_OUT/fake_libretro.so" \
@@ -58,15 +58,15 @@ env NETPLAY_DELAY_ADAPT_MS=3000 HARNESS_BUTTONS=17 FAKE_STATE_INPUTS=1 NETPLAY_R
 	"$P_OUT/harness" "$P_SHIM" "$P_FRAMES" "$P_FRAME_MS" > "$P_OUT/$P_LABEL-host.log" 2>&1 &
 h=$!
 sleep 0.5
-env NETPLAY_DELAY_ADAPT_MS=3000 HARNESS_BUTTONS=34 FAKE_STATE_INPUTS=1 NETPLAY_REAL_CORE="$P_OUT/fake_libretro.so" \
+env $P_GUEST_ENV NETPLAY_DELAY_ADAPT_MS=3000 HARNESS_BUTTONS=34 FAKE_STATE_INPUTS=1 NETPLAY_REAL_CORE="$P_OUT/fake_libretro.so" \
 	NETPLAY_SESSION="$P_OUT/$P_LABEL-client.session" \
 	"$P_OUT/harness" "$P_SHIM" "$P_FRAMES" "$P_FRAME_MS" > "$P_OUT/$P_LABEL-client.log" 2>&1 &
 c=$!
 wait $h; wait $c
 EOF
 
-pair() { # <label> <first netem> <later netem> <session lines>
-	P_LABEL=$1 NETEM=$2 NETEM_LATER=$3 NETEM_AT=8 P_EXTRA=$4 P_OUT=$OUT P_SHIM=$SHIM P_PORT=$PORT \
+pair() { # <label> <first netem> <later netem> <guest env>
+	P_LABEL=$1 NETEM=$2 NETEM_LATER=$3 NETEM_AT=8 P_GUEST_ENV=$4 P_OUT=$OUT P_SHIM=$SHIM P_PORT=$PORT \
 	P_FRAMES=$FRAMES P_FRAME_MS=$FRAME_MS unshare -rn sh "$OUT/pair.sh"
 	PORT=$((PORT + 2))
 }
@@ -82,7 +82,7 @@ in_sync() {
 
 for dir in lower raise; do
 	if [ $dir = lower ]; then first="delay 150ms" later="delay 10ms"; else first="delay 10ms" later="delay 150ms"; fi
-	pair $dir "$first" "$later" 'delay_adapt=1\n'
+	pair $dir "$first" "$later" ''
 	hs=$(switch_of $dir-host) gs=$(switch_of $dir-client)
 	from=$(echo "$hs" | cut -d' ' -f1) to=$(echo "$hs" | cut -d' ' -f2)
 	moved=1
@@ -96,11 +96,13 @@ for dir in lower raise; do
 	say $? "and kept playing in sync at delay ${to:-?} with no resync"
 done
 
-pair no-adapt "delay 150ms" "delay 10ms" ''
+pair no-adapt "delay 150ms" "delay 10ms" 'NETLINK_TEST_FEATURES=legacy'
 start=$(sed -n 's/.*agreed input delay \([0-9]*\).*/\1/p' "$OUT/no-adapt-host.log" | head -1)
 [ -z "$(switch_of no-adapt-host)" ] && [ -n "$start" ] && in_sync no-adapt &&
 	grep -q "pacing:.*delay $start\$" "$OUT/no-adapt-client.log"
-say $? "without delay_adapt the delay stays at the handshake's ${start:-?}, in sync"
+say $? "with a legacy guest the delay stays at the handshake's ${start:-?}, in sync"
+grep -q 'peer features 00000000, a legacy build' "$OUT/no-adapt-host.log"
+say $? "and the host saw a legacy build"
 
 [ "$fail" -eq 0 ] && echo PASS || echo FAIL
 exit $fail

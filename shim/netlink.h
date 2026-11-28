@@ -100,6 +100,11 @@ bool NetLink_rttStats(uint32_t* median_us, uint32_t* max_us, unsigned* samples);
 bool NetLink_rttPercentile(unsigned pct, uint32_t* us, unsigned* samples);
 /* This session runs over the internet transport (transport=enet). */
 bool NetLink_isInternet(void);
+/* Netplay features (netplay_features.h) on this connection: known from the
+ * peer's first frame; a feature is agreed when both builds have it, and until
+ * the peer's are known, or with a legacy peer, none is. */
+bool NetLink_peerFeaturesKnown(void);
+bool NetLink_featureAgreed(uint32_t feature);
 /* Internet sessions change their input delay at an agreed frame, with no
  * state load: the host proposes {frame, delay} ahead of time, the guest
  * accepts only if it has not reached that frame, and the host does not run

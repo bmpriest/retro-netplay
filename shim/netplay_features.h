@@ -1,0 +1,55 @@
+/*
+ * Netplay features: what a build can do beyond the netlink protocol it
+ * speaks, so a newer build can play with an older one.
+ *
+ * NETLINK_PROTOCOL (netlink.c) is the floor: two builds whose protocol
+ * numbers differ refuse each other at the hello. v1.1.0 speaks protocol 18,
+ * as every build since does, so raising it would end play with every v1.1.0
+ * device. Everything added since is a feature instead: one bit each, sent
+ * right after the hello (CMD_FEATURES) and in the app's core exchange
+ * (netplay_features=). A side uses a feature only when both sides have it.
+ * A build that sends neither is a legacy build (no bits): v1.1.0.
+ *
+ * The rules:
+ *   - A new message, a new datagram shape, a new meaning for an existing
+ *     field, or anything a legacy peer would refuse, misread or wait forever
+ *     for is a feature. A change only one side sees is not.
+ *   - Bits are never reused or renumbered. A feature that is retired keeps
+ *     its bit, marked retired, and newer builds stop setting it.
+ *   - A bit says the build can; whether a session uses it is decided where
+ *     it always was (the host's settings, the core, the link).
+ *   - Only when an old release no longer has to be supported does
+ *     NETLINK_PROTOCOL go up, and then the features every supported build
+ *     has can become plain protocol.
+ *
+ * docs/compatibility.md has the table of releases and their features.
+ */
+#ifndef NETPLAY_FEATURES_H
+#define NETPLAY_FEATURES_H
+
+#include <stdint.h>
+
+enum {
+	/* The first release after v1.1.0. */
+	/* CMD_DELAY_SWITCH/_ACK on any transport: the host changes the input
+	 * delay during play at a frame both agree. A legacy guest never answers,
+	 * and the host would wait at the switch frame for good. */
+	NPF_DELAY_SWITCH    = 1u << 0,
+	/* Accepts input and hash datagrams carrying up to 8 entries
+	 * (UDP_REDUNDANCY_MAX). A legacy build drops any datagram with more
+	 * than 3, so every input sent to it that way would be lost. */
+	NPF_UDP_REDUNDANCY8 = 1u << 1,
+	/* Answers CMD_RTT_PROBE sent as a datagram, beside the stream copy. A
+	 * legacy build drops those, which costs nothing, but there is no point
+	 * sending them. */
+	NPF_RTT_DATAGRAM    = 1u << 2,
+	/* Accepts a session identity with rollback's offer bits (RB_MODE_*): a
+	 * legacy shim refuses any mode but 1 ("mode differs"). The re-entry
+	 * bits inside rollback are agreed there, between rollback builds. */
+	NPF_ROLLBACK        = 1u << 3,
+};
+
+/* Everything this build has. */
+#define NPF_LOCAL (NPF_DELAY_SWITCH | NPF_UDP_REDUNDANCY8 | NPF_RTT_DATAGRAM | NPF_ROLLBACK)
+
+#endif

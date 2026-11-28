@@ -13,7 +13,7 @@ Settings > Rollback on the host, or `netplay.elf --ctl set rollback 1`), covered
 TURN on the A30 and Mini Flip. Not yet tried through the full UI path.
 
 The host decides it at arm time, in the core exchange, as it decides engines:
-each build that knows the agreement sends `netplay_rollback=1` with its
+each build with `NPF_ROLLBACK` says so in its `netplay_features=` with its
 manifest, and the host sends back `rollback_chosen=` (its own setting, and only
 for a guest that sent the flag); both write `rollback=` into the session. A
 v1.1.0 shim refuses a peer whose session identity carries rollback's offer

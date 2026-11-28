@@ -425,8 +425,9 @@ fi
 
 echo
 echo "== losing every copy of one input is recovered by retransmit request"
-# Drop the client's first three UDP datagrams. Frame N rides in datagrams
-# N, N+1, N+2 and in no others, so one frame is lost outright - redundancy
+# Drop the client's first eight UDP datagrams. Between two current builds
+# frame N rides in datagrams N to N+7 (NPF_UDP_REDUNDANCY8; three with a
+# legacy peer) and in no others, so one frame is lost outright - redundancy
 # cannot cover it. The host must ask for it again (CMD_INPUT_REQUEST) and
 # the client must resend it from the inputs it still holds.
 PORT51=$((PORT + 22))
@@ -437,7 +438,7 @@ HARNESS_BUTTONS=17 NETPLAY_REAL_CORE="$OUT/fake_libretro.so" NETPLAY_SESSION="$O
 	"$OUT/harness" "$SHIM" 400 10 > "$OUT/h51.log" 2>&1 &
 H51=$!
 sleep 0.5
-NETLINK_TEST_DROP_FIRST_UDP=3 HARNESS_BUTTONS=34 NETPLAY_REAL_CORE="$OUT/fake_libretro.so" \
+NETLINK_TEST_DROP_FIRST_UDP=8 HARNESS_BUTTONS=34 NETPLAY_REAL_CORE="$OUT/fake_libretro.so" \
 	NETPLAY_SESSION="$OUT/c51.session" "$OUT/harness" "$SHIM" 400 10 > "$OUT/c51.log" 2>&1 &
 C51=$!
 wait $H51 2>/dev/null || true

@@ -47,6 +47,7 @@
 #include "gpsp_games.h"
 #include <zlib.h>
 #include "netlink.h"
+#include "netplay_features.h"
 #include "raproto.h"
 #include "overlay.h"
 #include "sha256.h"
@@ -420,6 +421,7 @@ static struct timeval rb_broken_since;
 static int rb_leave_requested;
 static void rb_reset_timeline(uint32_t frame);
 static void rb_consider_offer(void);
+static bool rb_peer_reads_offer(void);
 static void rb_delay_from_link(void);
 static void rb_leave(const char* who, int final);
 static void rb_enter(const char* who, int delay);
@@ -1379,12 +1381,10 @@ static bool relaxed_identity(void) {
 
 /* The session's own delay when auto: the app's floor for the transport. */
 static int input_delay_floor;
-/* LAN: both builds change the delay during play (delay_adapt=1, which the
- * app writes after the core exchange when the peer's build knows it; a
- * v1.1.0 shim has no delay switch and would leave the host waiting at the
- * switch frame). Internet sessions always do: no older build plays them. */
-static int session_delay_adapt;
-static bool delay_adapts(void) { return NetLink_isInternet() || session_delay_adapt; }
+/* The delay changes during play only when both builds have the delay switch
+ * (NPF_DELAY_SWITCH): a v1.1.0 guest never answers one, and the host would
+ * wait at the switch frame for it. */
+static bool delay_adapts(void) { return NetLink_featureAgreed(NPF_DELAY_SWITCH); }
 
 static int session_input_delay(const char* path) {
 	FILE* f = fopen(path, "r");
@@ -1396,8 +1396,6 @@ static int session_input_delay(const char* path) {
 		if (sscanf(line, "input_delay=%d", &n) == 1 && n >= 1 && n <= 20) {
 			v = n;
 			input_delay_pinned = 1;
-		} else if (!strncmp(line, "delay_adapt=", 12)) {
-			session_delay_adapt = line[12] == '1';
 		} else if (!strncmp(line, "input_delay_auto=1", 18)) {
 			/* Negotiate, but keep the number above as the fallback for a link
 			 * that never answers a probe - the app picks it from the transport
@@ -2953,18 +2951,22 @@ static void netplay_handshake(void) {
 	if (recovery_failed) return;
 
 	if (!connection_identity_sent) {
+		/* What the identity may say depends on what the peer's build can
+		 * read (NPF_ROLLBACK); its first frame tells us, a heartbeat at most
+		 * later even from a v1.1.0 peer. */
+		if (!NetLink_peerFeaturesKnown()) return;
 		/* Same settle-then-propose as the instanced path; recovery_started is
 		 * set at the generation change, so it dates the connection. */
 		if (!input_delay_pinned) {
 			if (!rtt_settled(&recovery_started)) return;
-			/* Internet sessions start every connection from the floor: a
-			 * delay sized on an earlier connection's spike stayed at 20 after
-			 * a reconnect measured 112 ms (Streets of Rage 2, 2026-11-17),
-			 * because a handshake only ever raises it. */
-			if (NetLink_isInternet()) {
-				input_delay = input_delay_floor;
-				delay_changed_at.tv_sec = delay_changed_at.tv_usec = 0;
-			}
+			/* Every connection starts from the floor: a delay sized on an
+			 * earlier connection's spike stayed at 20 after a reconnect
+			 * measured 112 ms (Streets of Rage 2, internet, 2026-11-17),
+			 * because a handshake only ever raises it. Both sides still adopt
+			 * the higher proposal, so a peer that keeps its old delay (v1.1.0)
+			 * is met at it. */
+			input_delay = input_delay_floor;
+			delay_changed_at.tv_sec = delay_changed_at.tv_usec = 0;
 			adopt_measured_delay(rtt_proposed_delay());
 		}
 		NetLinkSessionIdentity mine;
@@ -2973,7 +2975,7 @@ static void netplay_handshake(void) {
 		mine.mode = 1;
 		rb_consider_offer();
 		rb_delay_from_link();
-		if (rb_offer && !rb_final)
+		if (rb_offer && !rb_final && rb_peer_reads_offer())
 			mine.mode |= RB_MODE_OFFER | RB_MODE_REENTER | (rb_canon ? RB_MODE_CANON : 0) |
 			             ((uint32_t)rb_delay << 16);
 		mine.input_delay = (uint32_t)input_delay;
@@ -4817,6 +4819,7 @@ static bool dual_bootstrap_tick(void) {
 		 * maximum - but never wait past that: a link that has not answered a
 		 * probe in RTT_SETTLE_MS is not one whose measurement we would trust
 		 * anyway, and the configured value stands. */
+		if (!NetLink_peerFeaturesKnown()) return false;   /* as for shared screen */
 		if (!input_delay_pinned) {
 			if (!rtt_settled(&dual_wait_since)) return false;
 			adopt_measured_delay(rtt_proposed_delay());
@@ -4827,7 +4830,7 @@ static bool dual_bootstrap_tick(void) {
 		mine.mode = 2; /* instanced link */
 		rb_consider_offer();
 		rb_delay_from_link();
-		if (rb_offer && !rb_final)
+		if (rb_offer && !rb_final && rb_peer_reads_offer())
 			mine.mode |= RB_MODE_OFFER | (rb_canon ? RB_MODE_CANON : 0) | ((uint32_t)rb_delay << 16);
 		mine.input_delay = (uint32_t)input_delay;
 		mine.core_identity = core_identity();
@@ -6390,6 +6393,19 @@ static void rb_delay_from_link(void) {
 		         link, median / 1000, (median % 1000) / 100);
 		rb_delay = link;
 	}
+}
+
+/* A legacy shim refuses an identity with rollback's offer bits ("mode
+ * differs"), so they go only to a peer that has NPF_ROLLBACK. The app's
+ * agreement normally keeps rollback off for such a session already. */
+static bool rb_peer_reads_offer(void) {
+	if (NetLink_featureAgreed(NPF_ROLLBACK)) return true;
+	static uint32_t told;
+	if (rb_requested && told != NetLink_connectionGeneration()) {
+		told = NetLink_connectionGeneration();
+		shim_log("rollback not offered: the peer's build cannot read the offer\n");
+	}
+	return false;
 }
 
 static void rb_consider_offer(void) {
