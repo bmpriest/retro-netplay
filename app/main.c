@@ -76,6 +76,7 @@ static int onboarding_page, onboarding_choice[OB_MAX_PAGES];
 static SDL_Surface* onboarding_image;
 static int onboarding_image_page = -1;
 static char onboarding_marker[512];
+static bool onboarding_whats_new;   /* only the pages since an older onboarding */
 
 static bool onboarding_image_path(const char* name, char* path, size_t cap) {
 	if (!name[0] || name[0] == '/' || strstr(name, "..") || strchr(name, '\\')) return false;
@@ -95,7 +96,9 @@ static void onboarding_finish(void) {
 	snprintf(marker_tmp, sizeof(marker_tmp), "%s.tmp", onboarding_marker);
 	FILE* f = fopen(marker_tmp, "w");
 	if (f) {
-		fputs("1\n", f);
+		/* The newest release whose pages were seen: an upgrade then shows only
+		 * what is newer (OB_select). "1" when no page has a release. */
+		fprintf(f, "%s\n", OB_newest()[0] ? OB_newest() : "1");
 		if (fclose(f) == 0) rename(marker_tmp, onboarding_marker);
 		else remove(marker_tmp);
 	}
@@ -2027,10 +2030,17 @@ int main(int argc, char* argv[]) {
 
 	NS_init();
 	snprintf(onboarding_marker, sizeof(onboarding_marker), "%s/onboarding-complete", NS_statePath());
-	if (!quick_mode && access(onboarding_marker, F_OK) != 0) {
+	bool onboarded = false;
+	char onboarded_seen[16];
+	OB_readMarker(onboarding_marker, &onboarded, onboarded_seen, sizeof(onboarded_seen));
+	if (!quick_mode) {
+		/* A first run shows every page but the upgrade ones; someone who
+		 * finished an older onboarding sees only the pages since ("What's
+		 * new"), and nothing at all when there are none. */
 		char path[512];
 		snprintf(path, sizeof(path), "%s/pak_onboarding.json", NS_pakPath());
-		if (OB_load(path)) {
+		if (OB_load(path) && OB_select(onboarded, onboarded_seen) > 0) {
+			onboarding_whats_new = onboarded;
 			for (int i = 0; i < OB_count(); i++) {
 				const OB_Page* page = OB_page(i);
 				int current = OB_settingValue(page->setting, NS_settings());
@@ -2175,6 +2185,9 @@ int main(int argc, char* argv[]) {
 			}
 			if (PAD_justPressed(BTN_B)) {
 				if (onboarding_page) onboarding_page--;
+				/* What's new is dismissed, and counts as seen; a first
+				 * onboarding is left, and comes back next time. */
+				else if (onboarding_whats_new) onboarding_finish();
 				else quit = 1;
 				dirty = 1;
 			}

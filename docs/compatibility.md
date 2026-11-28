@@ -50,7 +50,7 @@ peer's first frame, at most a heartbeat later even from v1.1.0).
 |---|---|---|
 | v1.0.0 | 18 | none (legacy) |
 | v1.1.0 | 18 | none (legacy) |
-| next | 18 | `NPF_DELAY_SWITCH`, `NPF_UDP_REDUNDANCY8`, `NPF_RTT_DATAGRAM`, `NPF_ROLLBACK` |
+| v1.2.0 | 18 | `NPF_DELAY_SWITCH`, `NPF_UDP_REDUNDANCY8`, `NPF_RTT_DATAGRAM`, `NPF_ROLLBACK` |
 
 | Bit | Feature | What a legacy peer would do without the gate |
 |---|---|---|

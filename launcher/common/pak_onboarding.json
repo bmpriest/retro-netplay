@@ -21,13 +21,40 @@
       "description": "Use Netplay's matched cores when the installed cores differ between devices?",
       "setting": "compatibility_cores",
       "options": [
-        { "label": "Yes", "value": 1 },
-        { "label": "No", "value": 0 }
+        {
+          "label": "Yes",
+          "value": 1
+        },
+        {
+          "label": "No",
+          "value": 0
+        }
       ]
     },
     {
       "title": "Automatic save backups",
       "description": "In case of any problems, the last three sessions' game saves are backed up for you in the Netplay app folder."
+    },
+    {
+      "title": "What's new in v1.2.0",
+      "since": "v1.2.0",
+      "upgrade": true,
+      "description": "Internet play (beta), rollback for less input lag, and smoother Wi-Fi play. The next few pages explain."
+    },
+    {
+      "title": "Internet play (beta)",
+      "since": "v1.2.0",
+      "description": "Host over Internet gives you a room number and a passkey of button presses. Your friend chooses Join over Internet and enters both. Most sessions connect directly; a relay helps when they can't."
+    },
+    {
+      "title": "Rollback (experimental)",
+      "since": "v1.2.0",
+      "description": "Configuration > Settings > Rollback lowers input lag in shared-screen games by predicting the other player's input and correcting it. The host's setting decides. If a game or link can't keep up, it falls back on its own."
+    },
+    {
+      "title": "Playing with older versions",
+      "since": "v1.2.0",
+      "description": "You can still play with friends on v1.1.0. New features turn on only when both devices have them."
     },
     {
       "title": "Ready to play!",

@@ -15,6 +15,7 @@
 #include "inet.h"
 #include "pipe.h"
 #include "turn.h"
+#include "rdvline.h"
 
 #include <arpa/inet.h>
 #include <dlfcn.h>
@@ -249,7 +250,11 @@ static bool turn_unwrap(uint8_t* buf, size_t* len, struct sockaddr_in* from, boo
 	const uint8_t* data = NULL;
 	size_t dl = 0;
 	int code = 0;
+	unsigned dropped = in.turn.unsigned_answers;
 	TurnResult r = turn_input(&in.turn, buf, *len, &peer, &data, &dl, &code);
+	if (in.turn.unsigned_answers != dropped)
+		inet_log("turn: dropped an answer without our login's MESSAGE-INTEGRITY (%u so far)\n",
+		         in.turn.unsigned_answers);
 	if (r == TURN_DATA) {
 		memmove(buf, data, dl);
 		*len = dl;
@@ -387,22 +392,11 @@ static bool stun_probe(int fd, struct sockaddr_in* mapped) {
 			if (poll(&pf, 1, 50) <= 0) continue;
 			uint8_t b[512];
 			ssize_t n = recv(fd, b, sizeof(b), 0);
-			if (n < 32 || b[0] != 0x01 || b[1] != 0x01 || memcmp(b + 8, req + 8, 12)) continue;
-			size_t len = (size_t)(b[2] << 8 | b[3]), off = 20;
-			while (off + 12 <= 20 + len && off + 12 <= (size_t)n) {
-				unsigned type = b[off] << 8 | b[off + 1], alen = b[off + 2] << 8 | b[off + 3];
-				if (type == 0x0020 && alen >= 8 && b[off + 5] == 0x01) {
-					unsigned p = (unsigned)(b[off + 6] << 8 | b[off + 7]) ^ 0x2112;
-					uint32_t a = ((uint32_t)b[off + 8] << 24 | (uint32_t)b[off + 9] << 16 |
-					              (uint32_t)b[off + 10] << 8 | b[off + 11]) ^ 0x2112A442u;
-					inet_log("stun: mapped %u.%u.%u.%u %u\n", a >> 24, (a >> 16) & 255, (a >> 8) & 255, a & 255, p);
-					memset(mapped, 0, sizeof(*mapped));
-					mapped->sin_family = AF_INET;
-					mapped->sin_addr.s_addr = htonl(a);
-					mapped->sin_port = htons((uint16_t)p);
-					return true;
-				}
-				off += 4 + ((alen + 3) & ~3u);
+			if (n > 0 && stun_mapped(b, (size_t)n, req + 8, mapped)) {
+				uint32_t a = ntohl(mapped->sin_addr.s_addr);
+				inet_log("stun: mapped %u.%u.%u.%u %u\n", a >> 24, (a >> 16) & 255, (a >> 8) & 255, a & 255,
+				         ntohs(mapped->sin_port));
+				return true;
 			}
 		}
 	}
@@ -643,8 +637,6 @@ static int rendezvous_http(bool host, int fd, struct sockaddr_in* peers, int max
 		char* save = NULL;
 		registered = true;
 		for (char* line = strtok_r(out, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
-			char ip[64];
-			unsigned p;
 			if (!strcmp(line, "WAIT")) {
 				if (!held) inet_log("rendezvous: room %s/%s held\n", in.room, in.purpose);
 				held = again = true;
@@ -665,13 +657,9 @@ static int rendezvous_http(bool host, int fd, struct sockaddr_in* peers, int max
 				          : strstr(line, "busy") ? "too many tries; wait a minute" : "the rendezvous server refused");
 				return strstr(line, "taken") ? -2 : -1;
 			}
-			char kind[16] = "";
-			if (sscanf(line, "PEER %63s %u %15s", ip, &p, kind) >= 2 && n < max && p && p < 65536) {
-				memset(&peers[n], 0, sizeof(peers[n]));
-				peers[n].sin_family = AF_INET;
-				peers[n].sin_port = htons((uint16_t)p);
-				in.target_relay[n] = !strcmp(kind, "relay");
-				if (inet_pton(AF_INET, ip, &peers[n].sin_addr) == 1) n++;
+			bool relay = false;
+			if (!strncmp(line, "PEER ", 5)) {
+				if (n < max && rdv_peer_line(line, &peers[n], &relay)) in.target_relay[n++] = relay;
 				continue;
 			}
 			if (!strcmp(line, "END")) return n;
@@ -745,7 +733,11 @@ static bool turn_transact(int fd, int kind, const struct sockaddr_in* peers, int
 			const uint8_t* data;
 			size_t dl;
 			int code = 0;
+			unsigned dropped = in.turn.unsigned_answers;
 			TurnResult t = turn_input(&in.turn, b, (size_t)r, &peer, &data, &dl, &code);
+			if (in.turn.unsigned_answers != dropped)
+				inet_log("turn: dropped an answer without our login's MESSAGE-INTEGRITY (%u so far)\n",
+				         in.turn.unsigned_answers);
 			if (t == TURN_OK) return true;
 			if (t == TURN_RETRY) again = true;
 			if (t == TURN_FAILED) { inet_log("turn: request refused (%d %s)\n", code, in.turn.reason); return false; }
@@ -855,8 +847,6 @@ static int rendezvous(bool host, int fd, struct sockaddr_in* peers, int max, vol
 		double deadline = now_ms() + (host ? RDV_REFRESH_MS : 10000);
 		bool retry = false;
 		while (read_line(s, line, sizeof(line), deadline, running)) {
-			char ip[64];
-			unsigned p;
 			if (!strncmp(line, "OK", 2)) {
 				if (!held) inet_log("rendezvous: room %s/%s held\n", in.room, in.purpose);
 				held = true;
@@ -872,13 +862,9 @@ static int rendezvous(bool host, int fd, struct sockaddr_in* peers, int max, vol
 				close(s);
 				return strstr(line, "taken") ? -2 : -1;
 			}
-			char kind[16] = "";
-			if (sscanf(line, "PEER %63s %u %15s", ip, &p, kind) >= 2 && n < max && p && p < 65536) {
-				memset(&peers[n], 0, sizeof(peers[n]));
-				peers[n].sin_family = AF_INET;
-				peers[n].sin_port = htons((uint16_t)p);
-				in.target_relay[n] = !strcmp(kind, "relay");
-				if (inet_pton(AF_INET, ip, &peers[n].sin_addr) == 1) n++;
+			bool relay = false;
+			if (!strncmp(line, "PEER ", 5)) {
+				if (n < max && rdv_peer_line(line, &peers[n], &relay)) in.target_relay[n++] = relay;
 				continue;
 			}
 			if (!strcmp(line, "END")) { close(s); return n; }

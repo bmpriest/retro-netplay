@@ -96,7 +96,15 @@ size_t np_start(NP_Pipe* p, uint8_t out[NP_HANDSHAKE_MAX]);
  * *reply_len to a message for the peer (reply must hold NP_HANDSHAKE_MAX).
  * reply and reply_len may be NULL; a reply is then dropped and the peer's
  * retransmit recovers it. Negative: dropped, NP_E_*. Nothing from a dropped
- * datagram changes state. */
+ * datagram changes state, except where it is the passkey's answer:
+ *   - a host's CONFIRM that does not verify is a wrong passkey and ends that
+ *     attempt (NP_E_AUTH, back to NP_WAITING);
+ *   - a HELLO the host answers spends an attempt even if its key proves
+ *     degenerate (NP_E_PEER, back to NP_WAITING), and one past the last
+ *     attempt locks the room (NP_E_LOCKED, NP_LOCKED);
+ *   - a guest's REPLY whose proof fails is a wrong passkey (NP_E_PASSKEY,
+ *     NP_FAILED).
+ * shim/test/fuzz/fuzz_pipe.c holds np_recv to exactly these. */
 int np_recv(NP_Pipe* p, const uint8_t* in, size_t n, uint8_t* plain, size_t cap,
             uint8_t* reply, size_t* reply_len);
 

@@ -359,10 +359,32 @@ def attempt(title: str, detail: str, *args: str) -> bool:
     return True
 
 
+def version_key(text: str) -> tuple[int, int, int]:
+    """"v1.2.0" -> (1, 2, 0); anything else is older than every release."""
+    parts = text[1:].split(".") if text.startswith("v") else []
+    if len(parts) != 3 or not all(p.isdigit() for p in parts):
+        return (-1, -1, -1)
+    return tuple(int(p) for p in parts)
+
+
+def onboarding_pages(pages: list, done: bool, seen: str) -> list:
+    """The pages this run shows, as app/onboarding.c's OB_select: a first run
+    everything but the "upgrade" pages; after an older onboarding only the
+    pages with a "since" newer than the one it recorded ("What's new")."""
+    if not done:
+        return [p for p in pages if not p.get("upgrade")]
+    return [p for p in pages if version_key(p.get("since", "")) > version_key(seen)]
+
+
 def onboarding() -> bool:
     marker = STATE / "onboarding-complete"
-    if marker.exists():
-        return True
+    done = marker.exists()
+    seen = ""
+    if done:
+        try:
+            seen = marker.read_text().strip()
+        except OSError:
+            seen = ""
     import json
     from controller.controller import Controller
     from controller.controller_inputs import ControllerInput
@@ -372,9 +394,12 @@ def onboarding() -> bool:
     from display.render_mode import RenderMode
     from themes.theme import Theme
 
-    pages = json.loads((PAK / "pak_onboarding.json").read_text()).get("pages", [])
+    all_pages = json.loads((PAK / "pak_onboarding.json").read_text()).get("pages", [])
+    pages = onboarding_pages(all_pages, done, seen)
     if not pages:
         return True
+    newest = max((p.get("since", "") for p in all_pages), key=version_key, default="")
+    whats_new = done
     settings_now = fields(control("settings"))
     choices = {}
     for index, page in enumerate(pages):
@@ -426,7 +451,9 @@ def onboarding() -> bool:
             attempt("Netplay", "Ending session", "end")
         elif pressed == ControllerInput.B:
             if page_index == 0:
-                return False
+                if not whats_new:
+                    return False
+                break   # What's new is dismissed, and counts as seen
             page_index -= 1
         elif has_options and pressed in (ControllerInput.DPAD_LEFT, ControllerInput.DPAD_RIGHT):
             delta = -1 if pressed == ControllerInput.DPAD_LEFT else 1
@@ -439,7 +466,7 @@ def onboarding() -> bool:
                        str(page["options"][selected]["value"])):
             return False
     marker.parent.mkdir(parents=True, exist_ok=True)
-    marker.write_text("1\n")
+    marker.write_text((newest if version_key(newest) > (-1, -1, -1) else "1") + "\n")
     return True
 
 

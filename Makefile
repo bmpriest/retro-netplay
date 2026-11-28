@@ -763,6 +763,7 @@ test:
 	@sh ./testing/test-compat-deadline.sh
 	@sh ./testing/test-rollback-agree.sh
 	@./testing/test-announce-features.sh
+	@./testing/test-whats-new.sh
 	@sh ./testing/test-save-backup.sh
 	@./shim/test/run.sh
 	@./shim/test/link.sh
@@ -774,6 +775,8 @@ test:
 	@./shim/test/romscan.sh
 	@./shim/test/pipe.sh
 	@./shim/test/inet.sh
+	@./shim/test/turn.sh
+	@./shim/test/fuzz.sh
 	@./cores/tests/run.sh
 	@./cores/tests/mgbalockstep.sh
 	@./cores/tests/mgbadual.sh

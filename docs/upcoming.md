@@ -45,9 +45,13 @@ H700). Not yet tried:
 
 - A real internet session from outside the house (only relay or
   outside-network runs count as internet tests).
-- A session that goes through the TURN relay; and the Worker's per-host TURN
-  logins once deployed (`METERED_SECRET`), after which `METERED_KEY` is
-  removed and revoked.
+- A relayed session since TURN answers are checked for MESSAGE-INTEGRITY
+  (2026-11-28); TURN itself ran on the A30 and the Mini Flip (`ea211fc`).
+  The Worker's per-host logins (`METERED_SECRET`) were tried and taken out:
+  Metered takes about 3 minutes to issue a new login, longer than a host
+  waits, so those sessions found no relay. The shared `METERED_KEY` login
+  stays; direct paths should carry most sessions, and TURN can be turned off
+  at the Worker if its traffic grows.
 - The session link over ad hoc and the USB cable.
 - A v1.1.0 peer: invitations and the session end falling back to the old
   datagrams.
@@ -61,10 +65,13 @@ Not yet done:
 - A security review of the PAKE: it is a CPace variant with its own hash and
   encoding, checked against no test vectors, and its session identifier holds
   only the room number (no purpose or unique session ID).
-- The TURN client takes a matching response without checking its
-  MESSAGE-INTEGRITY (`shim/turn.c`).
-- Fuzzing the hand-written internet parsers (`shim/pipe.c`, the rendezvous
-  line parser, the STUN/TURN attribute walker) in `make test`.
+- Two ways a third party who knows a host's or guest's address can spoil a
+  pairing, found by fuzzing the pipe (2026-11-28). Neither lets anyone in:
+  a forged CONFIRM to a host that has just answered a guest ends that
+  attempt, and a forged REPLY that reaches a joining guest makes it give up
+  with "passkey refused". The handshake could be bound to the address its
+  HELLO came from, and a guest could wait out its timeout for a REPLY that
+  verifies before calling the passkey wrong.
 - NAT testing beyond one carrier and one house network: symmetric NAT and
   CGNAT, for example in a Linux NAT namespace rig.
 - Keeping the session when the network changes: a re-pair through

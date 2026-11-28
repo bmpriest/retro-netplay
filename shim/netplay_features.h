@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 enum {
-	/* The first release after v1.1.0. */
+	/* v1.2.0 */
 	/* CMD_DELAY_SWITCH/_ACK on any transport: the host changes the input
 	 * delay during play at a frame both agree. A legacy guest never answers,
 	 * and the host would wait at the switch frame for good. */
