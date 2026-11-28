@@ -371,13 +371,21 @@ static int      input_scheduled;
  * build does. */
 #define RB_MODE_OFFER 0x100u
 #define RB_MODE_CANON 0x200u
-/* In a resync request's frame: this guest is leaving rollback. */
+/* This build can start shared-screen rollback again after a leave
+ * (NETLINK_RECOVERY_SYNC_ROLLBACK). Both must offer it. */
+#define RB_MODE_REENTER 0x400u
+/* In a resync request's frame: this guest is leaving rollback, and with
+ * FINAL for good (a second mismatch or a failed save, not pacing). FINAL is
+ * only sent to a host that offered re-entry. */
 #define RB_RESYNC_LEAVE 0x80000000u
+#define RB_RESYNC_FINAL 0x40000000u
 static int rb_requested;      /* session asked for it */
 static int rb_offer;          /* this device can do it for this core */
 static int rb_agreed;         /* and so can the peer, the same way */
 static int rb_active;         /* the current timeline is running it */
-static int rb_demoted;        /* it was tried this session and given up */
+static int rb_demoted;        /* the session left it; lockstep until it is started again */
+static int rb_final;          /* ...and it will not be: a mismatch, a failed save, or no re-entry */
+static int rb_peer_reenter;   /* the peer offered RB_MODE_REENTER */
 static int rb_canon;          /* every frame loads the state it just saved */
 static int rb_canon_forced = -1;
 static int rb_delay = 2;      /* our proposal; both adopt the higher */
@@ -397,13 +405,20 @@ static int rb_stretch_on = 1;
 static int rb_replaying;      /* inside a replayed frame's core.run */
 static int rb_skip_video;     /* this core may skip drawing replayed frames */
 static int rb_host_leave_pending;
+static int rb_host_leave_final;
+static int rb_host_enter_pending;
+static unsigned rb_leaves;            /* this session's leaves, for the re-entry backoff */
+static struct timeval rb_left_at;
 static int rb_broken;            /* a save, load or replay failed: hold until a resync (rb_break) */
 static struct timeval rb_broken_since;
 static int rb_leave_requested;
 static void rb_reset_timeline(uint32_t frame);
 static void rb_consider_offer(void);
 static void rb_delay_from_link(void);
-static void rb_leave(const char* who);
+static void rb_leave(const char* who, int final);
+static void rb_enter(const char* who, int delay);
+static int rb_reentry_delay(void);
+static void rb_consider_reentry(unsigned stall_pct);
 static uint32_t rb_resync_frame(uint32_t frame);
 static void rb_report(void);
 static void rb_read_session(const char* path);
@@ -2941,8 +2956,8 @@ static void netplay_handshake(void) {
 		mine.mode = 1;
 		rb_consider_offer();
 		rb_delay_from_link();
-		if (rb_offer && !rb_demoted)
-			mine.mode |= RB_MODE_OFFER | (rb_canon ? RB_MODE_CANON : 0) |
+		if (rb_offer && !rb_final)
+			mine.mode |= RB_MODE_OFFER | RB_MODE_REENTER | (rb_canon ? RB_MODE_CANON : 0) |
 			             ((uint32_t)rb_delay << 16);
 		mine.input_delay = (uint32_t)input_delay;
 		mine.core_identity = core_identity();
@@ -3016,7 +3031,7 @@ static void netplay_handshake(void) {
 	recovery_resume_frame = (restored || netplay_ever_synced)
 	                      ? source_frame + RECOVERY_FRAME_JUMP : 0;
 	recovery_kind = NETLINK_RECOVERY_SYNC;
-	if (!NetLink_beginResync(recovery_epoch, recovery_resume_frame, recovery_kind) ||
+	if (!NetLink_beginResync(recovery_epoch, recovery_resume_frame, recovery_kind, 0) ||
 	    !NetLink_sendState(NETLINK_STATE_AUTHORITATIVE, buf, sz)) {
 		free(buf); return;
 	}
@@ -3303,7 +3318,7 @@ static bool netplay_recovery_tick(void) {
 			recovery_clock_start();
 
 			bool sent = NetLink_beginResync(recovery_epoch, recovery_resume_frame,
-			                                recovery_kind) &&
+			                                recovery_kind, 0) &&
 			            NetLink_sendState(NETLINK_STATE_AUTHORITATIVE, buf, sz);
 			bool adopted = apply_authoritative_state(buf, sz);
 			if (!sent || !adopted) {
@@ -3324,14 +3339,19 @@ static bool netplay_recovery_tick(void) {
 		uint32_t mismatch_frame = netplay_frame;
 		if (recovery_phase == RECOVERY_IDLE &&
 		    (NetLink_takeResyncRequest(&mismatch_frame) ||
-		     (rb_host_leave_pending && netplay_synced))) {
+		     ((rb_host_leave_pending || rb_host_enter_pending) && netplay_synced))) {
 			/* Either side may end rollback, and it ends at a barrier like
 			 * any other change of timeline: the guest by flagging its
-			 * request, the host by starting one unasked. */
+			 * request, the host by starting one unasked. Only the host
+			 * starts it again, the same way (rb_consider_reentry). */
 			bool leave = rb_host_leave_pending || (mismatch_frame & RB_RESYNC_LEAVE);
-			mismatch_frame &= ~RB_RESYNC_LEAVE;
-			rb_host_leave_pending = 0;
+			bool final = rb_host_leave_final || (mismatch_frame & RB_RESYNC_FINAL);
+			mismatch_frame &= ~(RB_RESYNC_LEAVE | RB_RESYNC_FINAL);
+			rb_host_leave_pending = rb_host_leave_final = 0;
 			if (leave && !rb_active) leave = false;
+			bool enter = rb_host_enter_pending && !leave && !rb_active && rb_demoted;
+			rb_host_enter_pending = 0;
+			int enter_delay = enter ? rb_reentry_delay() : 0;
 			size_t sz = 0;
 			void* buf = NULL;
 			if (!capture_authoritative_state(&buf, &sz, NULL)) {
@@ -3344,13 +3364,15 @@ static bool netplay_recovery_tick(void) {
 			recovery_resume_frame = netplay_frame + RECOVERY_FRAME_JUMP;
 			recovery_clock_start();
 
-			recovery_kind = leave ? NETLINK_RECOVERY_SYNC_LOCKSTEP : NETLINK_RECOVERY_SYNC;
+			recovery_kind = leave ? NETLINK_RECOVERY_SYNC_LOCKSTEP
+			              : enter ? NETLINK_RECOVERY_SYNC_ROLLBACK : NETLINK_RECOVERY_SYNC;
 			bool sent = NetLink_beginResync(recovery_epoch, recovery_resume_frame,
-			                                recovery_kind) &&
+			                                recovery_kind, leave ? (uint32_t)final : (uint32_t)enter_delay) &&
 			            NetLink_sendState(NETLINK_STATE_AUTHORITATIVE, buf, sz);
 			bool adopted = apply_authoritative_state(buf, sz);
 			free(buf);
-			if (leave) rb_leave("host");
+			if (leave) rb_leave("host", final);
+			if (enter) rb_enter("host", enter_delay);
 
 			if (!sent || !adopted) {
 				recovery_fail("Host could not send or adopt recovery state.");
@@ -3401,13 +3423,14 @@ static bool netplay_recovery_tick(void) {
 	 * the authority's BEGIN and pause before advancing another core frame. */
 	if (recovery_phase == RECOVERY_CLIENT_WAIT_BEGIN ||
 	    recovery_phase == RECOVERY_IDLE) {
-		uint32_t epoch, frame;
+		uint32_t epoch, frame, arg;
 		NetLinkRecoveryKind kind;
-		if (NetLink_takeResyncBegin(&epoch, &frame, &kind)) {
+		if (NetLink_takeResyncBegin(&epoch, &frame, &kind, &arg)) {
 			recovery_epoch = epoch;
 			recovery_resume_frame = frame;
 			recovery_kind = kind;
-			if (kind == NETLINK_RECOVERY_SYNC_LOCKSTEP) rb_leave("guest");
+			if (kind == NETLINK_RECOVERY_SYNC_LOCKSTEP) rb_leave("guest", arg != 0 || !rb_peer_reenter);
+			if (kind == NETLINK_RECOVERY_SYNC_ROLLBACK) rb_enter("guest", (int)arg);
 			recovery_phase = RECOVERY_CLIENT_WAIT_STATE;
 			shim_log("authoritative %s %u beginning; resume frame %u\n",
 			         kind == NETLINK_RECOVERY_RESET ? "reset" : "resync", epoch, frame);
@@ -3546,6 +3569,7 @@ static void netplay_reportPacing(void) {
 	         stat_stalls, stall_pct, stat_stall_max, stat_waits, stat_pauses,
 	         rb_active ? rb_delay_agreed : input_delay);
 	if (rb_active) rb_report();
+	else rb_consider_reentry(stall_pct);
 	consider_delay_change();
 
 	stat_frames = stat_stalls = stat_stall_max = stat_waits = stat_pauses = 0;
@@ -4766,7 +4790,7 @@ static bool dual_bootstrap_tick(void) {
 		mine.mode = 2; /* instanced link */
 		rb_consider_offer();
 		rb_delay_from_link();
-		if (rb_offer && !rb_demoted)
+		if (rb_offer && !rb_final)
 			mine.mode |= RB_MODE_OFFER | (rb_canon ? RB_MODE_CANON : 0) | ((uint32_t)rb_delay << 16);
 		mine.input_delay = (uint32_t)input_delay;
 		mine.core_identity = core_identity();
@@ -6075,9 +6099,11 @@ static void ra_tick(void) {
 //    from a loaded state on both devices whether or not either rolled back.
 //  - Whether a load is exact varies by game, not only by core (a mapper or a
 //    cartridge chip with unsaved state), so nothing here trusts a list. States
-//    are compared as in lockstep, on confirmed frames; a second mismatch, or a
-//    device that cannot afford replays, ends rollback for the session at a
-//    resync barrier and both continue in lockstep.
+//    are compared as in lockstep, on confirmed frames; a second mismatch ends
+//    rollback for the session at a resync barrier and both continue in
+//    lockstep. A device that cannot afford replays, or waits too much, ends
+//    it the same way but for now: the host starts it again later
+//    (rb_consider_reentry).
 //////////////////////////////////////////////////////////////////////////////
 
 /* A save every frame has to be small beside the frame: PlayStation's 4.4 MB
@@ -6189,10 +6215,12 @@ static uint32_t rb_mem_hash(void) {
 
 /* Both identities carry the offer; both devices reach the same verdict. */
 static void rb_agree(uint32_t peer_mode) {
-	bool live = rb_offer && !rb_demoted;
+	bool live = rb_offer && !rb_final;
 	bool peer_offers = (peer_mode & RB_MODE_OFFER) != 0;
 	bool peer_canon = (peer_mode & RB_MODE_CANON) != 0;
 	rb_agreed = live && peer_offers && peer_canon == (rb_canon != 0);
+	/* Paired consoles leave by a delay switch, not a resync: no way back. */
+	rb_peer_reenter = rb_agreed && !rb_dual && (peer_mode & RB_MODE_REENTER) != 0;
 	if (rb_agreed) {
 		int theirs = (int)((peer_mode >> 16) & 0xffu);
 		rb_delay_agreed = theirs > rb_delay ? theirs : rb_delay;
@@ -6388,17 +6416,88 @@ static void rb_reset_timeline(uint32_t frame) {
 }
 
 /* Both sides call this at the same barrier: the timeline that follows is
- * lockstep, and stays so for the rest of the session. */
-static void rb_leave(const char* who) {
-	if (rb_demoted) return;
+ * lockstep. A leave for pacing - waiting on the peer, or no time to replay -
+ * is for now: the host may start rollback again later (rb_consider_reentry).
+ * A final one - a second mismatch, a failed save, paired consoles, or a peer
+ * that cannot re-enter - is for the rest of the session. */
+static void rb_leave(const char* who, int final) {
+	if (!rb_peer_reenter) final = 1;
+	if (rb_demoted) { if (final) rb_final = 1; return; }
 	rb_demoted = 1;
-	rb_host_leave_pending = 0;
+	if (final) rb_final = 1;
+	rb_leaves++;
+	gettimeofday(&rb_left_at, NULL);
+	rb_host_leave_pending = rb_host_leave_final = 0;
 	rb_broken = 0;
-	shim_log("rollback ended by the %s; continuing in lockstep, delay %d "
+	shim_log("rollback ended by the %s; continuing in lockstep, delay %d%s "
 	         "(%u rollbacks, %u frames replayed, %u predicted, %u late)\n",
-	         who, input_delay, rb_total_rollbacks, rb_total_replayed, rb_total_predicted,
-	         rb_total_late);
-	show_runtime_notice("Rollback off for this game.");
+	         who, input_delay, final ? ", for the rest of the session" : "",
+	         rb_total_rollbacks, rb_total_replayed, rb_total_predicted, rb_total_late);
+	show_runtime_notice(final ? "Rollback off for this game." : "Rollback off for now.");
+}
+
+/* Re-entry. RB_REENTER_MS after the first leave, doubling with each one to
+ * RB_REENTER_MAX_MS, the host starts rollback again at a resync barrier if
+ * the last pacing report in lockstep stalled less than RB_REENTER_STALL_PCT
+ * (a link that would make rollback wait is not one to go back to).
+ * NETPLAY_ROLLBACK_REENTER_MS sets the first wait; 0 turns re-entry off. */
+#define RB_REENTER_MS        30000
+#define RB_REENTER_MAX_MS   300000
+#define RB_REENTER_STALL_PCT 5
+
+static long rb_reenter_wait_ms(void) {
+	static long base = -2;
+	if (base == -2) {
+		const char* e = getenv("NETPLAY_ROLLBACK_REENTER_MS");
+		base = e && *e ? atol(e) : RB_REENTER_MS;
+	}
+	if (base <= 0) return -1;
+	long wait = base;
+	for (unsigned i = 1; i < rb_leaves && wait < RB_REENTER_MAX_MS; i++) wait *= 2;
+	return wait < RB_REENTER_MAX_MS ? wait : RB_REENTER_MAX_MS;
+}
+
+/* Host, at a lockstep pacing report. */
+static void rb_consider_reentry(unsigned stall_pct) {
+	if (NetLink_getRole() != NETLINK_ROLE_HOST || !rb_agreed || !rb_demoted || rb_final ||
+	    !rb_peer_reenter || rb_active || rb_host_enter_pending || !netplay_synced ||
+	    recovery_phase != RECOVERY_IDLE)
+		return;
+	long wait = rb_reenter_wait_ms();
+	if (wait < 0 || elapsed_ms(&rb_left_at) < wait) return;
+	if (stall_pct >= RB_REENTER_STALL_PCT) {
+		shim_log("rollback: not starting again yet (lockstep stalled %u%%)\n", stall_pct);
+		return;
+	}
+	rb_host_enter_pending = 1;
+	shim_log("rollback: starting again after %ld s in lockstep (leave %u)\n",
+	         elapsed_ms(&rb_left_at) / 1000, rb_leaves);
+}
+
+/* The delay a re-entry runs at: the agreed one, or more if the link has
+ * grown since (internet; rb_delay_from_link). */
+static int rb_reentry_delay(void) {
+	rb_delay_from_link();
+	int d = rb_delay > rb_delay_agreed ? rb_delay : rb_delay_agreed;
+	return d < 1 ? 1 : d > RB_MAX_WINDOW ? RB_MAX_WINDOW : d;
+}
+
+/* Both sides call this at the same barrier, before the timeline restarts
+ * (rb_reset_timeline then turns rollback on). */
+static void rb_enter(const char* who, int delay) {
+	if (!rb_agreed || rb_final || !rb_demoted) {
+		/* Cannot happen between two builds that offered re-entry; a guest that
+		 * stayed in lockstep here would part from its host at once. */
+		shim_log("rollback: the %s started it again, but this device %s\n", who,
+		         !rb_agreed ? "never agreed to it" : rb_final ? "left it for good" : "never left it");
+		return;
+	}
+	rb_demoted = 0;
+	if (delay >= 1) rb_delay_agreed = delay;
+	rb_leave_requested = rb_host_leave_pending = rb_host_leave_final = 0;
+	rb_poor_reports = 0;
+	shim_log("rollback started again by the %s: delay %d\n", who, rb_delay_agreed);
+	show_runtime_notice("Rollback on again.");
 }
 
 /* The guest found a mismatch on a confirmed frame. */
@@ -6407,10 +6506,10 @@ static uint32_t rb_resync_frame(uint32_t frame) {
 	if (++rb_desyncs < RB_DESYNC_LIMIT) return frame;
 	shim_log("rollback: second mismatch on a confirmed frame; asking to continue in lockstep\n");
 	rb_leave_requested = 1;
-	return frame | RB_RESYNC_LEAVE;
+	return frame | RB_RESYNC_LEAVE | (rb_peer_reenter ? RB_RESYNC_FINAL : 0);
 }
 
-static void rb_request_leave(const char* why) {
+static void rb_request_leave(const char* why, int final) {
 	if (!rb_active || rb_leave_requested || rb_host_leave_pending) return;
 	if (rb_dual) {
 		/* No state crosses: the host names a frame (rb_propose_leave), and a
@@ -6423,10 +6522,12 @@ static void rb_request_leave(const char* why) {
 	}
 	if (NetLink_getRole() == NETLINK_ROLE_HOST) {
 		rb_host_leave_pending = 1;
+		rb_host_leave_final = final;
 	} else {
 		if (recovery_phase != RECOVERY_IDLE) return;
 		offer_state_basis();
-		if (!NetLink_requestResync(RB_NOW | RB_RESYNC_LEAVE)) return;
+		uint32_t req = RB_NOW | RB_RESYNC_LEAVE | (final && rb_peer_reenter ? RB_RESYNC_FINAL : 0);
+		if (!NetLink_requestResync(req)) return;
 		recovery_phase = RECOVERY_CLIENT_WAIT_BEGIN;
 		recovery_clock_start();
 	}
@@ -6454,7 +6555,7 @@ static void rb_break(const char* why) {
 		gettimeofday(&rb_broken_since, NULL);
 	}
 	rb_broken = 1;
-	rb_request_leave(why);
+	rb_request_leave(why, 1);
 }
 
 /* How many frames this device may run ahead of the peer's confirmed input:
@@ -6685,7 +6786,7 @@ static void rb_report(void) {
 	if (window == 0 || waiting) {
 		if (++rb_poor_reports >= RB_POOR_REPORTS)
 			rb_request_leave(window == 0 ? "no time left in a frame to replay"
-			                             : "mostly waiting for the other player");
+			                             : "mostly waiting for the other player", 0);
 	} else {
 		rb_poor_reports = 0;
 	}
@@ -6731,7 +6832,7 @@ static bool rb_leave_at(uint32_t frame) {
 	dual_switch_state = 0;
 	dual_switch_leave = 0;
 	rb_active = 0;
-	rb_leave(NetLink_getRole() == NETLINK_ROLE_HOST ? "host" : "guest");
+	rb_leave(NetLink_getRole() == NETLINK_ROLE_HOST ? "host" : "guest", 1);
 	shim_log("rollback ended at frame %u; lockstep from here at delay %d (was %d)\n",
 	         frame, input_delay, old);
 	return true;
@@ -6743,18 +6844,22 @@ static void rb_frame(void) {
 	 * removed. */
 	if (rb_active && access("/tmp/netplay-test-leave-rollback", F_OK) == 0) {
 		remove("/tmp/netplay-test-leave-rollback");
-		rb_request_leave("test hook");
+		rb_request_leave("test hook", 0);
 	}
-	/* ...or NETPLAY_TEST_LEAVE_AT=FRAME, for the host suites. */
+	/* ...or NETPLAY_TEST_LEAVE_AT=FRAME, for the host suites: once, so a
+	 * re-entry after it stays. */
 	{
+		static int fired;
 		const char* at = getenv("NETPLAY_TEST_LEAVE_AT");
-		if (rb_active && at && *at && RB_NOW >= (uint32_t)atol(at))
-			rb_request_leave("test hook");
+		if (rb_active && !fired && at && *at && RB_NOW >= (uint32_t)atol(at)) {
+			fired = 1;
+			rb_request_leave("test hook", 0);
+		}
 	}
 	if (rb_broken) {
 		/* rb_break: the leave request may not have gone out yet (a guest
 		 * mid-recovery), so keep asking; no frame runs meanwhile. */
-		rb_request_leave("a saved state failed");
+		rb_request_leave("a saved state failed", 1);
 		if (fe_input_poll) fe_input_poll();
 		if (elapsed_ms(&rb_broken_since) > peer_wait_timeout_ms()) {
 			recovery_fail("Rollback could not restore a saved state.");

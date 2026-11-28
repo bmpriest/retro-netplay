@@ -1842,6 +1842,66 @@ static bool settle_engines(void) {
 	return ok;
 }
 
+/* Rollback is decided by the host at arm time, like the engines: the guest's
+ * own setting does not count. Every build that takes part sends
+ * netplay_rollback=1 with its manifest, meaning its shim accepts a session
+ * identity with rollback's offer bits. A v1.1.0 shim refuses those ("mode
+ * differs"), so rollback is only turned on for a peer that sent it, and a
+ * session with an older peer on either side is plain lockstep. The shim still
+ * decides per game whether it can afford rollback, and leaves it when it
+ * cannot keep up. */
+static bool rollback_chosen;
+static bool rollback_decided;   /* the host's manifest carries rollback_chosen */
+
+static void decide_rollback(void) {
+	char v[8];
+	bool peer_knows = peer_link_opts_present &&
+	                  link_opt_value(peer_link_opts, "netplay_rollback", v, sizeof(v)) && !strcmp(v, "1");
+	rollback_chosen = NS_settings()->rollback && peer_knows;
+	rollback_decided = true;
+	if (NS_settings()->rollback && !peer_knows)
+		ns_log("rollback: the guest's build predates the agreement; lockstep\n");
+	else
+		ns_log("rollback: host chose %s\n", rollback_chosen ? "on" : "off");
+}
+
+static void accept_host_rollback(void) {
+	char v[8];
+	rollback_chosen = peer_link_opts_present &&
+	                  link_opt_value(peer_link_opts, "rollback_chosen", v, sizeof(v)) && !strcmp(v, "1");
+	ns_log("rollback: host chose %s\n", rollback_chosen ? "on" : "off");
+}
+
+static bool write_rollback_file(const char* path) {
+	char tmp[560];
+	snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+	FILE* in = fopen(path, "r");
+	if (!in) return false;
+	FILE* out = fopen(tmp, "w");
+	if (!out) { fclose(in); return false; }
+	char line[700];
+	while (fgets(line, sizeof(line), in))
+		if (strncmp(line, "rollback=", 9)) fputs(line, out);
+	fprintf(out, "rollback=%d\n", rollback_chosen ? 1 : 0);
+	fclose(in);
+	if (fclose(out) != 0 || rename(tmp, path) != 0) {
+		remove(tmp);
+		return false;
+	}
+	return true;
+}
+
+static bool settle_rollback(void) {
+	char path[512];
+	bool ok = true;
+	snprintf(path, sizeof(path), "%s/session.conf", ns_state);
+	ok &= write_rollback_file(path);
+	snprintf(path, sizeof(path), "%s/session", ns_state);
+	ok &= write_rollback_file(path);
+	if (!ok) ns_log("cannot write the session's rollback choice\n");
+	return ok;
+}
+
 /* The core this device would run for a system on its own (a session with a
  * device like it): what the Cores screen shows. */
 static bool engine_own_core(const char* tag, char* core, int len) {
@@ -1996,8 +2056,17 @@ static bool send_manifest_to(int fd, NS_CoreInfo* m, int n, int64_t deadline) {
 	if (engine_choice[0]) {
 		w = snprintf(local_link_opts + used, sizeof(local_link_opts) - used,
 		             "engines_chosen=%s\nengine_hints=%s\n", engine_choice, engine_hints);
-		if (w <= 0 || (size_t)w >= sizeof(local_link_opts) - used) local_link_opts[used] = '\0';
+		if (w > 0 && (size_t)w < sizeof(local_link_opts) - used) used += (size_t)w;
+		else local_link_opts[used] = '\0';
 	}
+	/* The host's rollback_chosen is sent after its decision; a guest's
+	 * manifest goes first and carries only that it knows the agreement. */
+	if (rollback_decided)
+		w = snprintf(local_link_opts + used, sizeof(local_link_opts) - used,
+		             "netplay_rollback=1\nrollback_chosen=%d\n", rollback_chosen ? 1 : 0);
+	else
+		w = snprintf(local_link_opts + used, sizeof(local_link_opts) - used, "netplay_rollback=1\n");
+	if (w <= 0 || (size_t)w >= sizeof(local_link_opts) - used) local_link_opts[used] = '\0';
 	uint32_t hdr[5] = { htonl(CORE_MAGIC), htonl((uint32_t)n),
 	                    htonl(NS_settings()->compatibility_cores ? 1u : 0u),
 	                    htonl(NS_settings()->force_compatibility ? 1u : 0u),
@@ -2339,7 +2408,7 @@ void NS_compatServeFd(int fd, const char* peer_ip) {
 	int tn = recv_manifest_to(fd, theirs, NS_MAX_MANIFEST, deadline,
 	                          &peer_compat_enabled, &peer_force_compatibility,
 	                          &peer_instanced);
-	if (tn >= 0) decide_engines();
+	if (tn >= 0) { decide_engines(); decide_rollback(); }
 	if (tn < 0 ||
 	    !send_manifest_to(fd, mine, n, deadline)) {
 		ns_log("core compatibility negotiation: manifest failed "
@@ -2356,6 +2425,7 @@ void NS_compatServeFd(int fd, const char* peer_ip) {
 		ns_log("core compatibility negotiation: %d fallback(s) selected\n", selected);
 	settle_link_options(true);
 	settle_engines();
+	settle_rollback();
 }
 
 //////////////////////////////////////////////////////////////////////////////
@@ -2414,6 +2484,7 @@ int NS_compatSyncFd(int fd, char* err, int errlen) {
 	bool peer_force_compatibility = false;
 	uint32_t peer_instanced = 0;
 	engine_choice[0] = engine_hints[0] = '\0';   /* a guest sends no decision */
+	rollback_decided = rollback_chosen = false;
 	int64_t deadline = core_now_ms() + CORE_IO_MS;
 	if (!send_manifest_to(fd, mine, n, deadline)) {
 		snprintf(err, errlen, "manifest exchange failed");
@@ -2432,6 +2503,7 @@ int NS_compatSyncFd(int fd, char* err, int errlen) {
 	}
 
 	accept_host_engines();
+	accept_host_rollback();
 	int selected = select_compatibility(mine, n, theirs, tn,
 	                                    peer_compat_enabled, peer_force_compatibility,
 	                                    peer_instanced);
@@ -2444,6 +2516,9 @@ int NS_compatSyncFd(int fd, char* err, int errlen) {
 		selected = -1;
 	} else if (!settle_engines()) {
 		snprintf(err, errlen, "cannot write the session's cores");
+		selected = -1;
+	} else if (!settle_rollback()) {
+		snprintf(err, errlen, "cannot write the session's rollback choice");
 		selected = -1;
 	}
 
@@ -3408,15 +3483,11 @@ bool NS_arm(NS_Role role, const char* peer_ip, char* err, int errlen) {
 	fprintf(f, "input_delay=%d\n", cable ? NS_INPUT_DELAY_CABLE
 	                             : adhoc ? NS_INPUT_DELAY_ADHOC : NS_INPUT_DELAY_WIFI);
 	fprintf(f, "input_delay_auto=1\n");
-	/* Experimental and off unless set (--ctl set rollback 1). The shim offers
-	 * it to the peer only for cores that can afford a save every frame, uses
-	 * it only when the peer offers it too, and falls back to the delay above
-	 * in lockstep. A peer on a build before rollback refuses the session, so
-	 * both devices need this build while it is on. */
-	if (NS_settings()->rollback) {
-		fprintf(f, "rollback=1\n");
-		fprintf(f, "rollback_delay=%d\n", adhoc ? 1 : 2);
-	}
+	/* Rollback's floor delay, used only if the session turns rollback on.
+	 * Whether it does is the host's decision, made in the core exchange
+	 * (decide_rollback) and written there; nothing is written here, so a
+	 * session that never exchanges (a RetroArch peer) stays lockstep. */
+	fprintf(f, "rollback_delay=%d\n", adhoc ? 1 : 2);
 
 	/* Kept in the session format while peer executable sharing is frozen. */
 	fprintf(f, "share_cores=%d\n", NS_settings()->share_cores ? 1 : 0);

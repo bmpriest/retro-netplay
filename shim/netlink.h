@@ -244,9 +244,14 @@ typedef enum {
 	/* A resync that also ends rollback: both sides run the new timeline in
 	 * lockstep. Only sent between peers that agreed to rollback. */
 	NETLINK_RECOVERY_SYNC_LOCKSTEP = 2,
+	/* A resync that starts rollback again after a leave, at the delay in
+	 * `arg`. Only sent to a peer that offered re-entry (RB_MODE_REENTER). */
+	NETLINK_RECOVERY_SYNC_ROLLBACK = 3,
 } NetLinkRecoveryKind;
-bool NetLink_beginResync(uint32_t epoch, uint32_t resume_frame, NetLinkRecoveryKind kind);
-bool NetLink_takeResyncBegin(uint32_t* epoch, uint32_t* resume_frame, NetLinkRecoveryKind* kind);
+/* `arg` rides in the kind word's upper 24 bits; 0 for every kind but
+ * SYNC_ROLLBACK. An older peer reads such a kind as a plain resync. */
+bool NetLink_beginResync(uint32_t epoch, uint32_t resume_frame, NetLinkRecoveryKind kind, uint32_t arg);
+bool NetLink_takeResyncBegin(uint32_t* epoch, uint32_t* resume_frame, NetLinkRecoveryKind* kind, uint32_t* arg);
 bool NetLink_ackResync(uint32_t epoch, bool loaded);
 bool NetLink_takeResyncAck(uint32_t* epoch, bool* loaded);
 bool NetLink_commitResync(uint32_t epoch);

@@ -33,6 +33,11 @@
 #   save-fails-host, save-fails-client
 #                one save fails mid-game on that device: it stops and holds
 #                until the resync, both leave for lockstep, and stay in sync
+#   reenter      a leave for pacing is for now: after the re-entry wait the
+#                host starts rollback again at a resync, both run it, in sync
+#
+# The inexact and save-fails cases run with a short re-entry wait too: a
+# mismatch or a failed save is a leave for good, so rollback stays off.
 #
 # Shaped cases run in their own network namespace (unshare -rn) and are
 # skipped, with a note, where that or netem is unavailable.
@@ -121,7 +126,8 @@ run one-sided 0 3 "$RB" "" ""
 # Twice the frames: rollback ends near frame 1700 here, and the claim below
 # needs a check after that; at the default length whether one landed before
 # the run stopped was luck ("0 checks", three times on 2026-11-17).
-RUN_FRAMES=$((FRAMES * 2)) run inexact 1 "$LOCKSTEP_DELAY" "$RB" "$RB" "FAKE_LOAD_RESETS=1"
+REENTER_SOON="NETPLAY_ROLLBACK_REENTER_MS=2000"
+RUN_FRAMES=$((FRAMES * 2)) run inexact 1 "$LOCKSTEP_DELAY" "$RB" "$RB" "FAKE_LOAD_RESETS=1 $REENTER_SOON"
 RUN_FRAMES=
 run canon     1 "$LOCKSTEP_DELAY" "$RB" "$RB" "FAKE_LOAD_RESETS=1 NETPLAY_ROLLBACK_CANON=1"
 # A core whose save arms something the state does not carry (picodrive's idle
@@ -140,8 +146,11 @@ run too-large 0 3 "$RB" "$RB" "FAKE_STATE_PAD=3000000"
 # A save that fails mid-game: the device must stop at once and hold for the
 # resync, not run on unsaved (2026-11-21).
 for side in host client; do
-	run save-fails-$side 1 "$LOCKSTEP_DELAY" "$RB" "$RB" "FAKE_SAVE_FAILS_AT=600 FAKE_SAVE_FAILS_IN=-$side."
+	run save-fails-$side 1 "$LOCKSTEP_DELAY" "$RB" "$RB" "FAKE_SAVE_FAILS_AT=600 FAKE_SAVE_FAILS_IN=-$side. $REENTER_SOON"
 done
+# Leaves at frame 400 as pacing would, then rollback comes back.
+RUN_FRAMES=$((FRAMES * 2)) run reenter 1 "$LOCKSTEP_DELAY" "$RB" "$RB" "NETPLAY_TEST_LEAVE_AT=400 $REENTER_SOON"
+RUN_FRAMES=
 
 both() { cat "$OUT/$1-host.log" "$OUT/$1-client.log" 2>/dev/null; }
 count() { both "$1" | grep -c "$2"; }
@@ -156,7 +165,7 @@ skipped() { [ -f "$OUT/$1-skipped" ]; }
 
 echo
 printf '%-10s %7s %8s %10s %8s %8s\n' case frames stalled rollbacks in-sync desyncs
-for c in clean lockstep short rollback one-sided inexact canon save-arms stretch-rare stretch-busy stretch-none too-large save-fails-host save-fails-client; do
+for c in clean lockstep short rollback one-sided inexact canon save-arms stretch-rare stretch-busy stretch-none too-large save-fails-host save-fails-client reenter; do
 	skipped $c && { printf '%-10s %7s\n' $c skipped; continue; }
 	printf '%-10s %7s %8s %10s %8s %8s\n' $c "$(frames_of $c)" "$(stalled_of $c)" \
 		"$(rollbacks_of $c)" "$(count $c 'in sync at frame')" "$(count $c 'DESYNC')"
@@ -186,8 +195,9 @@ fi
 say $? "one-sided: lockstep, in sync"
 
 if ! skipped inexact; then
-	[ "$(count inexact 'DESYNC')" -ge 2 ] && [ "$(count inexact 'rollback ended')" -eq 2 ]
-	say $? "inexact load: the second mismatch ends rollback on both devices"
+	[ "$(count inexact 'DESYNC')" -ge 2 ] && [ "$(count inexact 'rollback ended')" -eq 2 ] && \
+		[ "$(count inexact 'for the rest of the session')" -eq 2 ] && [ "$(count inexact 'started again')" -eq 0 ]
+	say $? "inexact load: the second mismatch ends rollback on both devices, for good"
 	last=$(grep -n "rollback ended" "$OUT/inexact-client.log" | tail -1 | cut -d: -f1)
 	after=$(tail -n +"${last:-1}" "$OUT/inexact-client.log" | grep -c "in sync at frame")
 	late=$(tail -n +"${last:-1}" "$OUT/inexact-client.log" | grep -c "DESYNC")
@@ -228,9 +238,21 @@ for side in host client; do
 	last=$(grep -n "rollback ended" "$OUT/$c-client.log" | tail -1 | cut -d: -f1)
 	after=$(tail -n +"${last:-1}" "$OUT/$c-client.log" | grep -c "in sync at frame")
 	[ "$(count $c 'core:save_failed')" -eq 1 ] && [ "$held" -eq 1 ] && [ "$(count $c 'rollback ended')" -eq 2 ] && \
+		[ "$(count $c 'started again')" -eq 0 ] && \
 		[ -n "$last" ] && [ "$after" -ge 1 ] && [ "$(count $c 'DESYNC')" -eq 0 ] && ran $c
 	say $? "a save fails on the $side: it holds, both leave for lockstep and stay in sync ($after checks after)"
 done
+
+if ! skipped reenter; then
+	last=$(grep -n "rollback started again" "$OUT/reenter-client.log" | tail -1 | cut -d: -f1)
+	after=$(tail -n +"${last:-1}" "$OUT/reenter-client.log" | grep -c "in sync at frame")
+	replayed=$(tail -n +"${last:-1}" "$OUT/reenter-client.log" | sed -n 's/.*rollback: \([0-9]*\) rollbacks, .*/\1/p' | awk '{t+=$1} END {print t+0}')
+	ran reenter && [ "$(count reenter 'rollback ended')" -eq 2 ] && \
+		[ "$(count reenter 'for the rest of the session')" -eq 0 ] && \
+		[ "$(count reenter 'rollback started again')" -eq 2 ] && [ -n "$last" ] && \
+		[ "$after" -ge 1 ] && [ "$replayed" -gt 0 ] && [ "$(count reenter 'DESYNC')" -eq 0 ]
+	say $? "a leave for pacing: rollback starts again on both, replays and stays in sync ($after checks, $replayed rollbacks after)"
+fi
 
 [ "$fail" -eq 0 ] && echo PASS || echo FAIL
 exit $fail

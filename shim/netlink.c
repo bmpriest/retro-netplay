@@ -276,6 +276,7 @@ static struct {
 	uint32_t resync_begin_epoch;
 	uint32_t resync_begin_frame;
 	NetLinkRecoveryKind resync_begin_kind;
+	uint32_t resync_begin_arg;
 	bool     resync_begin_ready;
 	uint32_t resync_ack_epoch;
 	bool     resync_ack_loaded;
@@ -1594,10 +1595,13 @@ static void* worker(void* arg) {
 			pthread_mutex_lock(&nl.lock);
 			nl.resync_begin_epoch = ntohl(*(uint32_t*)buf);
 			nl.resync_begin_frame = ntohl(*(uint32_t*)(buf + 4));
-			uint32_t kind = ntohl(*(uint32_t*)(buf + 8));
+			uint32_t word = ntohl(*(uint32_t*)(buf + 8));
+			uint32_t kind = word & 0xffu;
 			nl.resync_begin_kind = kind == NETLINK_RECOVERY_RESET ? NETLINK_RECOVERY_RESET
-			                     : kind == NETLINK_RECOVERY_SYNC_LOCKSTEP
-			                     ? NETLINK_RECOVERY_SYNC_LOCKSTEP : NETLINK_RECOVERY_SYNC;
+			                     : kind == NETLINK_RECOVERY_SYNC_LOCKSTEP ? NETLINK_RECOVERY_SYNC_LOCKSTEP
+			                     : kind == NETLINK_RECOVERY_SYNC_ROLLBACK ? NETLINK_RECOVERY_SYNC_ROLLBACK
+			                     : NETLINK_RECOVERY_SYNC;
+			nl.resync_begin_arg = word >> 8;
 			nl.resync_begin_ready = true;
 			/* BEGIN owns the state stream which follows it: anything still
 			 * queued or half-received belongs to an abandoned attempt. */
@@ -2323,8 +2327,8 @@ static bool send_u32_control(uint8_t cmd, uint32_t value) {
 bool NetLink_requestResync(uint32_t frame) { return send_u32_control(CMD_RESYNC_REQUEST, frame); }
 bool NetLink_commitResync(uint32_t epoch)  { return send_u32_control(CMD_RESYNC_COMMIT, epoch); }
 
-bool NetLink_beginResync(uint32_t epoch, uint32_t resume_frame, NetLinkRecoveryKind kind) {
-	uint32_t wire[3] = { htonl(epoch), htonl(resume_frame), htonl((uint32_t)kind) };
+bool NetLink_beginResync(uint32_t epoch, uint32_t resume_frame, NetLinkRecoveryKind kind, uint32_t arg) {
+	uint32_t wire[3] = { htonl(epoch), htonl(resume_frame), htonl((uint32_t)kind | (arg << 8)) };
 	return send_command(CMD_RESYNC_BEGIN, wire, sizeof(wire));
 }
 
@@ -2341,13 +2345,14 @@ bool NetLink_takeResyncRequest(uint32_t* frame) {
 	return ok;
 }
 
-bool NetLink_takeResyncBegin(uint32_t* epoch, uint32_t* resume_frame, NetLinkRecoveryKind* kind) {
+bool NetLink_takeResyncBegin(uint32_t* epoch, uint32_t* resume_frame, NetLinkRecoveryKind* kind, uint32_t* arg) {
 	pthread_mutex_lock(&nl.lock);
 	bool ok = nl.resync_begin_ready;
 	if (ok) {
 		*epoch = nl.resync_begin_epoch;
 		*resume_frame = nl.resync_begin_frame;
 		*kind = nl.resync_begin_kind;
+		*arg = nl.resync_begin_arg;
 		nl.resync_begin_ready = false;
 	}
 	pthread_mutex_unlock(&nl.lock);

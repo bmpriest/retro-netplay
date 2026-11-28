@@ -15,7 +15,7 @@
 #
 # Each pass, re-arming between phases:
 #   lockstep   FC, SFC, MD, GB/GBC (Gambatte dual), PS, NDS (DSperate)
-#   rollback   FC, SFC, MD with ctl set rollback 1 on both
+#   rollback   FC, SFC, MD with ctl set rollback 1 (the host decides; set on both)
 #   armgba     GB, GBC, GBA on armGBA in Together mode (GB and GBC pinned to
 #              it: the table runs Gambatte there)
 #   mgba       GBA on mGBA Dual, pinned (the table ranks armGBA first)
