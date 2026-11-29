@@ -6282,7 +6282,7 @@ static uint32_t rb_mem_hash(void) {
 
 /* Both identities carry the offer; both devices reach the same verdict. */
 static void rb_agree(uint32_t peer_mode) {
-	bool live = rb_offer && !rb_final;
+	bool live = rb_offer && !rb_final && NetLink_featureAgreed(NPF_ROLLBACK);
 	bool peer_offers = (peer_mode & RB_MODE_OFFER) != 0;
 	bool peer_canon = (peer_mode & RB_MODE_CANON) != 0;
 	rb_agreed = live && peer_offers && peer_canon == (rb_canon != 0);

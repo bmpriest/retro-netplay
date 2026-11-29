@@ -122,7 +122,9 @@ mount_stage_pak() {
 		echo '#!/bin/sh'
 		echo "# $MARKER - wraps $_tag, original preserved as launch.sh.old"
 		echo 'DIR="$(dirname "$0")"'
-		echo "NETPLAY_PAK=\"$NP\""
+		echo 'NETPLAY_PAK=""'
+		echo '[ -f /tmp/netplay/active-pak ] && NETPLAY_PAK="$(cat /tmp/netplay/active-pak 2>/dev/null)"'
+		echo "[ -d \"\$NETPLAY_PAK/launcher\" ] || NETPLAY_PAK=\"$NP\""
 		echo 'export NETPLAY_PAK'
 		echo '[ -f "$NETPLAY_PAK/launcher/pre-launch.sh" ] && . "$NETPLAY_PAK/launcher/pre-launch.sh"'
 		echo 'exec "$DIR/launch.sh.old" "$@"'

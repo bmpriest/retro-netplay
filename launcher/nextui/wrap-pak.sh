@@ -51,8 +51,8 @@ wrappable() {
 		[ -d "$_pak" ] || continue
 		_launch="$_pak/launch.sh"
 		[ -f "$_launch" ] || continue
-		grep -q "$MARKER" "$_launch" 2>/dev/null && continue
 		mount_is_mounted "$_pak" && { echo "$_pak"; continue; }
+		grep -q "$MARKER" "$_launch" 2>/dev/null && continue
 
 		[ -n "$(mount_launch_cores "$_launch")" ] && echo "$_pak"
 	done

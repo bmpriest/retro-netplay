@@ -19,20 +19,29 @@
 # Its stdout is the answer ("ok ..." / "error ..." last); its log goes to
 # netplay-ctl.txt next to the app's own.
 
-if [ -f /mnt/SDCARD/App/Netplay/launcher/firmware.sh ]; then
+_spruce_dir=Netplay
+_nextui_pak=Netplay.pak
+if [ "${NETPLAY_BETA:-0}" = 1 ]; then
+	_spruce_dir=Netplay-Beta
+	_nextui_pak=Netplay-Beta.pak
+fi
+
+if [ -f "/mnt/SDCARD/App/$_spruce_dir/launcher/firmware.sh" ]; then
 	# spruce: as App/Netplay/launch.sh sets it up.
 	. /mnt/SDCARD/spruce/scripts/helperFunctions.sh >/dev/null 2>&1
-	. /mnt/SDCARD/App/Netplay/launcher/firmware.sh
+	NETPLAY_PAK="/mnt/SDCARD/App/$_spruce_dir"
+	export NETPLAY_PAK
+	. "$NETPLAY_PAK/launcher/firmware.sh"
 	pak=$NETPLAY_PAK
 	PLATFORM=$(np_spruce_platform "$PLATFORM") || { echo "error no Netplay build for this device"; exit 1; }
 	LOGS_PATH=$NETPLAY_LOGS
 	HOME=$NETPLAY_STATE/home
 	export PLATFORM LOGS_PATH HOME
 else
-	for pak in /mnt/SDCARD/Tools/*/Netplay.pak; do
+	for pak in /mnt/SDCARD/Tools/*/"$_nextui_pak"; do
 		[ -x "$pak/launch.sh" ] && break
 	done
-	[ -d "$pak" ] || { echo "error no Netplay.pak"; exit 1; }
+	[ -d "$pak" ] || { echo "error no $_nextui_pak"; exit 1; }
 
 	: "${SDCARD_PATH:=/mnt/SDCARD}"
 	PLATFORM=$(basename "$(dirname "$pak")")

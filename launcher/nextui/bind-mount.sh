@@ -230,7 +230,8 @@ do_boot() {
 do_activate() {
 	for _pak in "$SYS_EMUS"/*.pak; do
 		[ -d "$_pak" ] || continue
-		if mount_is_ours "$_pak"; then
+		if mount_is_ours "$_pak" || \
+		   { mount_is_mounted "$_pak" && grep -q "$MARKER" "$_pak/launch.sh" 2>/dev/null; }; then
 			do_up && do_hook_install
 			return $?
 		fi
