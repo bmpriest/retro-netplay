@@ -50,7 +50,10 @@
 : "${SYSTEM_PATH:=$SDCARD_PATH/.system/$PLATFORM}"
 : "${USERDATA_PATH:=$SDCARD_PATH/.userdata/$PLATFORM}"
 
-NP="$SDCARD_PATH/Tools/$PLATFORM/Netplay.pak"
+NP="${NETPLAY_PAK:-$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)}"
+[ -f "$NP/launcher/mount-common.sh" ] || NP="$SDCARD_PATH/Tools/$PLATFORM/Netplay.pak"
+NETPLAY_PAK="$NP"
+export NETPLAY_PAK
 . "$NP/launcher/state-path.sh"
 STAGE="$NP/mounts"
 MOUNT_STAGE="$STAGE"
@@ -135,10 +138,19 @@ do_up() {
 		if mount_is_mounted "$_pak"; then
 			if mount_is_ours "$_pak"; then
 				_owned=$((_owned + 1)); log "$_tag already up"
+				continue
+			elif grep -q "$MARKER" "$_pak/launch.sh" 2>/dev/null; then
+				# Sibling Netplay install (e.g. Netplay.pak <-> Netplay-Beta.pak):
+				# uncover it and fall through to mount this pak's staged copy.
+				if ! umount "$_pak" 2>/dev/null; then
+					_fail=$((_fail + 1)); log "$_tag mounted by sibling Netplay and could not unmount"
+					continue
+				fi
+				log "switched $_tag from sibling Netplay mount"
 			else
 				_fail=$((_fail + 1)); log "$_tag mounted by another tool - leaving it alone"
+				continue
 			fi
-			continue
 		fi
 
 		if ! mount_staged_ok "$_dst" || mount_needs_resync "$_pak"; then
@@ -235,13 +247,19 @@ do_activate() {
 # everywhere beats two that each work somewhere.
 
 hook_line() {
-	echo "test -x \"\$SDCARD_PATH/Tools/\$PLATFORM/Netplay.pak/launcher/bind-mount.sh\" && \"\$SDCARD_PATH/Tools/\$PLATFORM/Netplay.pak/launcher/bind-mount.sh\" boot # $HOOK_TAG"
+	_pak_name="$(basename "$NP")"
+	echo "test -x \"\$SDCARD_PATH/Tools/\$PLATFORM/$_pak_name/launcher/bind-mount.sh\" && \"\$SDCARD_PATH/Tools/\$PLATFORM/$_pak_name/launcher/bind-mount.sh\" boot # $HOOK_TAG"
 }
 
 do_hook_install() {
+	_want="$(hook_line)"
 	if [ -f "$AUTO" ] && grep -q "$HOOK_TAG" "$AUTO" 2>/dev/null; then
-		log "boot hook already present"
-		return 0
+		if grep -Fq "$_want" "$AUTO" 2>/dev/null; then
+			log "boot hook already present"
+			return 0
+		fi
+		# Update existing hook when switching between Netplay.pak and Netplay-Beta.pak.
+		grep -v "$HOOK_TAG" "$AUTO" > "$AUTO.tmp" && mv "$AUTO.tmp" "$AUTO"
 	fi
 	if [ ! -f "$AUTO" ]; then
 		mkdir -p "$(dirname "$AUTO")"

@@ -3629,6 +3629,18 @@ bool NS_arm(NS_Role role, const char* peer_ip, char* err, int errlen) {
 	}
 	fclose(f);
 
+	/* Record which pak armed this session so shared emulator hooks (NextUI
+	 * minarch.elf / launch stubs, spruce RetroArch / DS shadows) route to
+	 * this pak even when Netplay.pak and Netplay-Beta.pak coexist on SD. */
+	mkdir("/tmp/netplay", 0755);
+	{
+		FILE* ap = fopen("/tmp/netplay/active-pak", "w");
+		if (ap) {
+			fprintf(ap, "%s\n", ns_pak);
+			fclose(ap);
+		}
+	}
+
 	char cmd[1200];
 	snprintf(cmd, sizeof(cmd), "cp '%s/session.conf' '%s/session'", ns_state, ns_state);
 	if (system(cmd) != 0) {

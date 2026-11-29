@@ -22,7 +22,13 @@
 #                     one this device has, and end the menu: spruce reopens it
 #                     there (several seconds: PyUI's own start-up)
 
-. /mnt/SDCARD/App/Netplay/launcher/firmware.sh
+if [ -z "$NETPLAY_PAK" ] && [ -r /tmp/netplay/active-pak ]; then
+	_ap="$(cat /tmp/netplay/active-pak 2>/dev/null)"
+	[ -f "$_ap/launcher/firmware.sh" ] && NETPLAY_PAK="$_ap"
+fi
+: "${NETPLAY_PAK:=$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)}"
+[ -f "$NETPLAY_PAK/launcher/firmware.sh" ] || NETPLAY_PAK=/mnt/SDCARD/App/Netplay
+. "$NETPLAY_PAK/launcher/firmware.sh"
 
 ROMS=$SDCARD_PATH/Roms
 JQ=$SDCARD_PATH/spruce/bin64/jq

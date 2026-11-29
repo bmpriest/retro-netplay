@@ -1,10 +1,23 @@
 .PHONY: corecmp cores-gearsystem app-spruce dist-spruce udhcpd check-udhcpd cores-dsp check-dsp cores-nds check-nds drastic-radio dist dist-base dist-compatibility dist-full shim cores core-sources compatibility compatibility-sources compatibility-armv7 compatibility-aarch64 compatibility-spruce32 compatibility-spruce32-sources check-compatibility check-netplay-cores cores-gambatte cores-gambatte-dual cores-gpsp cores-mgba cores-mgba-dual mgba-pak gblc-pak app test test-gambatte-dual clean help nds-pak nds-wifi-hooks nds-wifi-paks nds-wifi-a30-pak varnish check-varnish
 .PHONY: dist-complete rollback-sources rollback-cores
 
-PAK        := Netplay.pak
+# Set BETA=1 to stage side-by-side beta packages (Netplay-Beta.pak / App/Netplay-Beta)
+# that coexist on the SD card alongside a release Netplay install.
+BETA ?= 0
+ifeq ($(BETA),1)
+PAK            := Netplay-Beta.pak
+BASE_ARCHIVE   := dist/Netplay-Beta.pak.zip
+FULL_ARCHIVE   := dist/NextUI-Netplay-Beta-Complete.zip
+SPRUCE_APP_DIR := Netplay-Beta
+SPRUCE_ARCHIVE := dist/Spruce-Netplay-Beta-Complete.zip
+else
+PAK            := Netplay.pak
 BASE_ARCHIVE   := dist/Netplay.pak.zip
-COMPAT_ARCHIVE := dist/compatibility-cores.zip
 FULL_ARCHIVE   := dist/NextUI-Netplay-Complete.zip
+SPRUCE_APP_DIR := Netplay
+SPRUCE_ARCHIVE := dist/Spruce-Netplay-Complete.zip
+endif
+COMPAT_ARCHIVE := dist/compatibility-cores.zip
 BASE_STAGE     := dist/stage-base
 COMPAT_STAGE   := dist/stage-compatibility
 FULL_STAGE     := dist/stage-full
@@ -663,7 +676,6 @@ SPRUCE_PLATFORMS := tg5040 tg5050 my355 h700 my282 my285
 # A30's toolchain and SDK - NextUI's own my285 image is that toolchain - and
 # runs the A30's shim and packaged cores; only its app binaries are its own.
 SPRUCE_STAGE     := dist/stage-spruce
-SPRUCE_ARCHIVE   := dist/Spruce-Netplay-Complete.zip
 # The my355 build (the Flip and every dArkMoss device) is compiled with the
 # H700 toolchain, the build those bases have run so far; PLATFORM at runtime
 # still selects my355's cores, state and Wi-Fi profile.
@@ -679,9 +691,12 @@ app-spruce: stamp-commit
 dist-spruce: $(foreach p,$(SPRUCE_PLATFORMS),check-shim-$(if $(filter my285,$(p)),my282,$(p)) check-spruce-app-$(p)) check-spruce-cable-tg5040 check-netplay-cores check-udhcpd check-compatibility \
              $(DRASTIC_RADIO)
 	@rm -rf "$(SPRUCE_STAGE)" "$(SPRUCE_ARCHIVE)"
-	@D="$(SPRUCE_STAGE)/App/Netplay"; \
+	@D="$(SPRUCE_STAGE)/App/$(SPRUCE_APP_DIR)"; \
 	launcher/flatten.sh spruce "$$D/launcher" && \
 	mv "$$D/launcher/launch.sh" "$$D/launcher/config.json" "$$D/" && \
+	if [ "$(BETA)" = "1" ]; then \
+		sed -i 's/"label":[[:space:]]*"Netplay"/"label": "Netplay Beta"/' "$$D/config.json"; \
+	fi && \
 	mv "$$D/launcher/session.conf.example" "$$D/launcher/pak_hints.json" \
 	   "$$D/launcher/pak_onboarding.json" "$$D/" && \
 	cp README.md "$$D/" && \
@@ -806,6 +821,11 @@ dist-base: $(BASE_DIST_CHECKS)
 	@mkdir -p "$(BASE_STAGE)/$(PAK)/launcher" "$(BASE_STAGE)/$(PAK)/state" dist
 
 	@cp pak.json README.md "$(BASE_STAGE)/$(PAK)/"
+	@if [ "$(BETA)" = "1" ]; then \
+		sed -i -e 's/"name":[[:space:]]*"Netplay"/"name": "Netplay Beta"/' \
+		       -e 's/"release_filename":[[:space:]]*"NextUI-Netplay-Complete.zip"/"release_filename": "NextUI-Netplay-Beta-Complete.zip"/' \
+		       "$(BASE_STAGE)/$(PAK)/pak.json"; \
+	fi
 	@git rev-parse HEAD > "$(BASE_STAGE)/$(PAK)/SOURCE_COMMIT"
 	@cp launcher/nextui/pak-launch.sh "$(BASE_STAGE)/$(PAK)/launch.sh"
 	@launcher/flatten.sh nextui "$(BASE_STAGE)/$(PAK)/launcher"

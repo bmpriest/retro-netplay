@@ -10,7 +10,12 @@
 # with the arguments we were given, byte for byte.
 
 SDCARD_PATH=/mnt/SDCARD
-. "$SDCARD_PATH/App/Netplay/launcher/firmware.sh"
+if [ -z "$NETPLAY_PAK" ] && [ -r /tmp/netplay/active-pak ]; then
+	_ap="$(cat /tmp/netplay/active-pak 2>/dev/null)"
+	[ -f "$_ap/launcher/firmware.sh" ] && NETPLAY_PAK="$_ap"
+fi
+: "${NETPLAY_PAK:=$SDCARD_PATH/App/Netplay}"
+. "$NETPLAY_PAK/launcher/firmware.sh"
 NP="$NETPLAY_PAK"
 
 STASH=/tmp/netplay/ra

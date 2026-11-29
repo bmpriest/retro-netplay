@@ -27,7 +27,13 @@
 # SDCARD_PATH/PLATFORM alone was fragile - the stub does not export them.
 if [ -n "$1" ] && [ -d "$1" ]; then
 	NP="$1"
-else
+elif [ -n "$NETPLAY_PAK" ] && [ -d "$NETPLAY_PAK" ]; then
+	NP="$NETPLAY_PAK"
+elif [ -r /tmp/netplay/active-pak ]; then
+	_ap="$(cat /tmp/netplay/active-pak 2>/dev/null)"
+	[ -d "$_ap" ] && NP="$_ap"
+fi
+if [ -z "$NP" ]; then
 	: "${SDCARD_PATH:=/mnt/SDCARD}"
 	: "${PLATFORM:=tg5040}"
 	NP="$SDCARD_PATH/Tools/$PLATFORM/Netplay.pak"

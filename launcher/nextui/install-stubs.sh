@@ -17,7 +17,8 @@
 : "${PLATFORM:=tg5040}"
 : "${SYSTEM_PATH:=$SDCARD_PATH/.system/$PLATFORM}"
 
-NP="$SDCARD_PATH/Tools/$PLATFORM/Netplay.pak"
+NP="${NETPLAY_PAK:-$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)}"
+[ -f "$NP/launcher/state-path.sh" ] || NP="$SDCARD_PATH/Tools/$PLATFORM/Netplay.pak"
 . "$NP/launcher/state-path.sh"
 STUB="$NP/launcher/launch-stub.sh"
 MANIFEST="$NETPLAY_STATE/stubs.list"

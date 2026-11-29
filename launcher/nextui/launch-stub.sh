@@ -30,7 +30,11 @@ if [ ! -f "$ORIGINAL" ]; then
 fi
 
 # Shared with the bind-mount routes - see pre-launch.sh.
-NETPLAY_PAK="$SDCARD_PATH/Tools/$PLATFORM/Netplay.pak"
+if [ -z "$NETPLAY_PAK" ] && [ -r /tmp/netplay/active-pak ]; then
+	_ap="$(cat /tmp/netplay/active-pak 2>/dev/null)"
+	[ -d "$_ap" ] && NETPLAY_PAK="$_ap"
+fi
+: "${NETPLAY_PAK:=$SDCARD_PATH/Tools/$PLATFORM/Netplay.pak}"
 export NETPLAY_PAK
 [ -f "$NETPLAY_PAK/launcher/pre-launch.sh" ] && . "$NETPLAY_PAK/launcher/pre-launch.sh"
 

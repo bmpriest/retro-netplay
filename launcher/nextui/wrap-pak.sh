@@ -32,7 +32,8 @@
 : "${PLATFORM:=tg5040}"
 : "${SYSTEM_PATH:=$SDCARD_PATH/.system/$PLATFORM}"
 
-NP="$SDCARD_PATH/Tools/$PLATFORM/Netplay.pak"
+NP="${NETPLAY_PAK:-$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)}"
+[ -f "$NP/launcher/mount-common.sh" ] || NP="$SDCARD_PATH/Tools/$PLATFORM/Netplay.pak"
 STAGE="$NP/wrapped"
 MOUNT_STAGE="$STAGE"
 SD_EMUS="$SDCARD_PATH/Emus/$PLATFORM"
@@ -93,10 +94,17 @@ do_up() {
 		if mount_is_mounted "$_pak"; then
 			if mount_is_ours "$_pak"; then
 				_owned=$((_owned + 1)); log "$_tag already up"
+				continue
+			elif grep -q "$MARKER" "$_pak/launch.sh" 2>/dev/null; then
+				if ! umount "$_pak" 2>/dev/null; then
+					_fail=$((_fail + 1)); log "$_tag mounted by sibling Netplay and could not unmount"
+					continue
+				fi
+				log "switched $_tag from sibling Netplay mount"
 			else
 				_fail=$((_fail + 1)); log "$_tag mounted by another tool - leaving it alone"
+				continue
 			fi
-			continue
 		fi
 
 		# Not mounted, so the original is what we read: restage it here. A pak
