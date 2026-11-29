@@ -38,7 +38,8 @@ receive() {
 	[ -z "$(pidof minarch.elf 2>/dev/null)" ] || { log "dropped $rel from $nick: game is running"; answer_back busy; return 0; }
 	[ -d /tmp/netplay-invite.lock ] && { answer_back busy; return 0; }
 	mkdir /tmp/netplay-invite.lock 2>/dev/null || { answer_back busy; return 0; }
-	trap 'rmdir /tmp/netplay-invite.lock 2>/dev/null' EXIT
+	menu_stopped=0
+	trap '[ "$menu_stopped" = 1 ] && kill -CONT "$menu" 2>/dev/null; rmdir /tmp/netplay-invite.lock 2>/dev/null' EXIT
 	available=0
 	[ -f "$rom" ] && available=1
 	"$NP/bin/$PLATFORM/netplay-quickmenu.elf" --invite "$nick" "$game" "$available" >> "$LOG" 2>&1
@@ -70,8 +71,10 @@ receive() {
 	LD_LIBRARY_PATH=$SYSTEM_PATH/lib:${LD_LIBRARY_PATH:-}
 	export SYSTEM_PATH USERDATA_PATH SHARED_USERDATA_PATH BIOS_PATH SAVES_PATH CHEATS_PATH LOGS_PATH HOME NETPLAY_INVITED PATH LD_LIBRARY_PATH
 	kill -STOP "$menu" 2>/dev/null || return 0
+	menu_stopped=1
 	sh "$launcher" "$rom" >> "$LOG" 2>&1
 	kill -CONT "$menu" 2>/dev/null || :
+	menu_stopped=0
 }
 
 case "$1" in

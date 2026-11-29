@@ -149,6 +149,10 @@ fi
 
 # Rejoin the ad hoc network, Wi-Fi power save: as for every NextUI pak.
 . "$NP/launcher/pre-launch.sh"
+if [ -n "$NETPLAY_SESSION" ] && [ ! -f "$NETPLAY_SESSION" ] &&
+   [ "$NETPLAY_FORCE_SHIM" != "1" ] && [ ! -f "$NETPLAY_STATE/force-shim" ]; then
+	PLATFORM="$SPRUCE_PLATFORM" exec "$REAL_RA" "$@"
+fi
 
 np_route_core "$SPRUCE_CORE" "$CORE"
 np_stage_shim || PLATFORM="$SPRUCE_PLATFORM" exec "$REAL_RA" "$@"

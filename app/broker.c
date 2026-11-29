@@ -39,7 +39,8 @@ static bool write_pid(const char* path) {
 
 static void publish_status(const char* status_path, const NS_SessionInfo* session) {
 	NS_Client clients[NS_MAX_CLIENTS];
-	int count = NS_hotspotClients(clients, NS_MAX_CLIENTS);
+	/* Only ad-hoc sessions run hostapd; skip pidof/iw subprocesses on LAN/internet/cable. */
+	int count = session->psk[0] ? NS_hotspotClients(clients, NS_MAX_CLIENTS) : 0;
 
 	/* LAN hosts do not have a station table owned by hostapd. Compatibility
 	 * negotiation still gives us the admitted peer's address. */
@@ -51,16 +52,25 @@ static void publish_status(const char* status_path, const NS_SessionInfo* sessio
 		count = 1;
 	}
 
+	char buf[1024];
+	int pos = snprintf(buf, sizeof(buf), "pid=%d\nnetwork=%s\nguest_count=%d\n",
+	                   getpid(), session->network, count);
+	for (int i = 0; i < count && pos > 0 && (size_t)pos < sizeof(buf); i++) {
+		int n = snprintf(buf + pos, sizeof(buf) - (size_t)pos,
+		                 "guest_%d_id=%s\nguest_%d_ip=%s\n",
+		                 i, clients[i].mac, i, clients[i].ip);
+		if (n < 0) break;
+		pos += n;
+	}
+	static char last_status[1024];
+	if (!strcmp(buf, last_status)) return;
+	snprintf(last_status, sizeof(last_status), "%s", buf);
+
 	char temporary[600];
 	snprintf(temporary, sizeof(temporary), "%s.tmp.%d", status_path, getpid());
 	FILE* f = fopen(temporary, "w");
 	if (!f) return;
-	fprintf(f, "pid=%d\nnetwork=%s\nguest_count=%d\n",
-	        getpid(), session->network, count);
-	for (int i = 0; i < count; i++) {
-		fprintf(f, "guest_%d_id=%s\nguest_%d_ip=%s\n",
-		        i, clients[i].mac, i, clients[i].ip);
-	}
+	fputs(buf, f);
 	if (fclose(f) == 0) rename(temporary, status_path);
 	else remove(temporary);
 }

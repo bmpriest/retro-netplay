@@ -7,10 +7,11 @@
 #include <time.h>
 #include <fcntl.h>
 #include <errno.h>
-#include <string.h>
+#include <poll.h>
 #include <stdlib.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
+#include <netinet/ip.h>
 #include <arpa/inet.h>
 
 /* A host must not run dozens of command generations ahead of the client and
@@ -319,6 +320,8 @@ static void make_source_mac_unique(uint8_t *frame, size_t length)
 	memcpy(local_firmware_mac, original, sizeof(local_firmware_mac));
 	memcpy(local_wire_mac, replacement, sizeof(local_wire_mac));
 	local_mac_known = 1;
+	if (!dwifi_transport_shared_mac)
+		return;
 	for (size_t offset = 4; offset <= 16; offset += 6) {
 		if (memcmp(wifi + offset, original, sizeof(original)) == 0)
 			memcpy(wifi + offset, replacement, sizeof(replacement));
@@ -506,9 +509,13 @@ static void start_mp_datagrams(const char *session_path)
 	if (!port || !peer[0])
 		return;
 
-	mp_udp_fd = socket(AF_INET, SOCK_DGRAM, 0);
+	mp_udp_fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
 	if (mp_udp_fd < 0)
 		return;
+	int one = 1;
+	(void)setsockopt(mp_udp_fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+	int tos = IPTOS_LOWDELAY;
+	(void)setsockopt(mp_udp_fd, IPPROTO_IP, IP_TOS, &tos, sizeof(tos));
 	int flags = fcntl(mp_udp_fd, F_GETFL, 0);
 	if (flags >= 0)
 		(void)fcntl(mp_udp_fd, F_SETFL, flags | O_NONBLOCK);
@@ -1092,7 +1099,12 @@ void dwifi_transport_await_for_peer(void *opaque)
 			}
 			return;
 		}
-		usleep(DWIFI_REPLY_WAIT_STEP_US);
+		if (mp_udp_fd >= 0) {
+			struct pollfd pfd = { .fd = mp_udp_fd, .events = POLLIN, .revents = 0 };
+			(void)poll(&pfd, 1, 1);
+		} else {
+			usleep(DWIFI_REPLY_WAIT_STEP_US);
+		}
 		/* This sleep is a transport artifact with no counterpart on hardware,
 		 * and the emulated clock does not move across it — so the host's beacon
 		 * timer is frozen for the whole stall while the client, which measures
@@ -1225,7 +1237,12 @@ void dwifi_transport_poll(struct dwifi_model *model)
 			if (monotonic_ms() - peer_clock_seen_ms >=
 			    DWIFI_PEER_CLOCK_FRESH_MS)
 				break;
+			if (mp_udp_fd >= 0) {
+			struct pollfd pfd = { .fd = mp_udp_fd, .events = POLLIN, .revents = 0 };
+			(void)poll(&pfd, 1, 1);
+		} else {
 			usleep(DWIFI_REPLY_WAIT_STEP_US);
+		}
 			if (beacon_in_barrier())
 				dwifi_model_advance_beacon_wall_us(model,
 					DWIFI_REPLY_WAIT_STEP_US);

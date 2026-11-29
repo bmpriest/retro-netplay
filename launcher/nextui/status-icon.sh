@@ -76,7 +76,7 @@ session_state() {
 # Over gameplay a centred icon would cover the game; the shim draws its own
 # in-game notices.
 in_game() {
-	pidof minarch.elf >/dev/null 2>&1
+	pidof minarch.elf drastic dsperate >/dev/null 2>&1
 }
 
 # Straight to Varnish's command FIFO rather than through its binary: the
@@ -125,7 +125,11 @@ watch() {
 			_since=0
 			_daemon=$_now_daemon
 		fi
-		sleep 1
+		if [ "$_want" = hidden ]; then
+			sleep 3
+		else
+			sleep 1
+		fi
 	done
 	hide
 	rm -f "$PIDFILE"

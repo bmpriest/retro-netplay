@@ -1034,7 +1034,8 @@ static void hooked_execute_events(void *system)
 	if (dwifi_transport_is_active())
 		locate_guest_packet_ram(observed_memory);
 #endif
-	if (dwifi_transport_is_active() && !packet_writer_ready && original_store16) {
+	if (dwifi_transport_is_active() && !packet_writer_ready && original_store16 &&
+	    observed_memory) {
 		dwifi_model_set_packet_write_callback(&wifi_model,
 			hooked_write_packet, observed_memory);
 		trace_text("drastic-wifi packet-writer=ready\n");
@@ -1092,7 +1093,7 @@ static int install_hook(uintptr_t target, const uint32_t *expected,
 	*trampoline = make_trampoline(target, expected);
 	if (!*trampoline)
 		return -1;
-	if (mprotect((void *)page, (size_t)page_size,
+	if (mprotect((void *)page, (size_t)page_size * 2,
 		PROT_READ | PROT_WRITE | PROT_EXEC) != 0)
 		return -1;
 
@@ -1135,7 +1136,7 @@ static int install_hook(uintptr_t target, const uint32_t *expected,
 	if (!*trampoline)
 		return -1;
 	trace_addresses("trampoline", target, (uintptr_t)*trampoline);
-	if (mprotect((void *)page, (size_t)page_size,
+	if (mprotect((void *)page, (size_t)page_size * 2,
 		PROT_READ | PROT_WRITE | PROT_EXEC) != 0)
 		return -1;
 	trace_addresses("writable", page, (uintptr_t)page_size);

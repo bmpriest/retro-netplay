@@ -472,6 +472,10 @@ int dwifi_model_receive_frame(struct dwifi_model *model,
 		model->rx_halfword_us = frame[8] == UINT8_C(0x14) ? 8u : 16u;
 		uint32_t airtime = (uint32_t)model->rx_pending_frame_length *
 			(frame[8] == UINT8_C(0x14) ? 4u : 8u);
+		uint32_t min_airtime = ((uint32_t)model->rx_pending_stored_length / 2u) *
+			model->rx_halfword_us;
+		if (airtime < min_airtime)
+			airtime = min_airtime;
 		if (!airtime)
 			airtime = WIFI_TIMER_INTERVAL_US;
 		model->rx_complete_at_us = model->us_timestamp + airtime;
@@ -481,8 +485,10 @@ int dwifi_model_receive_frame(struct dwifi_model *model,
 			(uint16_t)(reg16(model, REG_RX_WRITE_CURSOR) << 1);
 		set_rf_status(model, DWIFI_RF_RECEIVING);
 		trace_receive(model, "begin", frame, length, start_address);
-		set_reg16(model, REG_RX_TX_ADDR,
-			(uint16_t)(((start_address + 12) & UINT16_C(0x1ffe)) >> 1));
+		uint16_t payload_address = start_address;
+		for (int i = 0; i < 6; ++i)
+			payload_address = increment_rx_addr(model, payload_address);
+		set_reg16(model, REG_RX_TX_ADDR, (uint16_t)(payload_address >> 1));
 		dwifi_model_raise_irq(model, WIFI_IRQ_RX_START);
 		trace_receive(model, "rx-start-irq", frame, length, start_address);
 		return 1;
@@ -787,7 +793,7 @@ static void start_mp_cmd(struct dwifi_model *model, uint32_t address,
 	}
 
 	uint16_t mask = 0;
-	if (frame_length >= 26 && address + 12 + 24 + 4 <= DWIFI_PACKET_RAM_SIZE)
+	if (frame_length >= 28 && address + 12 + 24 + 4 <= DWIFI_PACKET_RAM_SIZE)
 		mask = load16(model->packet_ram, address + 12 + 24 + 2);
 	model->mp_client_mask = mask;
 	model->mp_client_fail = mask;
@@ -1261,9 +1267,11 @@ static void advance_ms(struct dwifi_model *model)
 		if (post_beacon == 1 && model->wait_for_peer)
 			model->wait_for_peer(model->peer_wait_opaque);
 		post_beacon = reg16(model, REG_BEACON_COUNT2);
-		set_reg16(model, REG_BEACON_COUNT2, --post_beacon);
-		if (!post_beacon)
-			raise_post_beacon_irq(model);
+		if (post_beacon) {
+			set_reg16(model, REG_BEACON_COUNT2, --post_beacon);
+			if (!post_beacon)
+				raise_post_beacon_irq(model);
+		}
 	}
 }
 
@@ -1321,9 +1329,70 @@ void dwifi_model_advance_us(struct dwifi_model *model, uint64_t elapsed_us)
 	model->timer_remainder_us = (uint8_t)(remainder % WIFI_TIMER_INTERVAL_US);
 
 	model->advance_calls++;
-	while (ticks--) {
-		model->tick_count++;
-		model->us_timestamp += WIFI_TIMER_INTERVAL_US;
+	while (ticks > 0) {
+		/* Jump directly to the next scheduled event or 1 ms boundary instead of
+		 * iterating one 8 us tick at a time (125,000 iterations/emulated sec). */
+		uint64_t step = ticks;
+		uint64_t to_ms = (1000u - model->ms_remainder_us + WIFI_TIMER_INTERVAL_US - 1u) /
+			WIFI_TIMER_INTERVAL_US;
+		if (to_ms < step) step = to_ms;
+		if (model->rx_active) {
+			if (model->rx_pending_ptr < model->rx_pending_stored_length) {
+				uint64_t t = model->rx_next_halfword_at_us > model->us_timestamp
+					? (model->rx_next_halfword_at_us - model->us_timestamp + WIFI_TIMER_INTERVAL_US - 1u) / WIFI_TIMER_INTERVAL_US
+					: 1u;
+				if (t < step) step = t;
+			}
+			uint64_t tc = model->rx_complete_at_us > model->us_timestamp
+				? (model->rx_complete_at_us - model->us_timestamp + WIFI_TIMER_INTERVAL_US - 1u) / WIFI_TIMER_INTERVAL_US
+				: 1u;
+			if (tc < step) step = tc;
+		}
+		if (model->us_until_power_on < 0) {
+			uint64_t tp = ((uint64_t)(-model->us_until_power_on) + WIFI_TIMER_INTERVAL_US - 1u) /
+				WIFI_TIMER_INTERVAL_US;
+			if (tp < step) step = tp;
+		}
+		uint16_t us_count_cnt = load16(model->registers, REG_US_COUNT_CNT);
+		uint16_t us_compare_cnt = load16(model->registers, REG_US_COMPARE_CNT);
+		if ((us_count_cnt & 1) && us_compare_cnt) {
+			uint64_t to_1024 = (1024u - (model->us_counter & UINT64_C(0x3f8))) /
+				WIFI_TIMER_INTERVAL_US;
+			if (to_1024 < step) step = to_1024;
+			if (reg16(model, REG_BEACON_COUNT1) ==
+			    (reg16(model, REG_PRE_BEACON) >> 10))
+				step = 1u;
+		}
+		if (model->mp_cmd_active) {
+			uint64_t t = model->mp_reply_deadline_us > model->us_timestamp
+				? (model->mp_reply_deadline_us - model->us_timestamp + WIFI_TIMER_INTERVAL_US - 1u) / WIFI_TIMER_INTERVAL_US
+				: 1u;
+			if (t < step) step = t;
+		}
+		if (model->mp_ack_active) {
+			uint64_t t = model->mp_ack_deadline_us > model->us_timestamp
+				? (model->mp_ack_deadline_us - model->us_timestamp + WIFI_TIMER_INTERVAL_US - 1u) / WIFI_TIMER_INTERVAL_US
+				: 1u;
+			if (t < step) step = t;
+		}
+		if (model->mp_reply_active) {
+			uint64_t t = model->mp_reply_tx_deadline_us > model->us_timestamp
+				? (model->mp_reply_tx_deadline_us - model->us_timestamp + WIFI_TIMER_INTERVAL_US - 1u) / WIFI_TIMER_INTERVAL_US
+				: 1u;
+			if (t < step) step = t;
+		}
+		if (model->tx_deferred) {
+			uint64_t t = model->medium_busy_until_us > model->us_timestamp
+				? (model->medium_busy_until_us - model->us_timestamp + WIFI_TIMER_INTERVAL_US - 1u) / WIFI_TIMER_INTERVAL_US
+				: 1u;
+			if (t < step) step = t;
+		}
+		if (!step) step = 1u;
+
+		ticks -= step;
+		uint64_t step_us = step * WIFI_TIMER_INTERVAL_US;
+		model->tick_count += step;
+		model->us_timestamp += step_us;
 		if (model->rx_active && model->rx_pending_ptr <
 		    model->rx_pending_stored_length &&
 		    model->us_timestamp >= model->rx_next_halfword_at_us) {
@@ -1349,7 +1418,7 @@ void dwifi_model_advance_us(struct dwifi_model *model, uint64_t elapsed_us)
 			model->rx_completing = 0;
 		}
 		if (model->us_until_power_on < 0) {
-			model->us_until_power_on += WIFI_TIMER_INTERVAL_US;
+			model->us_until_power_on += (int32_t)step_us;
 			if (model->us_until_power_on >= 0) {
 				model->us_until_power_on = 0;
 				set_reg16(model, REG_POWER_STATE, 0);
@@ -1357,15 +1426,15 @@ void dwifi_model_advance_us(struct dwifi_model *model, uint64_t elapsed_us)
 				update_power_status(model, 0);
 			}
 		}
-		if (load16(model->registers, REG_US_COUNT_CNT) & 1) {
-			model->us_counter += WIFI_TIMER_INTERVAL_US;
+		if (us_count_cnt & 1) {
+			model->us_counter += step_us;
 			/* The compare is against the counter itself, so it is checked as
 			 * the counter moves rather than on the millisecond tick, which
 			 * drifts off the counter's 1024 us boundaries and would miss it. */
 			/* melonDS raises IRQ15 when the countdown to the next beacon
 			 * reaches W_PreBeacon. Both sides are masked to the 8 us timer
 			 * granularity, as there is no guarantee of an exact landing. */
-			if (load16(model->registers, REG_US_COMPARE_CNT)) {
+			if (us_compare_cnt) {
 				uint32_t uspart = (uint32_t)(model->us_counter &
 					UINT64_C(0x3ff));
 				uint32_t beacon_us =
@@ -1379,7 +1448,7 @@ void dwifi_model_advance_us(struct dwifi_model *model, uint64_t elapsed_us)
 				}
 			}
 			if ((model->us_counter & UINT64_C(0x3f8)) == 0 &&
-			    (load16(model->registers, REG_US_COMPARE_CNT) & 1) &&
+			    (us_compare_cnt & 1) &&
 			    (model->us_counter & ~UINT64_C(0x3ff)) == model->us_compare) {
 				model->beacon_irq_blocked = 0;
 				raise_beacon_irq(model, DWIFI_BEACON_IRQ_US_COMPARE);
@@ -1409,7 +1478,7 @@ void dwifi_model_advance_us(struct dwifi_model *model, uint64_t elapsed_us)
 		if (model->tx_deferred &&
 		    model->us_timestamp >= model->medium_busy_until_us)
 			fire_tx(model);
-		model->ms_remainder_us += WIFI_TIMER_INTERVAL_US;
+		model->ms_remainder_us += (uint16_t)step_us;
 		while (model->ms_remainder_us >= 1000) {
 			model->ms_remainder_us -= 1000;
 			advance_ms(model);

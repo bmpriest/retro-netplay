@@ -3197,7 +3197,7 @@ static void invite_run_handler(char* const fields[5]) {
 	snprintf(script, sizeof(script), "%s/launcher/invite.sh", ns_pak);
 	if (access(script, R_OK) != 0) { ns_log("invitations: no %s on this firmware\n", script); return; }
 	pid_t pid = fork();
-	if (pid != 0) { if (pid > 0) waitpid(pid, NULL, WNOHANG); return; }
+	if (pid != 0) { if (pid > 0) waitpid(pid, NULL, 0); return; }
 	setsid();
 	if (fork() != 0) _exit(0);   /* orphaned, so nobody has to reap it */
 	long max_fd = sysconf(_SC_OPEN_MAX);

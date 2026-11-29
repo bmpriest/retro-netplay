@@ -81,9 +81,9 @@ static void sl_log(const char* fmt, ...) {
 }
 
 static double now_ms(void) {
-	struct timeval t;
-	gettimeofday(&t, NULL);
-	return t.tv_sec * 1e3 + t.tv_usec / 1e3;
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
 }
 
 /* Tabs and newlines would split a field: a nickname or path never has them,
@@ -139,6 +139,20 @@ static void write_status(bool force) {
 	char text[256];
 	status_text(text, sizeof(text));
 	if (!force && !strcmp(text, sl.status_last)) return;
+	/* Avoid rewriting link.status on the SD card every second when only rtt_ms
+	 * jitters: compare the non-RTT prefix and throttle RTT-only updates to 10s. */
+	static double rtt_write_at;
+	if (!force && sl.status_last[0]) {
+		const char* r1 = strstr(text, "rtt_ms=");
+		const char* r2 = strstr(sl.status_last, "rtt_ms=");
+		if (r1 && r2 && (size_t)(r1 - text) == (size_t)(r2 - sl.status_last) &&
+		    !memcmp(text, sl.status_last, (size_t)(r1 - text))) {
+			const char* e1 = strchr(r1, '\n');
+			const char* e2 = strchr(r2, '\n');
+			if (e1 && e2 && !strcmp(e1, e2) && t < rtt_write_at) return;
+		}
+	}
+	rtt_write_at = t + 10000;
 	snprintf(sl.status_last, sizeof(sl.status_last), "%s", text);
 	write_file("link.status", text);
 }

@@ -97,6 +97,7 @@ static uintptr_t load_address, store_address, event_address;
 static void *memory_context; /* DraStic's ARM7 memory context */
 static void *system_context; /* DraStic's system structure */
 static int bound;            /* the radio has DraStic's RAM and IRQ line */
+static int radio_initialized;
 static int bind_failed;
 static uint64_t cycle_remainder; /* scaled sub-microsecond cycles */
 static uint64_t frame_cycles;
@@ -215,13 +216,18 @@ static void hooked_execute_events(void *system)
 	/* A reset or state load can move the counter backwards: count no time. */
 	uint64_t elapsed = after >= before ? after - before : 0;
 
-	uint64_t scaled = elapsed * UINT64_C(1000000) + cycle_remainder;
+	/* Split seconds and remainder so large forward jumps cannot overflow uint64_t. */
+	uint64_t secs = elapsed / ARM9_HZ;
+	uint64_t rem = elapsed % ARM9_HZ;
+	uint64_t scaled = rem * UINT64_C(1000000) + cycle_remainder;
 	cycle_remainder = scaled % ARM9_HZ;
-	uint64_t elapsed_us = scaled / ARM9_HZ;
+	uint64_t elapsed_us = secs * UINT64_C(1000000) + scaled / ARM9_HZ;
 	if (bound && elapsed_us)
 		dwr_advance_us(elapsed_us);
 
 	frame_cycles += elapsed;
+	if (frame_cycles > FRAME_CYCLES * 4)
+		frame_cycles = FRAME_CYCLES;
 	while (frame_cycles >= FRAME_CYCLES) {
 		frame_cycles -= FRAME_CYCLES;
 		dwr_frame();
@@ -383,6 +389,7 @@ static void radio_initialize(void)
 	uintptr_t image = find_main_image();
 	if (!image) {
 		log_line("drastic-wifi: main image not found\n");
+		free(firmware);
 		return;
 	}
 	load_address = image + DWIFI_BRICK_LOAD16_OFFSET;
@@ -392,13 +399,16 @@ static void radio_initialize(void)
 	    !dwifi_words_match((const void *)store_address, store16_prologue, PATCH_WORDS) ||
 	    !dwifi_words_match((const void *)event_address, execute_events_prologue, PATCH_WORDS)) {
 		log_line("drastic-wifi: not the supported DraStic build; no local wireless\n");
+		free(firmware);
 		return;
 	}
 	if (dwr_init(&config) != 0) {
 		log_line("drastic-wifi: radio init failed\n");
+		free(firmware);
 		return;
 	}
 	free(firmware);
+	radio_initialized = 1;
 	log_line("drastic-wifi: %s%s, firmware %zu bytes\n",
 		config.host ? "hosting" : "joining ", config.host ? "" : peer, firmware_size);
 
@@ -410,6 +420,8 @@ static void radio_initialize(void)
 __attribute__((destructor))
 static void radio_shutdown(void)
 {
+	if (!radio_initialized)
+		return;
 	if (bound)
 		log_line("drastic-wifi: %llu Wi-Fi interrupts raised\n",
 			(unsigned long long)irq_count);

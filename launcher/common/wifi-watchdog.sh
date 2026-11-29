@@ -245,12 +245,16 @@ while :; do
 	# which is precisely the case this watchdog exists for. Treating that as
 	# "home" would delete the recovery record and leave the device stranded
 	# with no breadcrumb left to recover from.
-	if link_up; then
-		if ! on_adhoc; then
-			log "associated to another network - clearing record and exiting"
-			rm -f "$RESTORE"
-			exit 0
-		fi
+	_cur_ssid="$(np_assoc_ssid)"
+	if [ -n "$_cur_ssid" ]; then
+		case "$_cur_ssid" in
+			${PREFIX}-*) ;;
+			*)
+				log "associated to another network - clearing record and exiting"
+				rm -f "$RESTORE"
+				exit 0
+				;;
+		esac
 		if ping -c2 -W2 "$HOST" >/dev/null 2>&1; then
 			[ $fails -gt 0 ] && log "host answered again after $fails failure(s)"
 			fails=0

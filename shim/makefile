@@ -72,7 +72,7 @@ CFLAGS += $(INCDIR) $(WARN) -std=gnu99
 # one archive that turns out to hold it has to be inflated. Both sysroots ship
 # libz and both devices have libz.so.1; include/zlib.h is vendored because the
 # my282 sysroot has the library but not the header.
-LDFLAGS = -shared -Wl,--no-undefined -ldl -lpthread -lz
+LDFLAGS = -shared -Wl,--no-undefined -Wl,-Bsymbolic -Wl,--version-script=shim.map -ldl -lpthread -lz
 
 PRODUCT = ../bin/$(PLATFORM)/$(TARGET)
 
@@ -88,7 +88,7 @@ all:
 native:
 	@mkdir -p ../bin/native
 	$(CC) $(SOURCES) -o ../bin/native/$(TARGET) \
-		-shared -Wl,--no-undefined -fPIC $(INCDIR) $(WARN) -O2 -std=gnu99 -ldl -lpthread -lz
+		-shared -Wl,--no-undefined -Wl,-Bsymbolic -Wl,--version-script=shim.map -fPIC $(INCDIR) $(WARN) -O2 -std=gnu99 -ldl -lpthread -lz
 
 clean:
 	rm -f $(foreach p,$(SUPPORTED_PLATFORMS),../bin/$(p)/$(TARGET)) ../bin/native/$(TARGET)

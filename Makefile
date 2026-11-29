@@ -713,7 +713,10 @@ dist-spruce: $(foreach p,$(SPRUCE_PLATFORMS),check-shim-$(if $(filter my285,$(p)
 		if [ "$$p" = my285 ]; then continue; fi; \
 		mkdir -p "$$D/cores/override/$$p" && \
 		cp bin/$$p/netplay_shim.so "$$D/bin/$$p/" && \
-		cp "$(DRASTIC_RADIO)" "$$D/bin/$$p/libdrastic_wifi.so" && \
+		if [ "$$p" != my282 ]; then \
+			_radio="$(DRASTIC_RADIO:.so=.stripped.so)"; [ -f "$$_radio" ] || _radio="$(DRASTIC_RADIO)"; \
+			cp "$$_radio" "$$D/bin/$$p/libdrastic_wifi.so" || exit 1; \
+		fi && \
 		cp dist/cores/$$p/gambatte_libretro.so dist/cores/$$p/gpsp_libretro.so \
 		   dist/cores-experimental/$$p/gambatte_dual_libretro.so "$$D/cores/override/$$p/" || exit 1; \
 		case $$p in my282) gs=$(GEARSYSTEM_LINK_CORE32) ;; *) gs=$(GEARSYSTEM_LINK_CORE) ;; esac; \
