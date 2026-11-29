@@ -43,6 +43,7 @@ typedef struct {
 	bool    hotspot;                /* host will move to its own network */
 	bool    scanned;                /* found by SSID scan, not by announcement */
 	bool    cable;                  /* announcement arrived from the USB peer */
+	uint32_t features;              /* NPF_* from a version 3 announcement; 0 from a legacy host */
 	struct timeval seen;            /* last announcement (NS_discoverTick expires it) */
 	char    ssid[NS_SSID_LEN];
 	char    psk[NS_PSK_LEN];
@@ -259,7 +260,7 @@ typedef struct {
 	bool        add_gameswitcher; /* expose the Netplay quick app in NextUI recents/switcher */
 	bool        disable_powersave; /* radio power save off while a session is armed */
 	bool        adhoc_switch;  /* host: leave the station network for a quieter AP channel */
-	bool        rollback;      /* experimental: shared-screen play predicts and replays (shim) */
+	bool        rollback;      /* experimental, host decides: shared-screen play predicts and replays (shim) */
 	bool        dsperate;      /* DSP.pak installed by this pak for DS local wireless */
 	bool        drastic;       /* local wireless added to the user's NDS.pak (DraStic) */
 	NS_IconMode status_icon;    /* Varnish.pak overlay icon: dim, half lit hosting, lit connected */
@@ -363,6 +364,7 @@ typedef enum {
 NS_SystemState NS_systemStatus(const char* tag, char* core, int core_len);
 /* The paired Gambatte core that dual-instance link play needs is staged. */
 bool NS_gambatteDualAvailable(void);
+bool NS_ggLinkAvailable(void);
 bool NS_mgbaDualAvailable(void);
 
 /* --- core manifest ------------------------------------------------------

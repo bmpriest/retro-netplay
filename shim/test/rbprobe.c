@@ -451,6 +451,16 @@ int main(int argc, char** argv) {
 		core_run();
 	}
 	state_size = ser_size();
+	if (core_mem_size) {
+		/* What a game-memory check sees: the system's RAM and save RAM, and
+		 * a linked second console's (0x200 | id, Netplay's builds). */
+		static const unsigned mids[] = { RETRO_MEMORY_SAVE_RAM, RETRO_MEMORY_SYSTEM_RAM, RETRO_MEMORY_VIDEO_RAM,
+		                                 0x200 | RETRO_MEMORY_SAVE_RAM, 0x200 | RETRO_MEMORY_SYSTEM_RAM };
+		printf("memory :");
+		for (size_t i = 0; i < sizeof(mids) / sizeof(mids[0]); i++)
+			printf(" %#x=%zu", mids[i], core_mem_size(mids[i]));
+		printf("\n");
+	}
 	printf("state  : %zu bytes; %u frames after %u warm-up, window %u, a rollback every %u, check every %u\n",
 	       state_size, frames, warm, window, every, check);
 	if (!state_size) return 1;

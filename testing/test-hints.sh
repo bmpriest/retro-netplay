@@ -34,6 +34,7 @@ gcc -std=gnu99 -Wall -Werror -Iapp "$TMP/dump.c" app/hints.c -o "$TMP/dump"
 		for st in ready present absent; do echo "cores.$t.$st"; done
 	done
 	for st in ready dual present absent; do echo "cores.GB.$st"; done
+	for st in link absent; do echo "cores.GGLINK.$st"; done
 	for st in ready off absent unavailable; do echo "cores.DSP.$st"; done
 	for st in instanced installed absent unavailable; do echo "cores.MGBA.$st"; done
 	for st in ready present unsupported absent unavailable; do echo "cores.NDS.$st"; done

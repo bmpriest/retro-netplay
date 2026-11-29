@@ -274,4 +274,24 @@ class MenuTests(unittest.TestCase):
         for first,second in zip(drawn,drawn[1:]):self.assertLessEqual(first[1]+first[2],second[1]-26)
         self.assertLessEqual(drawn[-1][1]+drawn[-1][2],640-12*len('000/0000'))
 
+class WhatsNew(unittest.TestCase):
+    """spruce picks the same onboarding pages as app/onboarding.c's OB_select
+    (testing/test-whats-new.c holds the C side to the same counts)."""
+    PAGES=[{'title':'Welcome'},{'title':'New','since':'v1.2.0','upgrade':True},
+           {'title':'Internet','since':'v1.2.0'},{'title':'Later','since':'v1.10.0'},{'title':'Ready'}]
+    def titles(self,done,seen):return [p['title'] for p in ui.onboarding_pages(self.PAGES,done,seen)]
+    def test_releases_compare_by_number(self):
+        self.assertGreater(ui.version_key('v1.10.0'),ui.version_key('v1.2.0'))
+        self.assertLess(ui.version_key('1'),ui.version_key('v0.0.1'))
+    def test_first_run_skips_upgrade_pages(self):
+        self.assertEqual(self.titles(False,''),['Welcome','Internet','Later','Ready'])
+    def test_older_marker_sees_only_newer_pages(self):
+        self.assertEqual(self.titles(True,'1'),['New','Internet','Later'])
+        self.assertEqual(self.titles(True,'v1.2.0'),['Later'])
+        self.assertEqual(self.titles(True,'v1.10.0'),[])
+    def test_the_paks_pages(self):
+        import json
+        pages=json.loads((Path(__file__).resolve().parents[1]/'launcher/common/pak_onboarding.json').read_text())['pages']
+        self.assertEqual((len(ui.onboarding_pages(pages,False,'')),len(ui.onboarding_pages(pages,True,'1'))),(10,4))
+
 if __name__=='__main__':unittest.main()

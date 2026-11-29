@@ -1,7 +1,8 @@
 /*
  * turn - the few TURN (RFC 5766) messages a Netplay host needs to give a
  * guest it cannot reach directly a relayed address to send to. Builds and
- * parses messages only; inet.c owns the socket.
+ * parses messages only; inet.c owns the socket. Answers to signed requests
+ * are checked for the same MESSAGE-INTEGRITY and dropped without it.
  *
  * The host allocates a relay address on its game socket, lets the guest's
  * addresses in (CreatePermission), and from then on the guest sends plain UDP
@@ -32,6 +33,7 @@ typedef struct {
 	uint8_t tid[12];             /* the outstanding request */
 	uint16_t pending;            /* its method, 0 none */
 	char reason[96];             /* the last error answer, for the log */
+	unsigned unsigned_answers;   /* answers dropped for a missing or wrong MESSAGE-INTEGRITY */
 } Turn;
 
 void turn_init(Turn* t, const char* user, const char* pass, const struct sockaddr_in* server);
@@ -56,5 +58,11 @@ typedef enum {
  * into pkt. */
 TurnResult turn_input(Turn* t, const uint8_t* pkt, size_t len, struct sockaddr_in* peer,
                       const uint8_t** data, size_t* data_len, int* code);
+
+/* A STUN Binding success for transaction `tid`: its XOR-MAPPED-ADDRESS. */
+bool stun_mapped(const uint8_t* b, size_t n, const uint8_t tid[12], struct sockaddr_in* mapped);
+
+/* For tests: the MESSAGE-INTEGRITY attribute at `off` matches `key`. */
+bool turn_integrity_ok(const uint8_t* pkt, size_t off, const uint8_t* key, size_t klen);
 
 #endif

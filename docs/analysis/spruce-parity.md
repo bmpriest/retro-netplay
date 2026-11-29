@@ -50,9 +50,11 @@ or NDS.pak.
   `ra32.a30` and `ra32.mini` (and the Mini Flip's `RetroArch/retroarch`). A
   64-bit device paired with a 32-bit one runs its 32-bit RetroArch and cores
   for the session (`compat_ra32`).
-- Under Emu/NDS it hooks `drastic`, `drastic64` and `dsperate`. In a session
-  on an AArch64 device a DSperate launch runs Netplay's bundled DSperate
-  (`cores/dsperate/aarch64`), since spruce's 3.3 lacks the LAN fixes. The A30
+- Under Emu/NDS it hooks `drastic`, `drastic64` and `dsperate`. A DSperate
+  launch in a session runs spruce's own DSperate: Netplay's LAN fixes are
+  upstream from v3.5.0 (bmpriest/DSperate#47), and Netplay no longer bundles
+  a build of its own (dropped 2026-11-29). An older DSperate (no
+  `DS_LAN_TIMEOUT_MS`) shows as present, not ready, and plays offline. The A30
   build carries the DraStic radio, but DS on the A30 and Mini family is
   untested. DraStic and DSperate use
   their own radio transport, not hybrid LinkPlay's UDP inputs.

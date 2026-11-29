@@ -12,6 +12,7 @@
  *
  * Generic netlink by hand rather than libnl, which none of the images ship
  * either. Dependency-free so the same source builds on every platform. */
+#include "../shim/build_stamp.h"   /* netplay-build:<commit>, for the release check */
 #include <errno.h>
 #include <net/if.h>
 #include <stdio.h>

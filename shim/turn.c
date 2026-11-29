@@ -127,7 +127,7 @@ enum {
 	M_ALLOCATE = 0x003, M_REFRESH = 0x004, M_SEND = 0x006, M_DATA = 0x007, M_PERMISSION = 0x008,
 	A_USERNAME = 0x0006, A_INTEGRITY = 0x0008, A_ERROR = 0x0009, A_LIFETIME = 0x000D,
 	A_PEER = 0x0012, A_DATA = 0x0013, A_REALM = 0x0014, A_NONCE = 0x0015, A_RELAYED = 0x0016,
-	A_TRANSPORT = 0x0019,
+	A_TRANSPORT = 0x0019, A_FINGERPRINT = 0x8028,
 };
 
 typedef struct { uint8_t* p; size_t n; } Msg;
@@ -227,6 +227,22 @@ size_t turn_send(const Turn* t, const struct sockaddr_in* peer, const void* data
 	return m.n;
 }
 
+/* MESSAGE-INTEGRITY at `off` (its attribute header) is right for this key:
+ * HMAC-SHA1 over the message up to that attribute, with the header's length
+ * counting through it (RFC 5389 15.4), compared in constant time. */
+bool turn_integrity_ok(const uint8_t* pkt, size_t off, const uint8_t* key, size_t klen) {
+	if (off < 20 || get16(pkt + off) != A_INTEGRITY || get16(pkt + off + 2) != 20) return false;
+	uint8_t copy[TURN_MAX];
+	if (off > sizeof(copy)) return false;
+	memcpy(copy, pkt, off);
+	put16(copy + 2, (uint16_t)(off - 20 + 24));
+	uint8_t mac[20];
+	hmac_sha1(key, klen, copy, off, mac);
+	uint8_t diff = 0;
+	for (int i = 0; i < 20; i++) diff |= (uint8_t)(mac[i] ^ pkt[off + 4 + i]);
+	return diff == 0;
+}
+
 static bool read_xaddr(const uint8_t* v, size_t len, struct sockaddr_in* a) {
 	if (len < 8 || v[1] != 1) return false;
 	memset(a, 0, sizeof(*a));
@@ -235,6 +251,24 @@ static bool read_xaddr(const uint8_t* v, size_t len, struct sockaddr_in* a) {
 	uint32_t ip = ((uint32_t)v[4] << 24 | (uint32_t)v[5] << 16 | (uint32_t)v[6] << 8 | v[7]) ^ MAGIC;
 	a->sin_addr.s_addr = htonl(ip);
 	return true;
+}
+
+/* A STUN Binding success answering the request with this transaction ID,
+ * and its XOR-MAPPED-ADDRESS (IPv4). Anyone can send one, so it is read with
+ * every length checked against the datagram. */
+bool stun_mapped(const uint8_t* b, size_t n, const uint8_t tid[12], struct sockaddr_in* mapped) {
+	if (n < 20 || b[0] != 0x01 || b[1] != 0x01 || get16(b + 4) != (MAGIC >> 16) ||
+	    get16(b + 6) != (MAGIC & 0xFFFF) || memcmp(b + 8, tid, 12))
+		return false;
+	size_t end = 20 + (size_t)get16(b + 2);
+	if (end > n) end = n;
+	for (size_t off = 20; off + 4 <= end;) {
+		uint16_t type = get16(b + off), alen = get16(b + off + 2);
+		if (off + 4 + alen > end) break;
+		if (type == 0x0020 && read_xaddr(b + off + 4, alen, mapped)) return true;
+		off += 4 + ((alen + 3u) & ~3u);
+	}
+	return false;
 }
 
 TurnResult turn_input(Turn* t, const uint8_t* pkt, size_t len, struct sockaddr_in* peer,
@@ -246,29 +280,56 @@ TurnResult turn_input(Turn* t, const uint8_t* pkt, size_t len, struct sockaddr_i
 	uint16_t type = get16(pkt);
 	uint16_t method = type & 0x3EEF, cls = type & 0x0110;
 	bool have_peer = false, have_data = false, have_relayed = false;
+	struct sockaddr_in relayed;
 	int err = 0;
-	char realm[128] = "", nonce[256] = "";
+	char realm[128] = "", nonce[256] = "", reason[sizeof(t->reason)] = "";
+	size_t integrity = 0;   /* offset of MESSAGE-INTEGRITY, 0 with none */
 	for (size_t off = 20; off + 4 <= 20 + body;) {
 		uint16_t at = get16(pkt + off), al = get16(pkt + off + 2);
 		const uint8_t* v = pkt + off + 4;
 		if (off + 4 + al > 20 + body) break;
+		/* Nothing after the integrity attribute is covered by it, so
+		 * nothing after it counts (FINGERPRINT, which may follow, is not
+		 * needed here). */
+		if (integrity) break;
+		if (at == A_INTEGRITY) { integrity = off; off += 4 + ((al + 3u) & ~3u); continue; }
 		if (at == A_PEER) have_peer = read_xaddr(v, al, peer);
 		else if (at == A_DATA) { *data = v; *data_len = al; have_data = true; }
-		else if (at == A_RELAYED) have_relayed = read_xaddr(v, al, &t->relayed);
+		else if (at == A_RELAYED) have_relayed = read_xaddr(v, al, &relayed);
 		else if (at == A_ERROR && al >= 4) {
 			err = (v[2] & 7) * 100 + v[3];
-			size_t avail = (size_t)al - 4, rl = avail < sizeof(t->reason) - 1 ? avail : sizeof(t->reason) - 1;
-			memcpy(t->reason, v + 4, rl);
-			t->reason[rl] = '\0';
+			size_t avail = (size_t)al - 4, rl = avail < sizeof(reason) - 1 ? avail : sizeof(reason) - 1;
+			memcpy(reason, v + 4, rl);
+			reason[rl] = '\0';
 		}
 		else if (at == A_REALM && al < sizeof(realm)) { memcpy(realm, v, al); realm[al] = '\0'; }
 		else if (at == A_NONCE && al < sizeof(nonce)) { memcpy(nonce, v, al); nonce[al] = '\0'; }
 		off += 4 + ((al + 3u) & ~3u);
 	}
+	/* Data indications carry no integrity in TURN; what they carry is the
+	 * pipe's, sealed and checked there. */
 	if (method == M_DATA && cls == 0x0010) return have_peer && have_data ? TURN_DATA : TURN_IGNORE;
 	if (!t->pending || method != t->pending || memcmp(pkt + 8, t->tid, 12)) return TURN_IGNORE;
+	/* Every answer to a signed request must be signed with the same key,
+	 * except the 401 and 438 challenges that hand out a realm or nonce (the
+	 * server cannot sign those with a key it has just refused). An answer
+	 * that is not - forged, or meant for another login - is dropped, as if
+	 * it never came (RFC 5389 10.2.3). Before the first challenge nothing is
+	 * signed, and a server that asks for no login is not one we use, so a
+	 * success then is dropped too. */
+	bool challenge = cls == 0x0110 && (err == 401 || err == 438) && nonce[0];
+	if (!challenge) {
+		if (!t->keyed || !integrity || !turn_integrity_ok(pkt, integrity, t->key, 16)) {
+			t->unsigned_answers++;
+			return TURN_IGNORE;
+		}
+	}
+	if (cls == 0x0110) snprintf(t->reason, sizeof(t->reason), "%s", reason);
 	if (cls == 0x0100) {   /* success */
-		if (method == M_ALLOCATE) t->allocated = have_relayed;
+		if (method == M_ALLOCATE) {
+			t->allocated = have_relayed;
+			if (have_relayed) t->relayed = relayed;
+		}
 		t->pending = 0;
 		return TURN_OK;
 	}

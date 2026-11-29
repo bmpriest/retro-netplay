@@ -346,23 +346,51 @@ def working(title: str, description: str, action):
 
 
 def attempt(title: str, detail: str, *args: str) -> bool:
+    return attempt_why(title, detail, *args)[0]
+
+
+def attempt_why(title: str, detail: str, *args: str) -> tuple[bool, str]:
+    """attempt(), and the reason it failed ("" when it did not)."""
     try:
         answer = working(title, detail, lambda: control(*args))
     except Exception as error:
         # A failing command's stdout ends "error <why>": the why is the message.
         text = str(error)
-        message(title, text[6:] if text.startswith("error ") else text)
-        return False
+        why = text[6:] if text.startswith("error ") else text
+        message(title, why)
+        return False, why
     if answer.startswith("error "):
         message(title, answer[6:])
-        return False
-    return True
+        return False, answer[6:]
+    return True, ""
+
+
+def version_key(text: str) -> tuple[int, int, int]:
+    """"v1.2.0" -> (1, 2, 0); anything else is older than every release."""
+    parts = text[1:].split(".") if text.startswith("v") else []
+    if len(parts) != 3 or not all(p.isdigit() for p in parts):
+        return (-1, -1, -1)
+    return tuple(int(p) for p in parts)
+
+
+def onboarding_pages(pages: list, done: bool, seen: str) -> list:
+    """The pages this run shows, as app/onboarding.c's OB_select: a first run
+    everything but the "upgrade" pages; after an older onboarding only the
+    pages with a "since" newer than the one it recorded ("What's new")."""
+    if not done:
+        return [p for p in pages if not p.get("upgrade")]
+    return [p for p in pages if version_key(p.get("since", "")) > version_key(seen)]
 
 
 def onboarding() -> bool:
     marker = STATE / "onboarding-complete"
-    if marker.exists():
-        return True
+    done = marker.exists()
+    seen = ""
+    if done:
+        try:
+            seen = marker.read_text().strip()
+        except OSError:
+            seen = ""
     import json
     from controller.controller import Controller
     from controller.controller_inputs import ControllerInput
@@ -372,9 +400,12 @@ def onboarding() -> bool:
     from display.render_mode import RenderMode
     from themes.theme import Theme
 
-    pages = json.loads((PAK / "pak_onboarding.json").read_text()).get("pages", [])
+    all_pages = json.loads((PAK / "pak_onboarding.json").read_text()).get("pages", [])
+    pages = onboarding_pages(all_pages, done, seen)
     if not pages:
         return True
+    newest = max((p.get("since", "") for p in all_pages), key=version_key, default="")
+    whats_new = done
     settings_now = fields(control("settings"))
     choices = {}
     for index, page in enumerate(pages):
@@ -426,7 +457,9 @@ def onboarding() -> bool:
             attempt("Netplay", "Ending session", "end")
         elif pressed == ControllerInput.B:
             if page_index == 0:
-                return False
+                if not whats_new:
+                    return False
+                break   # What's new is dismissed, and counts as seen
             page_index -= 1
         elif has_options and pressed in (ControllerInput.DPAD_LEFT, ControllerInput.DPAD_RIGHT):
             delta = -1 if pressed == ControllerInput.DPAD_LEFT else 1
@@ -439,7 +472,7 @@ def onboarding() -> bool:
                        str(page["options"][selected]["value"])):
             return False
     marker.parent.mkdir(parents=True, exist_ok=True)
-    marker.write_text("1\n")
+    marker.write_text((newest if version_key(newest) > (-1, -1, -1) else "1") + "\n")
     return True
 
 
@@ -564,7 +597,7 @@ def show_code() -> None:
             room, passkey = status.get("inet_room", ""), status.get("inet_passkey", "")
             Display.clear("Hosting over the Internet")
             y = Display.get_top_bar_height() + 16
-            y = write_lines("On the other device: Join over Internet, then enter", y)
+            y = write_lines("On the other device: Join over Internet", y)
             code = list(room.ljust(ROOM_LEN)[:ROOM_LEN] + passkey.ljust(8)[:8])
             y = draw_code([c.strip() for c in code], -1, y + 14)
             write_lines("Waiting for the other player...", y + 6, FontPurpose.DESCRIPTIVE_LIST_DESCRIPTION)
@@ -581,8 +614,9 @@ def show_code() -> None:
 
 
 def join_internet() -> None:
-    """Enter the host's code: the room's digits with UP/DOWN (A to the next),
-    then each password button as shown. B, X and the D-pad are password
+    """Enter the host's code: the room's digits (LEFT/RIGHT move, UP/DOWN
+    change one, A goes on once all four are set), then each password button
+    as shown. B, X and the D-pad are password
     buttons here, so START cancels; L and R move the cursor."""
     global FOOTER_CONTEXT
     from controller.controller import Controller
@@ -602,7 +636,9 @@ def join_internet() -> None:
             Display.clear("Join over Internet")
             y = Display.get_top_bar_height() + 16
             y = write_lines("Enter the room and password shown on the host's screen.", y)
-            y = write_lines("Room: UP/DOWN chooses each digit, A goes to the next." if cursor < ROOM_LEN
+            y = write_lines(("Room: LEFT/RIGHT moves, UP/DOWN changes a digit, A joins again." if all(code) else
+                             "Room: LEFT/RIGHT moves, UP/DOWN changes a digit, A when all four are set.")
+                            if cursor < ROOM_LEN
                             else "Password: press each button as it is shown.",
                             y + 4, FontPurpose.DESCRIPTIVE_LIST_DESCRIPTION)
             y = draw_code(code, cursor, y + 14)
@@ -632,9 +668,18 @@ def join_internet() -> None:
                     code[cursor] = "0" if not digit or digit == "9" else str(int(digit) + 1)
                 elif pressed == CI.DPAD_DOWN:
                     code[cursor] = "9" if not digit or digit == "0" else str(int(digit) - 1)
-                elif pressed == CI.A and first:
-                    code[cursor] = digit or "0"
+                elif pressed == CI.DPAD_LEFT and cursor > 0:
+                    cursor -= 1
+                elif pressed == CI.DPAD_RIGHT and cursor < ROOM_LEN - 1:
                     cursor += 1
+                elif pressed == CI.A and first:
+                    if all(code):
+                        complete = True   # a room corrected after "no host": join again
+                    elif all(code[:ROOM_LEN]):
+                        cursor = ROOM_LEN
+                    else:
+                        code[cursor] = digit or "0"
+                        cursor = min(cursor + 1, ROOM_LEN - 1)
             elif pressed in symbols and first:
                 code[cursor] = symbols[pressed]
                 note = ""
@@ -647,11 +692,17 @@ def join_internet() -> None:
                     note = "Fill every slot first."
                     continue
                 room, passkey = "".join(code[:ROOM_LEN]), "".join(code[ROOM_LEN:])
-                if attempt("Joining", f"Joining room {room}", "join", "internet", room, passkey):
+                joined, why = attempt_why("Joining", f"Joining room {room}", "join", "internet", room, passkey)
+                if joined:
                     return
-                # Stay to correct it (attempt showed why): the room kept, the password cleared.
-                code[ROOM_LEN:] = [""] * 8
-                cursor = ROOM_LEN
+                # Stay to correct it (attempt showed why). No host in that room:
+                # back on its digits, the password kept, A joins again. Otherwise
+                # the password was the likelier fault: cleared, the room kept.
+                if why.startswith("No host is waiting"):
+                    cursor = 0
+                else:
+                    code[ROOM_LEN:] = [""] * 8
+                    cursor = ROOM_LEN
     finally:
         FOOTER_CONTEXT = previous
 
@@ -722,6 +773,8 @@ def settings() -> None:
              "RetroArch" if values.get("host_protocol") == "retroarch" else "Linkplay"),
             ("hybrid_network", "Hybrid Network Traffic", "UDP inputs and hashes; applies to the next session",
              "On" if values.get("hybrid_network", "1") == "1" else "Off"),
+            ("rollback", "Rollback", "Experimental: less input lag; the host decides",
+             "On" if values.get("rollback") == "1" else "Off"),
             ("compatibility_cores", "Compatibility cores", "Use matched cores when builds differ",
              "On" if values.get("compatibility_cores") == "1" else "Off"),
             ("disable_powersave", "Disable Wi-Fi Power Saving", "May improve connection timing",

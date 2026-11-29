@@ -127,7 +127,7 @@ fail to start.
 
 | Port | Protocol | Owner | Purpose |
 |---|---|---|---|
-| 55437 | TCP + UDP | shim (`netlink.c`) | TCP: states, link packets, control, input retransmit (protocol 18). UDP (host port 55437, client ephemeral): inputs and hashes with 3-entry redundancy |
+| 55437 | TCP + UDP | shim (`netlink.c`) | TCP: states, link packets, control, input retransmit (protocol 18, plus feature bits: [compatibility.md](compatibility.md)). UDP (host port 55437, client ephemeral): inputs and hashes with 3-entry redundancy, 8 between builds that both have it |
 | 55438 | UDP | broker / app | Host announcements |
 | 55439 | TCP | broker | Core manifests and compatibility negotiation |
 | 55440 | UDP | app / broker | Session end, acknowledged |
@@ -200,7 +200,7 @@ further.
 
 | Area | Documents |
 |---|---|
-| Product | [features.md](features.md), [upcoming.md](upcoming.md), [game-systems.md](game-systems.md) |
+| Product | [features.md](features.md), [upcoming.md](upcoming.md), [game-systems.md](game-systems.md), [compatibility.md](compatibility.md) |
 | Analysis | [shim-architecture](analysis/shim-architecture.md), [state-sync](analysis/state-sync.md), [determinism](analysis/determinism.md), [adhoc](analysis/adhoc.md), [varnish](analysis/varnish.md) |
 | Plans | [rollback](analysis/rollback.md), [usb-cable-plan](analysis/usb-cable-plan.md), [retroarch-plan](analysis/retroarch-plan.md), [retroarch-protocol](analysis/retroarch-protocol.md) |
 | Game Boy family | [multi-instance](gbs/multi-instance.md), [mgba-groundwork](gbs/mgba-groundwork.md) |

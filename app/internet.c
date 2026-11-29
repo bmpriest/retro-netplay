@@ -26,6 +26,12 @@ bool NI_generate(char room[5], char passkey[9]) {
 	return np_generate_room(room) == 0 && np_generate_passkey(passkey) == 0;
 }
 
+int NI_roomCheck(const char* room) {
+	if (!NS_settings()->rendezvous[0]) return -1;
+	configure(room, "UDLRABXY", "0");   /* the passkey is not sent; CHECK names only the room */
+	return Inet_roomCheck();
+}
+
 int NI_joinSync(const char* room, const char* passkey, char* err, int errlen) {
 	if (!NS_settings()->rendezvous[0]) {
 		snprintf(err, errlen, "no rendezvous server set (ctl set rendezvous HOST:PORT)");

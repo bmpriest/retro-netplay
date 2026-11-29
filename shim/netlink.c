@@ -1,4 +1,6 @@
+#include "build_stamp.h"   /* netplay-build:<commit>, for the release check */
 #include "netlink.h"
+#include "netplay_features.h"
 
 #include <limits.h>
 #include <arpa/inet.h>
@@ -36,7 +38,11 @@
  *     preemptive redundancy, advertised by CMD_UDP_ENDPOINT; everything
  *     else stays on TCP.
  * 18: CMD_INPUT_REQUEST: ask the peer, over TCP, to resend one input
- *     whose redundant UDP copies were all lost. */
+ *     whose redundant UDP copies were all lost.
+ *
+ * v1.1.0 speaks 18. Since then nothing raises it: what a newer build adds is
+ * a feature (netplay_features.h), offered by CMD_FEATURES and used only when
+ * both sides have it, so a newer build still plays a v1.1.0 one. */
 #define NETLINK_PROTOCOL 18
 
 #define QUEUE_SIZE    512
@@ -143,6 +149,9 @@ enum {
 	CMD_DELAY_SWITCH   = 0x16, /* {frame, delay} - internet: from this frame on,
 	                            * this input delay (no resync, no state load) */
 	CMD_DELAY_SWITCH_ACK = 0x17, /* {frame, accepted} - the guest's answer */
+	CMD_FEATURES       = 0x18, /* {NPF_* bits} - first frame after the hello;
+	                            * a peer whose first frame is anything else
+	                            * has none (v1.1.0, which ignores this one) */
 };
 
 /* Round-trip probes, for sizing input delay from what the link actually does
@@ -195,6 +204,11 @@ static struct {
 	/* transport=enet (inet.c): the stream below is a socketpair bridged
 	 * over ENet, and the datagrams go through inet instead of udp_fd. */
 	bool        inet;
+	/* The peer's NPF_* bits, this connection: known at its first frame.
+	 * features: the ones both sides have, the only ones either uses. */
+	bool        peer_features_known;
+	uint32_t    peer_features;
+	uint32_t    features;
 
 	int  listen_fd;
 	int  fd;
@@ -276,6 +290,7 @@ static struct {
 	uint32_t resync_begin_epoch;
 	uint32_t resync_begin_frame;
 	NetLinkRecoveryKind resync_begin_kind;
+	uint32_t resync_begin_arg;
 	bool     resync_begin_ready;
 	uint32_t resync_ack_epoch;
 	bool     resync_ack_loaded;
@@ -455,6 +470,7 @@ static const uint8_t* stream_classes(void) {
 	static const uint8_t urgent[] = {
 		CMD_PING, CMD_PAUSE, CMD_RESUME, CMD_INPUT, CMD_HASH, CMD_INPUT_REQUEST,
 		CMD_RTT_PROBE, CMD_RTT_ECHO, CMD_DELAY_SWITCH, CMD_DELAY_SWITCH_ACK,
+		CMD_FEATURES,   /* must be the first frame the peer reads */
 	};
 	for (size_t i = 0; i < sizeof(urgent); i++) c[urgent[i]] = INET_URGENT;
 	return c;
@@ -1156,6 +1172,22 @@ static void drop_connection(const char* reason) {
 
 static bool send_command(uint8_t cmd, const void* data, size_t len);
 
+/* NPF_LOCAL, or for tests NETLINK_TEST_FEATURES: hex bits to stand in for
+ * a build with fewer, or "legacy" to send no CMD_FEATURES at all, as v1.1.0
+ * (shim/test/compat.sh plays the real one). */
+static bool local_legacy;
+static uint32_t local_features(void) {
+	static uint32_t f;
+	static bool read;
+	if (!read) {
+		const char* e = getenv("NETLINK_TEST_FEATURES");
+		local_legacy = e && !strcmp(e, "legacy");
+		f = local_legacy ? 0 : e && *e ? (uint32_t)strtoul(e, NULL, 16) : NPF_LOCAL;
+		read = true;
+	}
+	return f;
+}
+
 /* Idle sessions retain the heartbeat poll interval. Only a missing input
  * needs the shorter wake-up cadence. */
 static int worker_poll_wait(void) {
@@ -1234,6 +1266,9 @@ static void* worker(void* arg) {
 			nl.peer_udp_port = 0;
 			nl.peer_session_identity_ready = false;
 			nl.peer_options_ready = false;
+			nl.peer_features_known = false;
+			nl.peer_features = nl.features = 0;
+			nl.redundancy = nl.inet ? INET_REDUNDANCY : UDP_REDUNDANCY;
 			nl.checkpoint_ack_ready = false;
 			nl.connected = true;
 			nl.rtt_skip_first = true;
@@ -1247,6 +1282,12 @@ static void* worker(void* arg) {
 			nl_log("connected as %s (client_id %u)\n",
 			       nl.role == NETLINK_ROLE_HOST ? "host" : "client",
 			       NetLink_localClientId());
+			/* What this build can do, before anything else: the peer decides
+			 * at our first frame whether we have any features at all. */
+			{
+				uint32_t wire = htonl(local_features());
+				if (!local_legacy) send_command(CMD_FEATURES, &wire, sizeof(wire));
+			}
 			/* From here rather than the emulator thread: a guest waits for these
 			 * before it loads its game, and our game may be stalled or not yet
 			 * running when the peer connects. */
@@ -1330,7 +1371,7 @@ static void* worker(void* arg) {
 			uint32_t wire = htonl(token);
 			bool sent = send_framed(CMD_RTT_PROBE, &wire, sizeof(wire),
 			                        NetLink_localClientId());
-			if (sent && nl.inet) {
+			if (sent && (nl.inet || (nl.features & NPF_RTT_DATAGRAM))) {
 				/* The same probe as a datagram: see handle_udp_payload. */
 				uint32_t e[1][2] = { { token, 0 } };
 				uint8_t pkt[UDP_MAX_PACKET];
@@ -1413,6 +1454,25 @@ static void* worker(void* arg) {
 		if (size && !read_all(nl.fd, buf, size, TIMEOUT_MS)) { drop_connection("payload read failed"); continue; }
 
 		gettimeofday(&nl.last_rx, NULL);
+
+		if (!nl.peer_features_known) {
+			/* A build with features sends them first; any other first frame
+			 * is a legacy peer's. */
+			uint32_t f = 0;
+			if (hdr.cmd == CMD_FEATURES && size >= 4) {
+				memcpy(&f, buf, 4);
+				f = ntohl(f);
+			}
+			pthread_mutex_lock(&nl.lock);
+			nl.peer_features = f;
+			nl.features = f & local_features();
+			nl.peer_features_known = true;
+			if (!nl.inet && (nl.features & NPF_UDP_REDUNDANCY8)) nl.redundancy = UDP_REDUNDANCY_MAX;
+			pthread_mutex_unlock(&nl.lock);
+			nl_log("peer features %08x%s (ours %08x)\n", f,
+			       hdr.cmd == CMD_FEATURES ? "" : ", a legacy build", local_features());
+		}
+		if (hdr.cmd == CMD_FEATURES) continue;
 
 		if (hdr.cmd == CMD_PAUSE || hdr.cmd == CMD_RESUME) {
 			pthread_mutex_lock(&nl.lock);
@@ -1594,10 +1654,13 @@ static void* worker(void* arg) {
 			pthread_mutex_lock(&nl.lock);
 			nl.resync_begin_epoch = ntohl(*(uint32_t*)buf);
 			nl.resync_begin_frame = ntohl(*(uint32_t*)(buf + 4));
-			uint32_t kind = ntohl(*(uint32_t*)(buf + 8));
+			uint32_t word = ntohl(*(uint32_t*)(buf + 8));
+			uint32_t kind = word & 0xffu;
 			nl.resync_begin_kind = kind == NETLINK_RECOVERY_RESET ? NETLINK_RECOVERY_RESET
-			                     : kind == NETLINK_RECOVERY_SYNC_LOCKSTEP
-			                     ? NETLINK_RECOVERY_SYNC_LOCKSTEP : NETLINK_RECOVERY_SYNC;
+			                     : kind == NETLINK_RECOVERY_SYNC_LOCKSTEP ? NETLINK_RECOVERY_SYNC_LOCKSTEP
+			                     : kind == NETLINK_RECOVERY_SYNC_ROLLBACK ? NETLINK_RECOVERY_SYNC_ROLLBACK
+			                     : NETLINK_RECOVERY_SYNC;
+			nl.resync_begin_arg = word >> 8;
 			nl.resync_begin_ready = true;
 			/* BEGIN owns the state stream which follows it: anything still
 			 * queued or half-received belongs to an abandoned attempt. */
@@ -2323,8 +2386,8 @@ static bool send_u32_control(uint8_t cmd, uint32_t value) {
 bool NetLink_requestResync(uint32_t frame) { return send_u32_control(CMD_RESYNC_REQUEST, frame); }
 bool NetLink_commitResync(uint32_t epoch)  { return send_u32_control(CMD_RESYNC_COMMIT, epoch); }
 
-bool NetLink_beginResync(uint32_t epoch, uint32_t resume_frame, NetLinkRecoveryKind kind) {
-	uint32_t wire[3] = { htonl(epoch), htonl(resume_frame), htonl((uint32_t)kind) };
+bool NetLink_beginResync(uint32_t epoch, uint32_t resume_frame, NetLinkRecoveryKind kind, uint32_t arg) {
+	uint32_t wire[3] = { htonl(epoch), htonl(resume_frame), htonl((uint32_t)kind | (arg << 8)) };
 	return send_command(CMD_RESYNC_BEGIN, wire, sizeof(wire));
 }
 
@@ -2341,13 +2404,14 @@ bool NetLink_takeResyncRequest(uint32_t* frame) {
 	return ok;
 }
 
-bool NetLink_takeResyncBegin(uint32_t* epoch, uint32_t* resume_frame, NetLinkRecoveryKind* kind) {
+bool NetLink_takeResyncBegin(uint32_t* epoch, uint32_t* resume_frame, NetLinkRecoveryKind* kind, uint32_t* arg) {
 	pthread_mutex_lock(&nl.lock);
 	bool ok = nl.resync_begin_ready;
 	if (ok) {
 		*epoch = nl.resync_begin_epoch;
 		*resume_frame = nl.resync_begin_frame;
 		*kind = nl.resync_begin_kind;
+		*arg = nl.resync_begin_arg;
 		nl.resync_begin_ready = false;
 	}
 	pthread_mutex_unlock(&nl.lock);
@@ -2367,6 +2431,20 @@ bool NetLink_takeResyncAck(uint32_t* epoch, bool* loaded) {
 }
 
 bool NetLink_isInternet(void) { return nl.inet; }
+
+bool NetLink_peerFeaturesKnown(void) {
+	pthread_mutex_lock(&nl.lock);
+	bool known = nl.connected && nl.peer_features_known;
+	pthread_mutex_unlock(&nl.lock);
+	return known;
+}
+
+bool NetLink_featureAgreed(uint32_t feature) {
+	pthread_mutex_lock(&nl.lock);
+	bool has = nl.connected && nl.peer_features_known && (nl.features & feature) == feature;
+	pthread_mutex_unlock(&nl.lock);
+	return has;
+}
 
 bool NetLink_sendDelaySwitch(uint32_t frame, uint32_t delay) {
 	uint32_t wire[2] = { htonl(frame), htonl(delay) };

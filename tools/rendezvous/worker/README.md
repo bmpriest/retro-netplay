@@ -28,8 +28,11 @@ Nothing is written to storage.
 once, only to a host with its room registered, made a few at a time ahead
 because Metered needs up to 2 minutes to accept a new one; a cron trigger
 keeps them made). Without it the Worker hands every registered host the same
-login from the read-only `METERED_KEY` - kept until the per-host logins are
-seen working on the live Worker, then to be removed and the key revoked.
+login from the read-only `METERED_KEY`. That is how the live Worker runs
+(2026-11-28): with `METERED_SECRET` set, Metered took about 3 minutes to
+issue a new login, longer than a host waits, and those sessions found no
+relay. Most sessions should go direct; leave `METERED_KEY` unset to turn
+TURN off.
 
 Then, in the Cloudflare dashboard, give it a hostname on your domain: Workers &
 Pages > netplay-rendezvous > Settings > Domains & Routes > Add > Custom domain,

@@ -17,6 +17,9 @@
 /* Guest: reach the host's broker through the rendezvous server and agree the
  * session's cores. Returns NS_compatSync's result: fallbacks selected, or -1
  * with err set. */
+/* Whether a host waits in that room, before a join (Inet_roomCheck): 1 yes,
+ * 0 no, -1 unknown - join as before. */
+int NI_roomCheck(const char* room);
 int NI_joinSync(const char* room, const char* passkey, char* err, int errlen);
 
 /* Broker: serve internet guests one at a time on a thread until stopped. */

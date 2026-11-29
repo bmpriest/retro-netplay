@@ -123,6 +123,16 @@ owner=$(rdv "HOST 5150 game tokenA")
 wait $lease_host
 case "$thief/$owner" in *"ERR taken"*/*"OK waiting"*) r=0 ;; *) r=1 ;; esac
 say $r "after an introduction the room stays its host's (other token: ${thief:-nothing}; host: ${owner:-nothing})"
+# CHECK: whether a host waits in a room, before a guest joins - changing
+# nothing, so the join after it is still introduced.
+check() { printf 'NETPLAY-RDV 1\nCHECK %s game\nEND\n' "$1" | timeout 3 nc -q 1 127.0.0.1 $RPORT 2>/dev/null || true; }
+( rdv "HOST 5152 game tokenC" 5 > "$OUT/check-host.txt" ) &
+check_host=$!
+sleep 0.3
+there=$(check 5152) none=$(check 9999) after=$(rdv "JOIN 5152 game")
+wait $check_host
+case "$there/$none/$after" in OK*/*"ERR noroom"*/PEER*) r=0 ;; *) r=1 ;; esac
+say $r "CHECK finds a waiting host (${there:-nothing}) and no room (${none:-nothing}); the join after it is introduced (${after%% END*})"
 kill $RPID 2>/dev/null || true
 
 # The same through the Cloudflare Worker version, run locally by wrangler
@@ -147,6 +157,15 @@ if [ -x "$WDIR/node_modules/.bin/wrangler" ]; then
 	thief=$(wrdv "HOST 5150 game tokenB")
 	case "$first/$(cat "$OUT/wlease-host.txt")/$thief" in WAIT*/PEER*/*"ERR taken"*) r=0 ;; *) r=1 ;; esac
 	say $r "Worker: after an introduction the room stays its host's (other token: ${thief:-nothing})"
+	wcheck() { printf 'NETPLAY-RDV 1\nCHECK %s game\nEND\n' "$1" | curl -s -m 3 --data-binary @- "http://127.0.0.1:$WPORT/v1/rdv" || true; }
+	wrdv "HOST 5153 game tokenD" > /dev/null   # registered (WAIT at once)
+	( wrdv "HOST 5153 game tokenD" 30 > "$OUT/wcheck-host.txt" ) &
+	wcheck_host=$!
+	sleep 1
+	there=$(wcheck 5153) none=$(wcheck 9998) after=$(wrdv "JOIN 5153 game")
+	wait $wcheck_host
+	case "$there/$none/$after" in OK*/*"ERR noroom"*/PEER*) r=0 ;; *) r=1 ;; esac
+	say $r "Worker: CHECK finds a waiting host (${there:-nothing}) and no room (${none:-nothing}); the join after it is introduced"
 	# wrangler's runtime (workerd) is its child and outlives it otherwise.
 	for c in $(ps -eo pid,ppid | awk -v p=$WPID '$2==p {print $1}'); do kill $c 2>/dev/null || true; done
 	kill $WPID 2>/dev/null || true

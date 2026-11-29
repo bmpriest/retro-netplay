@@ -194,7 +194,20 @@ static void line(Conn* c, char* l) {
 		snprintf(c->purpose, sizeof(c->purpose), "%.15s", d);
 		return;
 	}
-	if (c->host >= 0 && !strcmp(a, "CAND") && (n == 3 || (n == 4 && !strcmp(e, "relay"))) && c->ncand < MAX_CANDS) {
+	/* CHECK: is a host waiting in this room? Answers and changes nothing
+	 * (the Worker's CHECK, which a guest asks before it joins). */
+	if (c->host < 0 && !strcmp(a, "CHECK") && n == 3 && valid_room(b) && valid_word(d, sizeof(c->purpose))) {
+		c->host = 2;
+		snprintf(c->room, sizeof(c->room), "%.7s", b);
+		snprintf(c->purpose, sizeof(c->purpose), "%.15s", d);
+		return;
+	}
+	if (c->host == 2 && !strcmp(a, "END")) {
+		say(c, waiting_host(c->room, c->purpose) ? "OK\n" : "ERR noroom\n");
+		drop(c, NULL);
+		return;
+	}
+	if (c->host >= 0 && c->host != 2 && !strcmp(a, "CAND") && (n == 3 || (n == 4 && !strcmp(e, "relay"))) && c->ncand < MAX_CANDS) {
 		struct in_addr ia;
 		int port = atoi(d);
 		if (inet_pton(AF_INET, b, &ia) == 1 && port > 0 && port < 65536) {

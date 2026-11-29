@@ -55,6 +55,9 @@ for mode in plain sealed; do
 		[ "$(field "$H/link.status" route)" = $route ] && [ "$(field "$G/link.status" route)" = $route ] &&
 		[ -n "$(field "$G/link.status" rtt_ms)" ]
 	say $? "$mode: each knows the other's nickname and route (host sees $(field "$H/link.status" peer_nick) $(field "$H/link.status" route), guest sees $(field "$G/link.status" peer_nick) $(field "$G/link.status" route) $(field "$G/link.status" rtt_ms) ms)"
+	hf=$(field "$H/link.status" peer_features) gf=$(field "$G/link.status" peer_features)
+	[ -n "$hf" ] && [ "$hf" != 0 ] && [ "$hf" = "$gf" ]
+	say $? "$mode: each knows the other's netplay features from its HELLO (host sees $hf, guest sees $gf)"
 
 	r=$("$L" request "$G" 'INVITE\tGBA (gpSP)\tGBA (gpSP)/My Game.gba\tgpsp')
 	nonce=$(printf '%s' "$r" | cut -f2)

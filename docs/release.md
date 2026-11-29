@@ -37,7 +37,7 @@ make cores
 make cores-gambatte-dual
 make cores-mgba cores-mgba-dual
 make compatibility
-make cores-dsp cores-dsp-spruce cores-nds varnish udhcpd
+make cores-dsp cores-nds varnish udhcpd
 make test
 make dist-complete
 ```

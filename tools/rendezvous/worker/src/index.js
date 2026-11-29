@@ -7,6 +7,15 @@
  *       HOST <room> <purpose> <token>    or    JOIN <room> <purpose>
  *       CAND <ipv4> <port>               1 to 4
  *       END
+ *   or, to ask without joining (2026-11-28):
+ *       CHECK <room> <purpose>
+ *       END
+ *   answered OK (a host is waiting there for a guest) or ERR noroom. It
+ *   changes nothing - a JOIN would spend the room's one introduction - and
+ *   counts against the same per-address limit as a JOIN, so it walks the
+ *   room numbers no faster. A guest asks first so a mistyped room fails in
+ *   seconds instead of after the join's retries; a Worker without it answers
+ *   ERR bad, and the guest then joins as before.
  *   answer (text/plain):
  *       PEER <ipv4> <port> ... END       the other device's candidates
  *       WAIT                             host: nobody came in HOLD_MS, ask again
@@ -64,6 +73,7 @@ function parse(body) {
 		if (!w[0] || w[0] === "NETPLAY-RDV") continue;
 		if (w[0] === "HOST" && w.length === 4 && !req.kind) Object.assign(req, { kind: "host", room: w[1], purpose: w[2], token: w[3] });
 		else if (w[0] === "JOIN" && w.length === 3 && !req.kind) Object.assign(req, { kind: "join", room: w[1], purpose: w[2] });
+		else if (w[0] === "CHECK" && w.length === 3 && !req.kind) Object.assign(req, { kind: "check", room: w[1], purpose: w[2] });
 		else if (w[0] === "CAND" && (w.length === 3 || (w.length === 4 && w[3] === "relay")) && req.cands.length < 5) {
 			const port = Number(w[2]);
 			if (!/^(\d{1,3}\.){3}\d{1,3}$/.test(w[1]) || w[1].split(".").some((o) => Number(o) > 255) ||
@@ -73,7 +83,8 @@ function parse(body) {
 		else return null;
 	}
 	const word = /^[A-Za-z0-9]{1,23}$/;
-	if (!req.kind || !req.end || !req.cands.length || !/^\d{4}$/.test(req.room) || !/^[A-Za-z0-9]{1,15}$/.test(req.purpose) ||
+	if (!req.kind || !req.end || (!req.cands.length && req.kind !== "check") || !/^\d{4}$/.test(req.room) ||
+	    !/^[A-Za-z0-9]{1,15}$/.test(req.purpose) ||
 	    (req.kind === "host" && !word.test(req.token))) return null;
 	return req;
 }
@@ -150,12 +161,13 @@ export default {
 		if (body.length > 1024) return text("ERR bad\n", 413);
 		const req = parse(body);
 		if (!req) return text("ERR bad\n", 400);
-		if (req.kind === "join") {
+		if (req.kind === "join" || req.kind === "check") {
 			const ip = request.headers.get("cf-connecting-ip") || "unknown";
 			const limiter = env.LIMITS.get(env.LIMITS.idFromName(ip));
 			if (!(await limiter.allow(JOINS_PER_MIN))) return text("ERR busy\n", 429);
 		}
 		const room = env.ROOMS.get(env.ROOMS.idFromName(`${req.room}/${req.purpose}`));
+		if (req.kind === "check") return text(await room.check());
 		return text(await room.handle(req));
 	},
 };
@@ -174,6 +186,9 @@ export class Room extends DurableObject {
 	}
 
 	owns(token) { const h = this.live(); return !!h && h.token === token; }
+
+	// CHECK: is a host waiting here for a guest? Nothing changes.
+	check() { const h = this.live(); return h && !h.introduced ? "OK\n" : "ERR noroom\n"; }
 
 	answer(cands) { return cands.map((c) => `PEER ${c}\n`).join("") + "END\n"; }
 

@@ -45,9 +45,13 @@ H700). Not yet tried:
 
 - A real internet session from outside the house (only relay or
   outside-network runs count as internet tests).
-- A session that goes through the TURN relay; and the Worker's per-host TURN
-  logins once deployed (`METERED_SECRET`), after which `METERED_KEY` is
-  removed and revoked.
+- A relayed session since TURN answers are checked for MESSAGE-INTEGRITY
+  (2026-11-28); TURN itself ran on the A30 and the Mini Flip (`ea211fc`).
+  The Worker's per-host logins (`METERED_SECRET`) were tried and taken out:
+  Metered takes about 3 minutes to issue a new login, longer than a host
+  waits, so those sessions found no relay. The shared `METERED_KEY` login
+  stays; direct paths should carry most sessions, and TURN can be turned off
+  at the Worker if its traffic grows.
 - The session link over ad hoc and the USB cable.
 - A v1.1.0 peer: invitations and the session end falling back to the old
   datagrams.
@@ -55,6 +59,24 @@ H700). Not yet tried:
   them..." screen (the guest connected before it could show).
 - spruce's internet Host and Join on devices other than the H700, and at
   screen sizes other than 640x480.
+
+Not yet done:
+
+- A security review of the PAKE: it is a CPace variant with its own hash and
+  encoding, checked against no test vectors, and its session identifier holds
+  only the room number (no purpose or unique session ID).
+- Two ways a third party who knows a host's or guest's address can spoil a
+  pairing, found by fuzzing the pipe (2026-11-28). Neither lets anyone in:
+  a forged CONFIRM to a host that has just answered a guest ends that
+  attempt, and a forged REPLY that reaches a joining guest makes it give up
+  with "passkey refused". The handshake could be bound to the address its
+  HELLO came from, and a guest could wait out its timeout for a REPLY that
+  verifies before calling the passkey wrong.
+- NAT testing beyond one carrier and one house network: symmetric NAT and
+  CGNAT, for example in a Linux NAT namespace rig.
+- Keeping the session when the network changes: a re-pair through
+  `Inet_connect` drops the game today, where it could resync as a reconnect
+  does.
 
 Known limits, left as they are: an internet host serves one connection at a
 time, so a second arming while a guest's link is up gets "no room"; the LAN
@@ -163,6 +185,22 @@ a game that cached card state.
   ([nintendo-ds/drastic.md](nintendo-ds/drastic.md)).
 - **DS**: Pokémon (Union Room, trading) untested; DraStic on the A30
   (ARMv7) has no radio hook.
+- **armGBA 2.1 Game Boy checks see one console only**: armGBA 2.1 runs GB
+  and GBC on its own armGB core, whose state does not save back as the same
+  bytes after a load though the game is the same (rbprobe: game memory equal
+  at every check, the state at none). Whole-state checks then failed at
+  every checkpoint and a Together session disconnected after four resyncs
+  (RG35XXH and spruce Brick, 2026-11-28). The shim now compares game memory
+  for armGBA on a Game Boy cartridge (`check_by_memory`), but in Together mode
+  armGBA exposes only the first console's work RAM and cartridge RAM, not the
+  second's (`0x200 | id` is 0), so the second console is checked only through
+  what it sends the first over the link. Decided 2026-11-28 to keep this.
+  Closing it: leave the bytes that change after a load out of the
+  whole-state hash (dump them with `/tmp/netplay-dump-checks`), or have
+  armGBA expose the second console's memory as Netplay's Gambatte and
+  Gearsystem builds do. GBA on armGBA loads exactly and keeps whole-state
+  checks. rbprobe's `ROLLBACK-OK-RAM` for armGBA Together carries the same
+  gap.
 
 ## Platforms
 

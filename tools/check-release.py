@@ -46,10 +46,19 @@ def check(path, spruce):
         require('pak_onboarding.json')
         require('pak_hints.json')
         assert prefix + 'launcher/pak_hints.json' not in names, 'hint files left in launcher/'
+        # Each binary names the commit it was built from (shim/build_stamp.h):
+        # dist-* package whatever bin/ holds, and a platform not rebuilt kept
+        # an older shim in a zip this check passed (2026-11-28).
+        stamp = b'netplay-build:' + commit
+        def built_here(relative, data):
+            at = data.find(b'netplay-build:')
+            found = data[at:at + 60].split(b'\0')[0].decode(errors='replace') if at >= 0 else 'no stamp'
+            assert stamp + b'\0' in data, f'{relative} was not built from {commit.decode()} with a clean tree ({found})'
         for platform in platforms:
             for name in ('netplay.elf', 'netplay-broker.elf', 'netplay-wifips.elf', 'netplay_shim.so'):
                 relative = f'bin/{platform}/{name}'
                 data = elf(relative, platform)
+                built_here(relative, data)
                 local = ROOT/'bin'/('spruce' if spruce and name.endswith('.elf') else '')/platform/name
                 assert hashlib.sha256(data).digest() == hashlib.sha256(local.read_bytes()).digest(), f'stale binary: {relative}'
             for core in ('gambatte', 'gpsp', 'gambatte_dual', 'mgba_dual'):

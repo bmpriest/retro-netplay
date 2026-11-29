@@ -100,6 +100,11 @@ bool NetLink_rttStats(uint32_t* median_us, uint32_t* max_us, unsigned* samples);
 bool NetLink_rttPercentile(unsigned pct, uint32_t* us, unsigned* samples);
 /* This session runs over the internet transport (transport=enet). */
 bool NetLink_isInternet(void);
+/* Netplay features (netplay_features.h) on this connection: known from the
+ * peer's first frame; a feature is agreed when both builds have it, and until
+ * the peer's are known, or with a legacy peer, none is. */
+bool NetLink_peerFeaturesKnown(void);
+bool NetLink_featureAgreed(uint32_t feature);
 /* Internet sessions change their input delay at an agreed frame, with no
  * state load: the host proposes {frame, delay} ahead of time, the guest
  * accepts only if it has not reached that frame, and the host does not run
@@ -244,9 +249,14 @@ typedef enum {
 	/* A resync that also ends rollback: both sides run the new timeline in
 	 * lockstep. Only sent between peers that agreed to rollback. */
 	NETLINK_RECOVERY_SYNC_LOCKSTEP = 2,
+	/* A resync that starts rollback again after a leave, at the delay in
+	 * `arg`. Only sent to a peer that offered re-entry (RB_MODE_REENTER). */
+	NETLINK_RECOVERY_SYNC_ROLLBACK = 3,
 } NetLinkRecoveryKind;
-bool NetLink_beginResync(uint32_t epoch, uint32_t resume_frame, NetLinkRecoveryKind kind);
-bool NetLink_takeResyncBegin(uint32_t* epoch, uint32_t* resume_frame, NetLinkRecoveryKind* kind);
+/* `arg` rides in the kind word's upper 24 bits; 0 for every kind but
+ * SYNC_ROLLBACK. An older peer reads such a kind as a plain resync. */
+bool NetLink_beginResync(uint32_t epoch, uint32_t resume_frame, NetLinkRecoveryKind kind, uint32_t arg);
+bool NetLink_takeResyncBegin(uint32_t* epoch, uint32_t* resume_frame, NetLinkRecoveryKind* kind, uint32_t* arg);
 bool NetLink_ackResync(uint32_t epoch, bool loaded);
 bool NetLink_takeResyncAck(uint32_t* epoch, bool* loaded);
 bool NetLink_commitResync(uint32_t epoch);

@@ -68,12 +68,23 @@ static bool page(Reader* r, OB_Page* p) {
 		else if (!strcmp(key, "image")) string(r, p->image, sizeof(p->image));
 		else if (!strcmp(key, "setting")) string(r, p->setting, sizeof(p->setting));
 		else if (!strcmp(key, "options")) options(r, p);
+		else if (!strcmp(key, "since")) {
+			string(r, p->since, sizeof(p->since));
+			if (!r->bad && (p->since[0] != 'v' || OB_versionCompare(p->since, "v0.0.0") <= 0)) r->bad = true;
+		}
+		else if (!strcmp(key, "upgrade")) {
+			ws(r);
+			if (r->end - r->p >= 4 && !strncmp(r->p, "true", 4)) { p->upgrade = true; r->p += 4; }
+			else if (r->end - r->p >= 5 && !strncmp(r->p, "false", 5)) { p->upgrade = false; r->p += 5; }
+			else r->bad = true;
+		}
 		else { r->bad = true; return false; }
 		if (r->bad) return false;
 		ws(r); if (r->p < r->end && *r->p == '}') { r->p++; break; }
 		if (!take(r, ',')) return false;
 	}
-	if (!p->title[0] || (p->setting[0] && p->option_count < 2) || (!p->setting[0] && p->option_count)) { r->bad = true; return false; }
+	if (!p->title[0] || (p->setting[0] && p->option_count < 2) || (!p->setting[0] && p->option_count) ||
+	    (p->upgrade && !p->since[0])) { r->bad = true; return false; }
 	if (p->setting[0]) {
 		if (OB_settingValue(p->setting, NS_settings()) < 0) { r->bad = true; return false; }
 		for (int i = 0; i < p->option_count; i++) {
@@ -83,8 +94,12 @@ static bool page(Reader* r, OB_Page* p) {
 	}
 	return true;
 }
+static char newest[16];
+
 bool OB_load(const char* path) {
 	count = 0;
+	newest[0] = '\0';
+	memset(pages, 0, sizeof(pages));
 	FILE* f = fopen(path, "rb"); if (!f) return false;
 	if (fseek(f, 0, SEEK_END)) { fclose(f); return false; }
 	long size = ftell(f);
@@ -111,7 +126,62 @@ bool OB_load(const char* path) {
 	}
 	free(buf);
 	if (!ok) count = 0;
+	for (int i = 0; i < count; i++)
+		if (OB_versionCompare(pages[i].since, newest) > 0) snprintf(newest, sizeof(newest), "%s", pages[i].since);
 	return ok;
+}
+
+/* "v1.2.0" -> 1, 2, 0; anything else, or "", is older than every release. */
+static bool version_parts(const char* v, long out[3]) {
+	if (!v || v[0] != 'v') return false;
+	const char* p = v + 1;
+	for (int i = 0; i < 3; i++) {
+		char* end;
+		out[i] = strtol(p, &end, 10);
+		if (end == p || out[i] < 0) return false;
+		p = end;
+		if (i < 2) { if (*p != '.') return false; p++; }
+	}
+	return *p == '\0';
+}
+
+int OB_versionCompare(const char* a, const char* b) {
+	long x[3], y[3];
+	bool ha = version_parts(a, x), hb = version_parts(b, y);
+	if (!ha || !hb) return ha == hb ? 0 : ha ? 1 : -1;
+	for (int i = 0; i < 3; i++)
+		if (x[i] != y[i]) return x[i] < y[i] ? -1 : 1;
+	return 0;
+}
+
+const char* OB_newest(void) { return newest; }
+
+void OB_readMarker(const char* path, bool* exists, char* seen, size_t seen_len) {
+	if (seen_len) seen[0] = '\0';
+	FILE* f = fopen(path, "r");
+	*exists = f != NULL;
+	if (!f) return;
+	char line[32] = "";
+	if (fgets(line, sizeof(line), f)) {
+		line[strcspn(line, "\r\n")] = '\0';
+		/* Before versions the marker held "1": that user has seen none. */
+		long parts[3];
+		if (version_parts(line, parts)) snprintf(seen, seen_len, "%s", line);
+	}
+	fclose(f);
+}
+
+int OB_select(bool done, const char* seen) {
+	int kept = 0;
+	for (int i = 0; i < count; i++) {
+		bool show = done ? OB_versionCompare(pages[i].since, seen) > 0 : !pages[i].upgrade;
+		if (show) {
+			if (kept != i) pages[kept] = pages[i];
+			kept++;
+		}
+	}
+	count = kept;
+	return count;
 }
 int OB_count(void) { return count; }
 const OB_Page* OB_page(int index) { return index >= 0 && index < count ? &pages[index] : NULL; }
@@ -123,6 +193,7 @@ int OB_settingValue(const char* k, const NS_Settings* s) {
 	if (!strcmp(k, "add_gameswitcher")) return s->add_gameswitcher;
 	if (!strcmp(k, "adhoc_switch")) return s->adhoc_switch;
 	if (!strcmp(k, "verbose_logs")) return s->verbose_logs;
+	if (!strcmp(k, "rollback")) return s->rollback;
 	return -1;
 }
 bool OB_apply(const char* k, int v, NS_Settings* s) {
@@ -134,6 +205,7 @@ bool OB_apply(const char* k, int v, NS_Settings* s) {
 	else if (!strcmp(k, "add_gameswitcher")) s->add_gameswitcher = v;
 	else if (!strcmp(k, "adhoc_switch")) s->adhoc_switch = v;
 	else if (!strcmp(k, "verbose_logs")) s->verbose_logs = v;
+	else if (!strcmp(k, "rollback")) s->rollback = v;   /* the host's choice decides a session */
 	else return false;
 	return true;
 }

@@ -1,7 +1,9 @@
+#include "../shim/build_stamp.h"   /* netplay-build:<commit>, for the release check */
 #include "netsetup.h"
 #include "sessionlink.h"
 #include "engines.h"
 #include "usbnet.h"
+#include "netplay_features.h"
 
 #include <limits.h>
 #include <arpa/inet.h>
@@ -52,6 +54,17 @@ typedef struct __attribute__((packed)) {
 	uint32_t protocol;
 	char     nick[NS_NICK_LEN];
 } NS_Announce2;
+
+/* Version 3 adds the host's netplay features (shim/netplay_features.h). Sent
+ * as a third packet, after the other two, and it starts with a whole version
+ * 2 packet: a build before it receives into a version 2 buffer, so the
+ * datagram arrives cut to that size and reads as one more version 2 - the
+ * same fields again. A host whose version 3 never arrives is a legacy build.
+ * docs/compatibility.md. */
+typedef struct __attribute__((packed)) {
+	NS_Announce2 v2;
+	uint32_t features;
+} NS_Announce3;
 
 static NS_Protocol arm_protocol = NS_PROTO_LINKPLAY;
 static NS_Protocol announce_protocol = NS_PROTO_LINKPLAY;
@@ -1847,6 +1860,74 @@ static bool settle_engines(void) {
 	return ok;
 }
 
+/* The peer's netplay features (shim/netplay_features.h), from the
+ * netplay_features= its manifest carries; a build that sends none is a
+ * legacy one (v1.1.0) and has none. The shims agree the same bits again on
+ * the connection; the app needs them earlier, to decide the session. */
+static uint32_t peer_features(void) {
+	char v[16];
+	if (!peer_link_opts_present || !link_opt_value(peer_link_opts, "netplay_features", v, sizeof(v)))
+		return 0;
+	return (uint32_t)strtoul(v, NULL, 16);
+}
+
+/* Rollback is decided by the host at arm time, like the engines: the guest's
+ * own setting does not count. A v1.1.0 shim refuses a session identity with
+ * rollback's offer bits ("mode differs"), so rollback is only turned on for a
+ * peer with NPF_ROLLBACK, and a session with an older peer on either side is
+ * plain lockstep. The shim still decides per game whether it can afford
+ * rollback, and leaves it when it cannot keep up. */
+static bool rollback_chosen;
+static bool rollback_decided;   /* the host's manifest carries rollback_chosen */
+
+static void decide_rollback(void) {
+	bool peer_knows = (peer_features() & NPF_ROLLBACK) != 0;
+	rollback_chosen = NS_settings()->rollback && peer_knows;
+	rollback_decided = true;
+	if (NS_settings()->rollback && !peer_knows)
+		ns_log("rollback: the guest's build cannot take part (features %08x); lockstep\n",
+		       peer_features());
+	else
+		ns_log("rollback: host chose %s\n", rollback_chosen ? "on" : "off");
+}
+
+static void accept_host_rollback(void) {
+	char v[8];
+	rollback_chosen = (peer_features() & NPF_ROLLBACK) && peer_link_opts_present &&
+	                  link_opt_value(peer_link_opts, "rollback_chosen", v, sizeof(v)) && !strcmp(v, "1");
+	ns_log("rollback: host chose %s\n", rollback_chosen ? "on" : "off");
+}
+
+static bool write_rollback_file(const char* path) {
+	char tmp[560];
+	snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+	FILE* in = fopen(path, "r");
+	if (!in) return false;
+	FILE* out = fopen(tmp, "w");
+	if (!out) { fclose(in); return false; }
+	char line[700];
+	while (fgets(line, sizeof(line), in))
+		if (strncmp(line, "rollback=", 9)) fputs(line, out);
+	fprintf(out, "rollback=%d\n", rollback_chosen ? 1 : 0);
+	fclose(in);
+	if (fclose(out) != 0 || rename(tmp, path) != 0) {
+		remove(tmp);
+		return false;
+	}
+	return true;
+}
+
+static bool settle_rollback(void) {
+	char path[512];
+	bool ok = true;
+	snprintf(path, sizeof(path), "%s/session.conf", ns_state);
+	ok &= write_rollback_file(path);
+	snprintf(path, sizeof(path), "%s/session", ns_state);
+	ok &= write_rollback_file(path);
+	if (!ok) ns_log("cannot write the session's rollback choice\n");
+	return ok;
+}
+
 /* The core this device would run for a system on its own (a session with a
  * device like it): what the Cores screen shows. */
 static bool engine_own_core(const char* tag, char* core, int len) {
@@ -2001,8 +2082,19 @@ static bool send_manifest_to(int fd, NS_CoreInfo* m, int n, int64_t deadline) {
 	if (engine_choice[0]) {
 		w = snprintf(local_link_opts + used, sizeof(local_link_opts) - used,
 		             "engines_chosen=%s\nengine_hints=%s\n", engine_choice, engine_hints);
-		if (w <= 0 || (size_t)w >= sizeof(local_link_opts) - used) local_link_opts[used] = '\0';
+		if (w > 0 && (size_t)w < sizeof(local_link_opts) - used) used += (size_t)w;
+		else local_link_opts[used] = '\0';
 	}
+	/* This build's features, always; the host's rollback_chosen after its
+	 * decision (a guest's manifest goes first). */
+	if (rollback_decided)
+		w = snprintf(local_link_opts + used, sizeof(local_link_opts) - used,
+		             "netplay_features=%x\nrollback_chosen=%d\n", (unsigned)NPF_LOCAL,
+		             rollback_chosen ? 1 : 0);
+	else
+		w = snprintf(local_link_opts + used, sizeof(local_link_opts) - used,
+		             "netplay_features=%x\n", (unsigned)NPF_LOCAL);
+	if (w <= 0 || (size_t)w >= sizeof(local_link_opts) - used) local_link_opts[used] = '\0';
 	uint32_t hdr[5] = { htonl(CORE_MAGIC), htonl((uint32_t)n),
 	                    htonl(NS_settings()->compatibility_cores ? 1u : 0u),
 	                    htonl(NS_settings()->force_compatibility ? 1u : 0u),
@@ -2146,6 +2238,14 @@ static bool write_compat_file(const char* path,
 /* Whether this device can offer each paired core: its setting is on and its
  * paired artifact is actually staged. Each bit must be present on both devices,
  * so the masks are exchanged with the manifest and intersected. */
+/* Netplay's Gearsystem link build (Gear-to-Gear), which every firmware's
+ * Game Gear sessions use first (app/engines.c). */
+bool NS_ggLinkAvailable(void) {
+	char path[512];
+	snprintf(path, sizeof(path), "%s/cores/override/%s/gearsystem_link_libretro.so", ns_pak, shared_platform());
+	return file_exists(path);
+}
+
 bool NS_gambatteDualAvailable(void) {
 	char path[512];
 	snprintf(path, sizeof(path), "%s/cores/override/%s/gambatte_dual_libretro.so",
@@ -2344,7 +2444,7 @@ void NS_compatServeFd(int fd, const char* peer_ip) {
 	int tn = recv_manifest_to(fd, theirs, NS_MAX_MANIFEST, deadline,
 	                          &peer_compat_enabled, &peer_force_compatibility,
 	                          &peer_instanced);
-	if (tn >= 0) decide_engines();
+	if (tn >= 0) { decide_engines(); decide_rollback(); }
 	if (tn < 0 ||
 	    !send_manifest_to(fd, mine, n, deadline)) {
 		ns_log("core compatibility negotiation: manifest failed "
@@ -2361,6 +2461,7 @@ void NS_compatServeFd(int fd, const char* peer_ip) {
 		ns_log("core compatibility negotiation: %d fallback(s) selected\n", selected);
 	settle_link_options(true);
 	settle_engines();
+	settle_rollback();
 }
 
 //////////////////////////////////////////////////////////////////////////////
@@ -2419,6 +2520,7 @@ int NS_compatSyncFd(int fd, char* err, int errlen) {
 	bool peer_force_compatibility = false;
 	uint32_t peer_instanced = 0;
 	engine_choice[0] = engine_hints[0] = '\0';   /* a guest sends no decision */
+	rollback_decided = rollback_chosen = false;
 	int64_t deadline = core_now_ms() + CORE_IO_MS;
 	if (!send_manifest_to(fd, mine, n, deadline)) {
 		snprintf(err, errlen, "manifest exchange failed");
@@ -2437,6 +2539,7 @@ int NS_compatSyncFd(int fd, char* err, int errlen) {
 	}
 
 	accept_host_engines();
+	accept_host_rollback();
 	int selected = select_compatibility(mine, n, theirs, tn,
 	                                    peer_compat_enabled, peer_force_compatibility,
 	                                    peer_instanced);
@@ -2449,6 +2552,9 @@ int NS_compatSyncFd(int fd, char* err, int errlen) {
 		selected = -1;
 	} else if (!settle_engines()) {
 		snprintf(err, errlen, "cannot write the session's cores");
+		selected = -1;
+	} else if (!settle_rollback()) {
+		snprintf(err, errlen, "cannot write the session's rollback choice");
 		selected = -1;
 	}
 
@@ -3244,9 +3350,16 @@ static bool file_contains(const char* path, const char* needle) {
 	return found;
 }
 
+/* A DSperate that can play a Netplay session: the LAN flags, and
+ * DS_LAN_TIMEOUT_MS, which arrived with Netplay's fixes (a guest that keeps
+ * trying until its host answers, the configurable MP wait, begin() for a
+ * transport attached while the radio is on, VCOUNT writes). Upstream has them
+ * from v3.5.0 (bmpriest/DSperate#47), which spruce ships; NextUI's DSP.pak
+ * carries them as patches 0101-0107 on v3.0.5. An older DSperate reads as
+ * present but not ready. */
 bool NS_dsperateLanAvailable(const char* path) {
 	return file_contains(path, "--lan-host") && file_contains(path, "--lan-join") &&
-	       file_contains(path, "--no-autoload");
+	       file_contains(path, "--no-autoload") && file_contains(path, "DS_LAN_TIMEOUT_MS");
 }
 
 /* A name a person would recognise: the setting; else what NextUI calls the
@@ -3427,15 +3540,11 @@ bool NS_arm(NS_Role role, const char* peer_ip, char* err, int errlen) {
 	fprintf(f, "input_delay=%d\n", cable ? NS_INPUT_DELAY_CABLE
 	                             : adhoc ? NS_INPUT_DELAY_ADHOC : NS_INPUT_DELAY_WIFI);
 	fprintf(f, "input_delay_auto=1\n");
-	/* Experimental and off unless set (--ctl set rollback 1). The shim offers
-	 * it to the peer only for cores that can afford a save every frame, uses
-	 * it only when the peer offers it too, and falls back to the delay above
-	 * in lockstep. A peer on a build before rollback refuses the session, so
-	 * both devices need this build while it is on. */
-	if (NS_settings()->rollback) {
-		fprintf(f, "rollback=1\n");
-		fprintf(f, "rollback_delay=%d\n", adhoc ? 1 : 2);
-	}
+	/* Rollback's floor delay, used only if the session turns rollback on.
+	 * Whether it does is the host's decision, made in the core exchange
+	 * (decide_rollback) and written there; nothing is written here, so a
+	 * session that never exchanges (a RetroArch peer) stays lockstep. */
+	fprintf(f, "rollback_delay=%d\n", adhoc ? 1 : 2);
 
 	/* Kept in the session format while peer executable sharing is frozen. */
 	fprintf(f, "share_cores=%d\n", NS_settings()->share_cores ? 1 : 0);
@@ -3769,6 +3878,12 @@ void NS_announceTick(void) {
 	a2.protocol = htonl((uint32_t)announce_protocol);
 	snprintf(a2.nick, sizeof(a2.nick), "%s", announce_nick);
 	sendto(announce_fd, &a2, sizeof(a2), 0, (struct sockaddr*)&to, sizeof(to));
+	NS_Announce3 a3;
+	memset(&a3, 0, sizeof(a3));
+	a3.v2 = a2;
+	a3.v2.v1.version = htonl(3);
+	a3.features = htonl(NPF_LOCAL);
+	sendto(announce_fd, &a3, sizeof(a3), 0, (struct sockaddr*)&to, sizeof(to));
 	/* The USB bridge is point to point; broadcast cannot reach its peer. Send
 	 * the same versioned announcements directly when the cable is live. */
 	char cable_ip[NS_IP_LEN];
@@ -3776,6 +3891,7 @@ void NS_announceTick(void) {
 	    inet_pton(AF_INET, cable_ip, &to.sin_addr) == 1) {
 		sendto(announce_fd, &a, sizeof(a), 0, (struct sockaddr*)&to, sizeof(to));
 		sendto(announce_fd, &a2, sizeof(a2), 0, (struct sockaddr*)&to, sizeof(to));
+		sendto(announce_fd, &a3, sizeof(a3), 0, (struct sockaddr*)&to, sizeof(to));
 	}
 
 	gettimeofday(&last_announce, NULL);
@@ -3871,17 +3987,21 @@ int NS_discoverTick(NS_Peer* peers, int max) {
 	if (discover_fd < 0) return count;
 	if (peers == NULL) { count = 0; return 0; }
 
+	NS_Announce3 a3;
 	NS_Announce2 a2;
 	NS_Announce a;
 	struct sockaddr_in from;
 	socklen_t flen = sizeof(from);
 	ssize_t got;
 
-	while ((got = recvfrom(discover_fd, &a2, sizeof(a2), 0, (struct sockaddr*)&from, &flen)) > 0) {
-		if (got != (ssize_t)sizeof(NS_Announce) && got != (ssize_t)sizeof(NS_Announce2)) continue;
+	while ((got = recvfrom(discover_fd, &a3, sizeof(a3), 0, (struct sockaddr*)&from, &flen)) > 0) {
+		if (got != (ssize_t)sizeof(NS_Announce) && got != (ssize_t)sizeof(NS_Announce2) &&
+		    got != (ssize_t)sizeof(NS_Announce3)) continue;
+		a2 = a3.v2;
 		a = a2.v1;
 		if (ntohl(a.magic) != DISCOVERY_MAGIC) continue;
-		bool v2 = got == (ssize_t)sizeof(NS_Announce2) && ntohl(a.version) >= 2;
+		bool v3 = got == (ssize_t)sizeof(NS_Announce3) && ntohl(a.version) >= 3;
+		bool v2 = (got == (ssize_t)sizeof(NS_Announce2) && ntohl(a.version) >= 2) || v3;
 
 		char ip[NS_IP_LEN];
 		inet_ntop(AF_INET, &from.sin_addr, ip, sizeof(ip));
@@ -3892,8 +4012,9 @@ int NS_discoverTick(NS_Peer* peers, int max) {
 		int known = -1;
 		for (int i = 0; i < count; i++)
 			if (!strcmp(peers[i].ip, ip)) { known = i; break; }
-		/* A version 2 packet completes the entry its version 1 twin made. */
+		/* A version 2 or 3 packet completes the entry its version 1 twin made. */
 		if (known >= 0) gettimeofday(&peers[known].seen, NULL);
+		if (known >= 0 && v3) peers[known].features = ntohl(a3.features);
 		if (known >= 0 && v2) {
 			if (cable) {
 				peers[known].cable = true;
@@ -3907,6 +4028,7 @@ int NS_discoverTick(NS_Peer* peers, int max) {
 		}
 		if (known >= 0 || count >= max) continue;
 		memset(&peers[count], 0, sizeof(peers[count]));
+		if (v3) peers[count].features = ntohl(a3.features);
 		if (v2) {
 			peers[count].protocol = ntohl(a2.protocol) == NS_PROTO_RETROARCH
 			                      ? NS_PROTO_RETROARCH : NS_PROTO_LINKPLAY;

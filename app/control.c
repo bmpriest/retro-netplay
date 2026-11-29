@@ -30,6 +30,8 @@ char hs_psk[NS_PSK_LEN];
 int  hosting_hotspot;
 
 void (*NC_onProgress)(const char* title, const char* note, const char* stage);
+bool nc_room_missing;
+#define ROOM_CHECK_MIN_MS 5000
 
 //////////////////////////////////////////////////////////////////////////////
 // cores
@@ -56,6 +58,9 @@ const CoreDef CORE_DEFS[] = {
 	{ "MGBA", "mGBA Dual", "mgba", CK_MGBA, GROUP_GBA },
 #endif
 	{ "GBA", "armGBA", "armgba", CK_ARMGBA, GROUP_GBA },
+	/* Netplay's own Gear-to-Gear build, in Netplay.pak: listed so the Game
+	 * Gear row says what a session plays with, not only the firmware's. */
+	{ "GGLINK", "Gearsystem Link", "gearsystem", CK_GGLINK, GROUP_GG },
 	{ "GG", "PicoDrive", "picodrive", CK_UNSUPPORTED, GROUP_GG },
 	{ "GG", "Genesis Plus GX", "genesis_plus_gx", CK_SHIM, GROUP_GG },
 	{ "GG", "Gearsystem", "gearsystem", CK_SHIM, GROUP_GG },
@@ -151,7 +156,10 @@ static void refresh_core(const CoreDef* d, CoreState* st) {
 		bool picked = !table || !strcmp(pick, d->core);
 		bool dual = picked && table && d->kind == CK_GAMBATTE && NS_gambatteDualAvailable();
 		bool paired = picked && table && !strcmp(d->core, "mgba") && NS_mgbaDualAvailable();
-		bool works = supported && (strcmp(d->core, "mgba") || paired);
+		/* mGBA plays only paired; with the dual build here it can, picked
+		 * or not (armGBA ranks first where it is installed), so a mGBA that
+		 * is not the pick is "available", not a core Netplay cannot drive. */
+		bool works = supported && (strcmp(d->core, "mgba") || NS_mgbaDualAvailable());
 		st->mark = !present ? MARK_DASH : !works || !picked ? MARK_CIRCLE :
 				   dual || paired ? MARK_DOUBLE : MARK_CHECK;
 		st->dim = !present;
@@ -160,6 +168,13 @@ static void refresh_core(const CoreDef* d, CoreState* st) {
 		/* Options left to the player: link settings (armGBA, gpSP). Which
 		 * core, paired or not, and armGBA's Link Mode are Netplay's call. */
 		st->more = present && (d->kind == CK_ARMGBA || (d->kind == CK_GBA && !strcmp(d->core, "gpsp")));
+		break;
+	}
+	case CK_GGLINK: {
+		bool present = NS_ggLinkAvailable();
+		st->mark = present ? MARK_DOUBLE : MARK_DASH;
+		st->dim = !present;
+		st->state = present ? "link" : "absent";
 		break;
 	}
 	case CK_DSP:
@@ -253,6 +268,30 @@ NC_ArmResult NC_arm(NS_Role role, const char* peer) {
 	if (NS_isArmed()) {
 		snprintf(status, sizeof(status), "End the current session with X first.");
 		return NC_ARM_FAILED;
+	}
+
+	/* An internet guest asks whether its room has a host before anything is
+	 * set up: a mistyped room used to go on to "Comparing builds" and sit
+	 * there through the join's retries (half a minute and more). A missing
+	 * room fails no sooner than ROOM_CHECK_MIN_MS, so the join screen cannot
+	 * be used to try room numbers quickly; the server limits that too. */
+	nc_room_missing = false;
+	if (internet && role == NS_ROLE_CLIENT) {
+		if (NC_onProgress) NC_onProgress("Joining", "Looking for the host's room.", "Finding the room");
+		struct timeval t0, t1;
+		gettimeofday(&t0, NULL);
+		int found = NI_roomCheck(inet_room);
+		if (found == 0) {
+			long ms;
+			do {
+				gettimeofday(&t1, NULL);
+				ms = (t1.tv_sec - t0.tv_sec) * 1000L + (t1.tv_usec - t0.tv_usec) / 1000L;
+				if (ms < ROOM_CHECK_MIN_MS) usleep(100 * 1000);
+			} while (ms < ROOM_CHECK_MIN_MS);
+			nc_room_missing = true;
+			snprintf(status, sizeof(status), "No host is waiting in room %s. Check the number.", inet_room);
+			return NC_ARM_FAILED;
+		}
 	}
 
 	/* These are launch-path invariants, not optional diagnostics. If one fails,
@@ -467,7 +506,7 @@ int NC_nudgeMain(void) {
  *   --ctl pak dsperate|drastic install
  *   --ctl set adhoc_switch|compatibility_cores 0|1
  *   --ctl set instanced 0|1|2      paired cores: off, all, selected
- *   --ctl peers [SECONDS]          one tab-separated line per discovered host
+ *   --ctl peers [SECONDS]          one tab-separated line per discovered host (last: its NPF_* features, hex)
  *   --ctl join-peer IP PROTOCOL [SSID PSK]
  *   --ctl checks | cores | settings | off | restore-wifi
  *   --ctl sync                     guest: compare cores and agree armGBA's link
@@ -668,16 +707,16 @@ int NC_ctlMain(int argc, char* argv[]) {
 		NS_discoverStop();
 		int sn = NS_scanAdhoc(scanned, NS_MAX_PEERS);
 		for (int i = 0; i < n; i++)
-			printf("peer\t%s\t%s\t%s\t%d\t%d\t%s\t%s\n", found[i].ip,
+			printf("peer\t%s\t%s\t%s\t%d\t%d\t%s\t%s\t%x\n", found[i].ip,
 			       found[i].nick, found[i].platform, found[i].protocol, found[i].hotspot,
-			       found[i].ssid, found[i].psk);
+			       found[i].ssid, found[i].psk, (unsigned)found[i].features);
 		for (int i = 0; i < sn; i++) {
 			bool duplicate = false;
 			for (int j = 0; j < n; j++)
 				if (found[j].hotspot && !strcmp(found[j].ssid, scanned[i].ssid)) duplicate = true;
 			if (!duplicate)
-				printf("peer\t%s\t%s\t%s\t%d\t%d\t%s\t%s\n", NS_HOTSPOT_HOST_IP,
-				       "", scanned[i].platform, scanned[i].protocol, 1, scanned[i].ssid, scanned[i].psk);
+				printf("peer\t%s\t%s\t%s\t%d\t%d\t%s\t%s\t%x\n", NS_HOTSPOT_HOST_IP,
+				       "", scanned[i].platform, scanned[i].protocol, 1, scanned[i].ssid, scanned[i].psk, 0u);
 		}
 		return 0;
 	}
