@@ -142,7 +142,7 @@ static void* link_loop(void* arg) {
 		if (fd < 0) {
 			/* A host's wait simply ends empty; a guest calls again shortly.
 			 * Over the internet each call is a rendezvous join: not too often. */
-			int tenths = link_host ? 0 : link_internet ? 50 : 20;
+			int tenths = link_host ? 5 : link_internet ? 50 : 20;
 			for (int i = 0; i < tenths && linking; i++) usleep(100 * 1000);
 			continue;
 		}

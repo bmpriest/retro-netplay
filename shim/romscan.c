@@ -7,6 +7,7 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <time.h>
 #include <zlib.h>
 
 /* Zip layout, as much of it as this needs. Only the central directory is read
@@ -279,9 +280,10 @@ RomScanCache* romscan_cache_open(const char* path) {
 			c->pool_cap = pool_len ? pool_len : 1;
 			c->count = fread(c->rows, sizeof(*c->rows), count, f);
 			c->pool_len = fread(c->pool, 1, pool_len, f);
-			/* A truncated pool would leave rows pointing past its end. Reading
-			 * fewer bytes than declared means the file is not trustworthy. */
-			if (c->pool_len != pool_len || c->count != count) {
+			/* A truncated pool or missing trailing NUL would leave rows pointing
+			 * past its end. Reject untrustworthy cache files cleanly. */
+			if (c->pool_len != pool_len || c->count != count ||
+			    (c->pool_len > 0 && c->pool[c->pool_len - 1] != '\0')) {
 				c->count = 0;
 				c->pool_len = 0;
 			}
@@ -344,6 +346,33 @@ static CacheRow* cache_lookup(RomScanCache* c, const char* path,
 static CacheRow* cache_add(RomScanCache* c, const char* path,
                            uint32_t file_size, uint32_t mtime,
                            const RomScanEntry* entry) {
+	/* If this path already has a stale row (file replaced on disk), update it
+	 * in place instead of appending a duplicate behind the stale index slot. */
+	if (c->index) {
+		size_t slot = path_hash(path) & c->index_mask;
+		while (c->index[slot]) {
+			CacheRow* r = &c->rows[c->index[slot] - 1];
+			if (!strcmp(row_path(c, r), path)) {
+				uint32_t saved_off = r->path_off;
+				memset(r, 0, sizeof(*r));
+				r->path_off = saved_off;
+				r->file_size = file_size;
+				r->mtime = mtime;
+				if (entry) {
+					r->has_rom = 1;
+					r->uncompressed_size = entry->uncompressed_size;
+					r->crc32 = entry->crc32;
+					r->local_header_offset = entry->local_header_offset;
+					r->compressed_size = entry->compressed_size;
+					r->method = entry->method;
+				}
+				c->added++;
+				c->dirty = true;
+				return r;
+			}
+			slot = (slot + 1) & c->index_mask;
+		}
+	}
 	if (c->count == c->cap) {
 		const size_t cap = c->cap ? c->cap * 2 : 256;
 		CacheRow* rows = realloc(c->rows, cap * sizeof(*rows));
@@ -382,9 +411,9 @@ static CacheRow* cache_add(RomScanCache* c, const char* path,
 }
 
 static uint64_t now_ms(void) {
-	struct timeval tv;
-	gettimeofday(&tv, NULL);
-	return (uint64_t)tv.tv_sec * 1000ull + (uint64_t)tv.tv_usec / 1000ull;
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000ull + (uint64_t)ts.tv_nsec / 1000000ull;
 }
 
 typedef struct {

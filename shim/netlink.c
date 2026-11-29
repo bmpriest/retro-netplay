@@ -17,6 +17,7 @@
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/uio.h>
+#include <time.h>
 #include <unistd.h>
 #include <zlib.h>
 
@@ -374,9 +375,18 @@ static struct {
  * long. On the A30, the Mini Flip and an H700 running 32-bit cores the result
  * was garbage, often negative, so the first probe was never sent and no
  * session measured its link (2026-11-18). */
+/* Monotonic clock stored in a timeval so every deadline, heartbeat, stall check
+ * and RTT sample is immune to NTP/RTC wall-clock jumps. */
+static void nl_now(struct timeval* out) {
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	out->tv_sec = ts.tv_sec;
+	out->tv_usec = ts.tv_nsec / 1000;
+}
+
 static long ms_since(const struct timeval* then) {
 	struct timeval now;
-	gettimeofday(&now, NULL);
+	nl_now(&now);
 	long long ms = (long long)(now.tv_sec - then->tv_sec) * 1000LL + (now.tv_usec - then->tv_usec) / 1000;
 	return ms > LONG_MAX ? LONG_MAX : ms < LONG_MIN ? LONG_MIN : (long)ms;
 }
@@ -384,7 +394,7 @@ static long ms_since(const struct timeval* then) {
 static struct timeval nl_log_epoch;
 
 static void nl_log(const char* fmt, ...) {
-	if (!nl_log_epoch.tv_sec) gettimeofday(&nl_log_epoch, NULL);
+	if (!nl_log_epoch.tv_sec) nl_now(&nl_log_epoch);
 
 	va_list args;
 	va_start(args, fmt);
@@ -398,7 +408,7 @@ static void nl_log(const char* fmt, ...) {
 /* Advance both vectors after short writes; never resend a partial header. */
 static bool write_vectors(int fd, struct iovec* vec, int count) {
 	struct timeval start;
-	gettimeofday(&start, NULL);
+	nl_now(&start);
 	while (count) {
 		struct msghdr msg = { .msg_iov = vec, .msg_iovlen = (size_t)count };
 		ssize_t n = sendmsg(fd, &msg, MSG_NOSIGNAL);
@@ -415,8 +425,14 @@ static bool write_vectors(int fd, struct iovec* vec, int count) {
 		}
 		if (n < 0 && errno == EINTR) continue;
 		if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-			if (ms_since(&start) > TIMEOUT_MS) return false;
-			usleep(1000);
+			long elapsed = ms_since(&start);
+			if (elapsed > TIMEOUT_MS) return false;
+			int wait_ms = (int)(TIMEOUT_MS - elapsed);
+			if (wait_ms < 1) wait_ms = 1;
+			struct pollfd pfd = { .fd = fd, .events = POLLOUT, .revents = 0 };
+			int pr = poll(&pfd, 1, wait_ms);
+			if (pr < 0 && errno != EINTR) return false;
+			if (pr > 0 && (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) return false;
 			continue;
 		}
 		return false;
@@ -435,7 +451,7 @@ static bool write_all(int fd, const void* buf, size_t len) {
 static bool read_all_why(int fd, void* buf, size_t len, int timeout_ms, const char** why) {
 	uint8_t* p = buf;
 	struct timeval start;
-	gettimeofday(&start, NULL);
+	nl_now(&start);
 
 	while (len) {
 		ssize_t n = recv(fd, p, len, 0);
@@ -443,11 +459,22 @@ static bool read_all_why(int fd, void* buf, size_t len, int timeout_ms, const ch
 		if (n == 0) { if (why) *why = "peer closed the socket"; return false; }
 		if (errno == EINTR) continue;
 		if (errno == EAGAIN || errno == EWOULDBLOCK) {
-			if (timeout_ms >= 0 && ms_since(&start) > timeout_ms) {
-				if (why) *why = "read timed out mid-frame";
+			int wait_ms = -1;
+			if (timeout_ms >= 0) {
+				long elapsed = ms_since(&start);
+				if (elapsed > timeout_ms) {
+					if (why) *why = "read timed out mid-frame";
+					return false;
+				}
+				wait_ms = (int)(timeout_ms - elapsed);
+				if (wait_ms < 1) wait_ms = 1;
+			}
+			struct pollfd pfd = { .fd = fd, .events = POLLIN, .revents = 0 };
+			int pr = poll(&pfd, 1, wait_ms);
+			if (pr < 0 && errno != EINTR) {
+				if (why) *why = strerror(errno);
 				return false;
 			}
-			usleep(1000);
 			continue;
 		}
 		if (why) *why = strerror(errno);
@@ -509,7 +536,7 @@ static bool send_framed(uint8_t cmd, const void* data, size_t len, uint16_t clie
 	pthread_mutex_lock(&nl.send_lock);
 	bool ok = write_framed(nl.fd, cmd, data, len, client_id);
 	pthread_mutex_unlock(&nl.send_lock);
-	if (ok) gettimeofday(&nl.last_tx, NULL);
+	if (ok) nl_now(&nl.last_tx);
 	return ok;
 }
 
@@ -564,7 +591,7 @@ static uint32_t make_udp_token(void) {
 		if (n == (ssize_t)sizeof(token) && token) return token;
 	}
 	struct timeval now;
-	gettimeofday(&now, NULL);
+	nl_now(&now);
 	token = (uint32_t)now.tv_sec ^ (uint32_t)now.tv_usec * 2654435761u ^
 	        (uint32_t)getpid() << 16 ^ nl.connection_generation;
 	return token ? token : 1;
@@ -652,7 +679,7 @@ static void send_input_request_dgram_locked(uint32_t frame) {
 	uint32_t e[1][2] = { { frame, 0 } };
 	uint8_t pkt[UDP_MAX_PACKET];
 	send_udp_locked(pkt, build_udp_locked(pkt, CMD_INPUT_REQUEST, e, 1));
-	gettimeofday(&nl.req_sent, NULL);
+	nl_now(&nl.req_sent);
 }
 
 /* The peer lost every copy of frame f: send it, and the frames after it we
@@ -688,7 +715,7 @@ static void note_rtt_echo(uint32_t token, bool by_datagram) {
 			nl_log("rtt: probes answered by datagram, beside the stream\n");
 		}
 		struct timeval now;
-		gettimeofday(&now, NULL);
+		nl_now(&now);
 		long sec = now.tv_sec - nl.rtt_sent_at.tv_sec;
 		long usec = now.tv_usec - nl.rtt_sent_at.tv_usec;
 		long long total = (long long)sec * 1000000LL + usec;
@@ -737,7 +764,7 @@ static void handle_udp_payload(const uint8_t* buf, size_t n) {
 		 * backoff silenced the stream past TIMEOUT_MS and dropped a session
 		 * whose inputs were flowing fine. */
 		pthread_mutex_lock(&nl.lock);
-		gettimeofday(&nl.last_rx, NULL);
+		nl_now(&nl.last_rx);
 		pthread_mutex_unlock(&nl.lock);
 	}
 	uint8_t cmd = buf[8];
@@ -1234,14 +1261,14 @@ static bool repeat_input_request(void) {
 	int fd = nl.fd;
 	uint16_t client_id = NetLink_localClientId();
 	pthread_mutex_lock(&nl.send_lock);
-	gettimeofday(&nl.req_sent, NULL);
+	nl_now(&nl.req_sent);
 	pthread_mutex_unlock(&nl.lock);
 
 	bool ok = write_framed(fd, CMD_INPUT_REQUEST, &wire, sizeof(wire), client_id);
 	pthread_mutex_unlock(&nl.send_lock);
 
 	pthread_mutex_lock(&nl.lock);
-	if (ok && nl.connected && nl.fd == fd) gettimeofday(&nl.last_tx, NULL);
+	if (ok && nl.connected && nl.fd == fd) nl_now(&nl.last_tx);
 	pthread_mutex_unlock(&nl.lock);
 	return ok;
 }
@@ -1295,8 +1322,8 @@ static void* worker(void* arg) {
 			nl.connect_event = true;
 			nl.connection_generation++;
 			if (!nl.connection_generation) nl.connection_generation++;
-			gettimeofday(&nl.last_rx, NULL);
-			gettimeofday(&nl.last_tx, NULL);
+			nl_now(&nl.last_rx);
+			nl_now(&nl.last_tx);
 			pthread_mutex_unlock(&nl.lock);
 
 			nl_log("connected as %s (client_id %u)\n",
@@ -1366,7 +1393,7 @@ static void* worker(void* arg) {
 		/* Test hook: drop this process's connection once, this long after it
 		 * came up, as a link loss mid-game does. */
 		if (__builtin_expect(nl.test_drop_at_ms >= 0 && !nl.test_drop_at_done, 0)) {
-			if (!nl.test_drop_since.tv_sec) gettimeofday(&nl.test_drop_since, NULL);
+			if (!nl.test_drop_since.tv_sec) nl_now(&nl.test_drop_since);
 			if (ms_since(&nl.test_drop_since) > nl.test_drop_at_ms) {
 				nl.test_drop_at_done = true;
 				drop_connection("test hook: dropped once");
@@ -1396,9 +1423,9 @@ static void* worker(void* arg) {
 			}
 			if (sent) {
 				nl.rtt_outstanding = true;
-				gettimeofday(&nl.rtt_sent_at, NULL);
+				nl_now(&nl.rtt_sent_at);
 			}
-			gettimeofday(&nl.rtt_last_probe, NULL);
+			nl_now(&nl.rtt_last_probe);
 			pthread_mutex_unlock(&nl.lock);
 			if (!sent) { drop_connection("rtt probe send failed"); continue; }
 		}
@@ -1440,7 +1467,7 @@ static void* worker(void* arg) {
 			/* POLLIN says the peer is still sending; we are the side not reading.
 			 * Without this the silence timeout above dropped a healthy
 			 * connection whenever a long menu filled the queue. */
-			gettimeofday(&nl.last_rx, NULL);
+			nl_now(&nl.last_rx);
 			if (!nl.backpressure) {
 				nl.backpressure = true;
 				nl_log("queue at %u/%u - applying backpressure\n", queued, QUEUE_SIZE);
@@ -1470,7 +1497,7 @@ static void* worker(void* arg) {
 		uint8_t buf[NETLINK_MAX_PACKET];
 		if (size && !read_all(nl.fd, buf, size, TIMEOUT_MS)) { drop_connection("payload read failed"); continue; }
 
-		gettimeofday(&nl.last_rx, NULL);
+		nl_now(&nl.last_rx);
 
 		if (!nl.peer_features_known) {
 			/* A build with features sends them first; any other first frame
@@ -1799,12 +1826,12 @@ void NetLink_stop(void) {
 }
 
 void NetLink_markFrame(void) {
-	gettimeofday(&nl.last_run, NULL);
+	nl_now(&nl.last_run);
 }
 
 void NetLink_setCoreRunning(bool running) {
 	nl.core_running = running;
-	if (!running) gettimeofday(&nl.last_run, NULL);
+	if (!running) nl_now(&nl.last_run);
 }
 
 bool NetLink_isPeerPaused(void) {
@@ -1891,13 +1918,33 @@ void NetLink_resetSync(void) {
 
 /* Every framed send has the same failure semantics. A partial control/state
  * transaction cannot be repaired on the same byte stream; close it and let the
- * next connection generation start from a clean identity/state handshake. */
+ * next connection generation start from a clean identity/state handshake.
+ *
+ * Release nl.lock before writing so a slow/congested TCP send (e.g. a multi-MB
+ * state transfer) never blocks the worker thread from draining UDP inputs or
+ * echoing RTT probes. send_lock still serializes framing and fd lifetime. */
 static bool send_command(uint8_t cmd, const void* data, size_t len) {
 	pthread_mutex_lock(&nl.lock);
 	bool connected = nl.connected;
-	bool ok = connected && send_framed(cmd, data, len, NetLink_localClientId());
+	int fd = nl.fd;
+	uint16_t client_id = NetLink_localClientId();
+	if (!connected || fd < 0) {
+		pthread_mutex_unlock(&nl.lock);
+		return false;
+	}
+	pthread_mutex_lock(&nl.send_lock);
 	pthread_mutex_unlock(&nl.lock);
-	if (!ok && connected) drop_connection("protocol send failed");
+
+	bool ok = write_framed(fd, cmd, data, len, client_id);
+	pthread_mutex_unlock(&nl.send_lock);
+
+	if (ok) {
+		pthread_mutex_lock(&nl.lock);
+		if (nl.connected && nl.fd == fd) nl_now(&nl.last_tx);
+		pthread_mutex_unlock(&nl.lock);
+	} else {
+		drop_connection("protocol send failed");
+	}
 	return ok;
 }
 
@@ -1917,7 +1964,7 @@ bool NetLink_requestInput(uint32_t frame) {
 	}
 	nl.req_frame = frame;
 	nl.req_pending = true;
-	gettimeofday(&nl.req_sent, NULL);
+	nl_now(&nl.req_sent);
 	/* Internet: by datagram first, repeated by the worker until it arrives;
 	 * the stream request below stays as the backstop. */
 	if (nl.inet) send_input_request_dgram_locked(frame);
@@ -1981,20 +2028,26 @@ static uint8_t* build_delta(const uint8_t* data, size_t len, const uint8_t* basi
 	    count != (len + DELTA_BLOCK - 1) / DELTA_BLOCK ||
 	    basis_payload != BASIS_HEADER + (size_t)count * 8) return NULL;
 
+	uint8_t* changed = calloc(count, 1);
+	if (!changed) return NULL;
 	uint32_t differ = 0;
 	size_t bytes = 0;
 	for (uint32_t i = 0; i < count; i++) {
 		size_t at = (size_t)i * DELTA_BLOCK, n = len - at < DELTA_BLOCK ? len - at : DELTA_BLOCK;
 		uint64_t theirs;
 		memcpy(&theirs, basis + BASIS_HEADER + (size_t)i * 8, 8);
-		if (block_hash(data + at, n) != theirs) { differ++; bytes += 4 + n; }
+		if (block_hash(data + at, n) != theirs) {
+			changed[i] = 1;
+			differ++;
+			bytes += 4 + n;
+		}
 	}
 	*out_blocks = differ;
 	*out_total_blocks = count;
-	if (DELTA_HEADER + 4 + bytes >= len / 2) return NULL;   /* mostly changed: send it whole */
+	if (DELTA_HEADER + 4 + bytes >= len / 2) { free(changed); return NULL; }   /* mostly changed: send it whole */
 
 	uint8_t* out = malloc(DELTA_HEADER + 4 + bytes);
-	if (!out) return NULL;
+	if (!out) { free(changed); return NULL; }
 	uint32_t hdr[3] = { htonl(id), htonl((uint32_t)len), htonl(DELTA_BLOCK) };
 	memcpy(out, hdr, 12);
 	memset(out + 12, 0, 4);
@@ -2006,15 +2059,14 @@ static uint8_t* build_delta(const uint8_t* data, size_t len, const uint8_t* basi
 	memcpy(out + DELTA_HEADER, &wire, 4);
 	uint8_t* w = out + DELTA_HEADER + 4;
 	for (uint32_t i = 0; i < count; i++) {
+		if (!changed[i]) continue;
 		size_t at = (size_t)i * DELTA_BLOCK, n = len - at < DELTA_BLOCK ? len - at : DELTA_BLOCK;
-		uint64_t theirs;
-		memcpy(&theirs, basis + BASIS_HEADER + (size_t)i * 8, 8);
-		if (block_hash(data + at, n) == theirs) continue;
 		uint32_t index = htonl(i);
 		memcpy(w, &index, 4);
 		memcpy(w + 4, data + at, n);
 		w += 4 + n;
 	}
+	free(changed);
 	*out_len = (size_t)(w - out);
 	return out;
 }

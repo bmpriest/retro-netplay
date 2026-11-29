@@ -216,11 +216,16 @@ size_t turn_permit(Turn* t, const struct sockaddr_in* peers, int n, uint8_t* out
 }
 
 size_t turn_send(const Turn* t, const struct sockaddr_in* peer, const void* data, size_t len, uint8_t* out) {
-	(void)t;
 	if (len > TURN_MAX - 48) return 0;
 	Msg m;
+	/* Send Indications have no response (RFC 5766 §10.1), so a monotonic counter
+	 * salted with the allocation's TID avoids a per-packet getrandom/urandom
+	 * syscall on the 60-120 Hz relay hot path. */
+	static uint32_t seq;
+	uint32_t s = __sync_add_and_fetch(&seq, 1);
 	uint8_t tid[12];
-	np_random(tid, 12);
+	memcpy(tid, t->tid, 8);
+	memcpy(tid + 8, &s, 4);
 	begin(&m, out, M_SEND | 0x0010, tid);   /* indication class */
 	attr_xaddr(&m, A_PEER, peer);
 	attr(&m, A_DATA, data, len);

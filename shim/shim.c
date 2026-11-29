@@ -4035,6 +4035,7 @@ static uint64_t rb_now_us(void) {
 
 static void shim_video_refresh(const void* data, unsigned width, unsigned height, size_t pitch) {
 	if (ra_suppress_av) return;
+	uint64_t t = rb_active ? rb_now_us() : 0;
 	if (data && session_active) {
 		size_t need = pitch * height;
 		if (need > last_frame_cap) {
@@ -4057,15 +4058,14 @@ static void shim_video_refresh(const void* data, unsigned width, unsigned height
 			gettimeofday(&startup_notice_started, NULL);
 		if (elapsed_ms(&startup_notice_started) < STARTUP_NOTICE_MS) {
 			present_paused_frame(startup_notice_frame++, startup_notice);
+			if (rb_active) rb_frontend_us += rb_now_us() - t;
 			return;
 		}
 		startup_notice[0] = '\0';
 	}
-	if (fe_video_refresh) {
-		uint64_t t = rb_active ? rb_now_us() : 0;
+	if (fe_video_refresh)
 		fe_video_refresh(data, width, height, pitch);
-		if (rb_active) rb_frontend_us += rb_now_us() - t;
-	}
+	if (rb_active) rb_frontend_us += rb_now_us() - t;
 }
 
 static size_t pixel_bytes(void) {
@@ -7260,7 +7260,7 @@ void retro_run(void) {
 		uint32_t target = netplay_frame + (uint32_t)input_delay;
 		if (!input_scheduled || target > last_scheduled) {
 			uint32_t local = fe_input_state
-				? (uint32_t)fe_input_state(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_MASK)
+				? (uint16_t)fe_input_state(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_MASK)
 				: 0;
 			if (armgba_together)
 				local &= ~((1u << RETRO_DEVICE_ID_JOYPAD_L2) | (1u << RETRO_DEVICE_ID_JOYPAD_R2));

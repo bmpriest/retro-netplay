@@ -24,6 +24,8 @@
 #include <strings.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <sys/uio.h>
+#include <time.h>
 #include <unistd.h>
 #include <zlib.h>
 
@@ -117,18 +119,25 @@ static struct {
 
 static struct timeval ra_log_epoch;
 
+static void ra_now(struct timeval* out) {
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	out->tv_sec = ts.tv_sec;
+	out->tv_usec = ts.tv_nsec / 1000;
+}
+
 static long ms_between(const struct timeval* a, const struct timeval* b) {
 	return (b->tv_sec - a->tv_sec) * 1000L + (b->tv_usec - a->tv_usec) / 1000L;
 }
 
 static long ms_since(const struct timeval* t) {
 	struct timeval now;
-	gettimeofday(&now, NULL);
+	ra_now(&now);
 	return ms_between(t, &now);
 }
 
 static void ra_log(const char* fmt, ...) {
-	if (!ra_log_epoch.tv_sec) gettimeofday(&ra_log_epoch, NULL);
+	if (!ra_log_epoch.tv_sec) ra_now(&ra_log_epoch);
 	va_list args;
 	va_start(args, fmt);
 	fprintf(stderr, "[raproto +%ldms] ", ms_since(&ra_log_epoch));
@@ -169,7 +178,7 @@ uint32_t RaProto_deviceWords(uint32_t device) {
 	}
 }
 
-#define ALIGN8(x) (((x) + 7) & ~(size_t)7)
+#define ALIGN8(x) (((size_t)(x) + 7) & ~(size_t)7)
 
 static void put_block(uint8_t* out, const char* tag, uint32_t len) {
 	memcpy(out, tag, 4);
@@ -319,15 +328,26 @@ void RaProto_expectRemoteFrom(uint32_t frame) {
 // socket I/O
 //////////////////////////////////////////////////////////////////////////////
 
-static bool write_all(int fd, const void* buf, size_t len) {
-	const uint8_t* p = buf;
-	struct timeval start;
-	gettimeofday(&start, NULL);
-	while (len) {
-		ssize_t n = send(fd, p, len, MSG_NOSIGNAL);
-		if (n > 0) { p += n; len -= (size_t)n; continue; }
-		if (n < 0 && (errno == EINTR)) continue;
+static bool write_vectors(int fd, struct iovec* vec, int count) {
+	struct timeval start = {0, 0};
+	while (count) {
+		struct msghdr msg = { .msg_iov = vec, .msg_iovlen = (size_t)count };
+		ssize_t n = sendmsg(fd, &msg, MSG_NOSIGNAL);
+		if (n > 0) {
+			while (count && (size_t)n >= vec->iov_len) {
+				n -= (ssize_t)vec->iov_len;
+				vec++;
+				count--;
+			}
+			if (count && n) {
+				vec->iov_base = (uint8_t*)vec->iov_base + n;
+				vec->iov_len -= (size_t)n;
+			}
+			continue;
+		}
+		if (n < 0 && errno == EINTR) continue;
 		if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+			if (!start.tv_sec && !start.tv_usec) ra_now(&start);
 			if (ms_since(&start) > IO_TIMEOUT_MS) return false;
 			struct pollfd pfd = { fd, POLLOUT, 0 };
 			poll(&pfd, 1, 50);
@@ -338,12 +358,18 @@ static bool write_all(int fd, const void* buf, size_t len) {
 	return true;
 }
 
+static bool write_all(int fd, const void* buf, size_t len) {
+	if (!len) return true;
+	struct iovec vec = { .iov_base = (void*)buf, .iov_len = len };
+	return write_vectors(fd, &vec, 1);
+}
+
 /* Reads exactly len bytes, giving up after IO_TIMEOUT_MS without progress or
  * when asked to stop. */
 static bool read_all(int fd, void* buf, size_t len) {
 	uint8_t* p = buf;
 	struct timeval last;
-	gettimeofday(&last, NULL);
+	ra_now(&last);
 	while (len) {
 		if (ra.stop) return false;
 		struct pollfd pfd = { fd, POLLIN, 0 };
@@ -362,7 +388,7 @@ static bool read_all(int fd, void* buf, size_t len) {
 		}
 		p += n;
 		len -= (size_t)n;
-		gettimeofday(&last, NULL);
+		ra_now(&last);
 	}
 	return true;
 }
@@ -377,15 +403,19 @@ static bool discard(int fd, size_t len) {
 	return true;
 }
 
-/* One command, header and payload, written atomically with respect to the
- * other thread. */
+/* One command, header and payload, coalesced into a single sendmsg so
+ * TCP_NODELAY does not split 60 Hz CMD_INPUT into two TCP segments. */
 static bool send_cmd(uint32_t cmd, const void* payload, size_t len) {
 	pthread_mutex_lock(&ra.send_lock);
 	int fd = ra.fd;
 	bool ok = fd >= 0;
 	if (ok) {
 		uint32_t hdr[2] = { htonl(cmd), htonl((uint32_t)len) };
-		ok = write_all(fd, hdr, sizeof(hdr)) && (!len || write_all(fd, payload, len));
+		struct iovec vec[2] = {
+			{ .iov_base = hdr, .iov_len = sizeof(hdr) },
+			{ .iov_base = (void*)payload, .iov_len = len },
+		};
+		ok = write_vectors(fd, vec, len && payload ? 2 : 1);
 	}
 	pthread_mutex_unlock(&ra.send_lock);
 	return ok;
@@ -560,7 +590,7 @@ static bool client_handshake(int fd) {
 	/* netplay_handshake_pre_sync */
 	uint32_t cmd, size;
 	if (!read_cmd_header(fd, &cmd, &size)) return false;
-	if (cmd != CMD_SYNC || size < SYNC_FIXED) {
+	if (cmd != CMD_SYNC || size < SYNC_FIXED || size - SYNC_FIXED > RAPROTO_MAX_STATE) {
 		ra_log("expected SYNC, got cmd 0x%x size %u\n", cmd, size);
 		return false;
 	}
@@ -586,7 +616,8 @@ static bool client_handshake(int fd) {
 	void* sram = NULL;
 	if (sram_len) {
 		sram = malloc(sram_len);
-		if (sram) memcpy(sram, p + SYNC_FIXED, sram_len);
+		if (!sram) { free(p); return false; }
+		memcpy(sram, p + SYNC_FIXED, sram_len);
 	}
 	free(p);
 
@@ -834,7 +865,7 @@ static bool handle_command(int fd) {
 		/* A server requests its own ping after answering (netplay_get_cmd). */
 		if (host && !ra.ping_pending && send_cmd(CMD_PING_REQUEST, NULL, 0)) {
 			pthread_mutex_lock(&ra.lock);
-			gettimeofday(&ra.ping_sent, NULL);
+			ra_now(&ra.ping_sent);
 			ra.ping_pending = 1;
 			pthread_mutex_unlock(&ra.lock);
 		}
@@ -944,7 +975,7 @@ static void worker_housekeeping(void) {
 
 	/* netplay_request_ping: protocol 6+, every few seconds, from the client. */
 	struct timeval now;
-	gettimeofday(&now, NULL);
+	ra_now(&now);
 	if (ra.cfg.role == RAPROTO_ROLE_CLIENT && ra.protocol >= 6 &&
 	    ms_between(&ra.next_ping, &now) >= 0 && !ra.ping_pending) {
 		if (send_cmd(CMD_PING_REQUEST, NULL, 0)) {
@@ -958,23 +989,32 @@ static void worker_housekeeping(void) {
 	}
 }
 
+static void turn_away_extra_clients(void);
+
 static void serve_connection(int fd) {
 	while (!ra.stop) {
 		worker_housekeeping();
-		struct pollfd pfd = { fd, POLLIN, 0 };
-		int r = poll(&pfd, 1, 50);
+		struct pollfd pfd[2] = {
+			{ fd, POLLIN, 0 },
+			{ ra.cfg.role == RAPROTO_ROLE_HOST ? ra.listen_fd : -1, POLLIN, 0 },
+		};
+		nfds_t nfds = pfd[1].fd >= 0 ? 2 : 1;
+		int r = poll(pfd, nfds, 50);
 		if (r < 0 && errno == EINTR) continue;
 		if (r < 0) { close_connection("poll failed"); return; }
 		if (r == 0) continue;
-		if (pfd.revents & (POLLERR | POLLNVAL)) { close_connection("socket error"); return; }
-		if (!handle_command(fd)) { close_connection("peer closed the connection or broke protocol"); return; }
+		if (nfds == 2 && (pfd[1].revents & POLLIN)) turn_away_extra_clients();
+		if (pfd[0].revents & (POLLERR | POLLNVAL)) { close_connection("socket error"); return; }
+		if (pfd[0].revents & (POLLIN | POLLHUP)) {
+			if (!handle_command(fd)) { close_connection("peer closed the connection or broke protocol"); return; }
+		}
 	}
 }
 
 static void* worker_main(void* unused) {
 	(void)unused;
 	struct timeval began;
-	gettimeofday(&began, NULL);
+	ra_now(&began);
 	uint16_t port = ra.cfg.port ? ra.cfg.port : RAPROTO_DEFAULT_PORT;
 
 	if (ra.cfg.role == RAPROTO_ROLE_HOST) {
@@ -1021,7 +1061,7 @@ static void* worker_main(void* unused) {
 			ra.fd = fd;
 			pthread_mutex_unlock(&ra.send_lock);
 			ra_log("connected to %s:%u\n", ra.cfg.peer, port);
-			gettimeofday(&ra.next_ping, NULL);
+			ra_now(&ra.next_ping);
 			ra.next_ping.tv_sec += 3;
 			if (!client_handshake(fd)) {
 				close_connection("Handshake with the RetroArch host failed.");
@@ -1119,11 +1159,7 @@ uint32_t RaProto_configDevice(unsigned port) {
 }
 
 void RaProto_markFrame(void) {
-	pthread_mutex_lock(&ra.lock);
-	gettimeofday(&ra.last_frame, NULL);
-	ra.frames_seen = 1;
-	pthread_mutex_unlock(&ra.lock);
-	turn_away_extra_clients();
+	/* Extra-client rejection is now handled on the worker thread's poll loop. */
 }
 
 bool RaProto_sendInput(uint32_t frame, uint32_t devices, uint32_t buttons) {

@@ -109,9 +109,9 @@ static void inet_log(const char* fmt, ...) {
 }
 
 static double now_ms(void) {
-	struct timeval t;
-	gettimeofday(&t, NULL);
-	return t.tv_sec * 1e3 + t.tv_usec / 1e3;
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
 }
 
 //////////////////////////////////////////////////////////////////////////////
@@ -1156,22 +1156,39 @@ static bool buf_add(Buf* q, const void* p, size_t n) {
 }
 
 static Buf toward_netlink = { .max = 16u << 20 };   /* more: netlink has stopped reading */
+static size_t toward_head;
 
-static bool queue_toward_netlink(const uint8_t* p, size_t n) { return buf_add(&toward_netlink, p, n); }
+static size_t toward_pending(void) { return toward_netlink.len - toward_head; }
+
+static bool queue_toward_netlink(const uint8_t* p, size_t n) {
+	if (toward_head && toward_netlink.len + n > toward_netlink.cap) {
+		size_t rem = toward_netlink.len - toward_head;
+		memmove(toward_netlink.buf, toward_netlink.buf + toward_head, rem);
+		toward_netlink.len = rem;
+		toward_head = 0;
+	}
+	return buf_add(&toward_netlink, p, n);
+}
 
 /* Write as much as the stream takes now, without waiting. */
 static bool flush_toward_netlink(void) {
-	size_t done = 0;
-	while (done < toward_netlink.len) {
-		ssize_t w = send(in.stream, toward_netlink.buf + done, toward_netlink.len - done,
+	while (toward_head < toward_netlink.len) {
+		ssize_t w = send(in.stream, toward_netlink.buf + toward_head,
+		                 toward_netlink.len - toward_head,
 		                 MSG_NOSIGNAL | MSG_DONTWAIT);
-		if (w > 0) { done += (size_t)w; continue; }
+		if (w > 0) { toward_head += (size_t)w; continue; }
 		if (w < 0 && errno == EINTR) continue;
 		if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
 		return false;
 	}
-	memmove(toward_netlink.buf, toward_netlink.buf + done, toward_netlink.len - done);
-	toward_netlink.len -= done;
+	if (toward_head == toward_netlink.len) {
+		toward_head = toward_netlink.len = 0;
+	} else if (toward_head > toward_netlink.len / 2) {
+		size_t rem = toward_netlink.len - toward_head;
+		memmove(toward_netlink.buf, toward_netlink.buf + toward_head, rem);
+		toward_netlink.len = rem;
+		toward_head = 0;
+	}
 	return true;
 }
 
@@ -1301,15 +1318,15 @@ static void* bridge(void* arg) {
 	(void)arg;
 	const char* why = "stopped";
 	bool drain = true;   /* this side ended it: deliver what is queued first */
-	toward_netlink.len = 0;
+	toward_netlink.len = toward_head = 0;
 	held.len = held_head = direct.len = part_len = 0;
 	while (in.bridge_run) {
 		struct pollfd pf[2] = {
-			{ in.stream, (short)(POLLIN | (toward_netlink.len ? POLLOUT : 0)), 0 },
+			{ in.stream, (short)(POLLIN | (toward_pending() ? POLLOUT : 0)), 0 },
 			{ in.host->socket, POLLIN, 0 },
 		};
 		poll(pf, 2, 10);
-		if (toward_netlink.len && !flush_toward_netlink()) { why = "netlink's end of the stream failed"; break; }
+		if (toward_pending() && !flush_toward_netlink()) { why = "netlink's end of the stream failed"; break; }
 		if (pf[0].revents & (POLLIN | POLLHUP | POLLERR)) {
 			uint8_t buf[16384];
 			ssize_t n = recv(in.stream, buf, sizeof(buf), MSG_DONTWAIT);
@@ -1337,7 +1354,7 @@ static void* bridge(void* arg) {
 		}
 		if (r < 0) { why = in.send_errors ? "ENet service failed (after send errors)" : "ENet service failed"; gone = true; }
 		if (gone) { drain = false; break; }
-		if (toward_netlink.len && !flush_toward_netlink()) { why = "netlink's end of the stream failed"; break; }
+		if (toward_pending() && !flush_toward_netlink()) { why = "netlink's end of the stream failed"; break; }
 		if (!held_release(false)) { why = "ENet would not take the stream"; break; }
 		turn_tick(in.host->socket);
 		enet_host_flush(in.host);
@@ -1351,7 +1368,7 @@ static void* bridge(void* arg) {
 	         why, in.enet_tx, in.enet_rx, in.dgram_tx, in.dgram_rx, in.dropped, in.send_errors);
 	/* What the peer sent before it left - often in the same service pass as
 	 * its disconnect - goes to netlink before the end-of-stream does. */
-	for (int waited = 0; toward_netlink.len && waited < 1000; waited += 10) {
+	for (int waited = 0; toward_pending() && waited < 1000; waited += 10) {
 		struct pollfd pf = { in.stream, POLLOUT, 0 };
 		poll(&pf, 1, 10);
 		if (!flush_toward_netlink()) break;
@@ -1425,4 +1442,7 @@ void Inet_shutdown(void) {
 	if (in.host) turn_release(in.host->socket);
 	if (in.host) { enet_host_destroy(in.host); in.host = NULL; }
 	if (in.enet_ready) { enet_deinitialize(); in.enet_ready = false; }
+	free(toward_netlink.buf); toward_netlink.buf = NULL; toward_netlink.len = toward_netlink.cap = toward_head = 0;
+	free(held.buf);           held.buf = NULL;           held.len = held.cap = held_head = 0;
+	free(direct.buf);         direct.buf = NULL;         direct.len = direct.cap = 0;
 }

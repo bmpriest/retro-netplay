@@ -230,6 +230,10 @@ static bool console_load(struct DualConsole* c,
 	}
 	c->core = mCoreFindVF(rom);
 	if (!c->core || c->core->platform(c->core) != mPLATFORM_GBA) {
+		if (c->core) {
+			c->core->deinit(c->core);
+			c->core = NULL;
+		}
 		rom->close(rom);
 		console_clear(c);
 		return false;
@@ -353,13 +357,17 @@ static void drain_audio(unsigned visible) {
 				buffer = &consoles[i].resample_buffer;
 			}
 		}
+		if (i != visible) {
+			mAudioBufferClear(buffer);
+			continue;
+		}
 		size_t available;
 		while ((available = mAudioBufferAvailable(buffer)) != 0) {
 			if (available > AUDIO_OUTPUT_FRAMES) {
 				available = AUDIO_OUTPUT_FRAMES;
 			}
 			size_t produced = mAudioBufferRead(buffer, samples, available);
-			if (i == visible && audio_batch_cb && produced) {
+			if (audio_batch_cb && produced) {
 				if (!audio_signal_reported) {
 					int peak = 0;
 					size_t sample;
@@ -416,15 +424,24 @@ static bool run_visible_frame(void) {
 	return false;
 }
 
-static size_t save_one(struct DualConsole* c, void* output, size_t capacity) {
+static struct VFile* save_one_vf(struct DualConsole* c, size_t* out_size) {
 	struct VFile* vf = VFileMemChunk(NULL, 0);
 	if (!vf || !mCoreSaveStateNamed(c->core, vf, SAVESTATE_SAVEDATA | SAVESTATE_RTC)) {
 		if (vf) {
 			vf->close(vf);
 		}
+		return NULL;
+	}
+	*out_size = (size_t) vf->size(vf);
+	return vf;
+}
+
+static size_t save_one(struct DualConsole* c, void* output, size_t capacity) {
+	size_t size = 0;
+	struct VFile* vf = save_one_vf(c, &size);
+	if (!vf) {
 		return 0;
 	}
-	size_t size = (size_t) vf->size(vf);
 	if (output) {
 		if (size > capacity || vf->seek(vf, 0, SEEK_SET) < 0 ||
 		    vf->read(vf, output, size) != (ssize_t) size) {
@@ -698,22 +715,30 @@ bool retro_dual_serialize(void* data, size_t size) {
 	if (!data || !retro_dual_is_checkpoint_safe()) {
 		return false;
 	}
-	size_t a = save_one(&consoles[0], NULL, 0);
-	size_t b = save_one(&consoles[1], NULL, 0);
-	if (!a || !b || a > UINT32_MAX || b > UINT32_MAX ||
-	    size != sizeof(struct DualStateHeader) + a + b) {
-		return false;
+	size_t a = 0, b = 0;
+	struct VFile* vfa = save_one_vf(&consoles[0], &a);
+	struct VFile* vfb = vfa ? save_one_vf(&consoles[1], &b) : NULL;
+	bool ok = vfa && vfb && a && b && a <= UINT32_MAX && b <= UINT32_MAX &&
+	          size >= sizeof(struct DualStateHeader) &&
+	          a <= size - sizeof(struct DualStateHeader) &&
+	          b == size - sizeof(struct DualStateHeader) - a;
+	if (ok) {
+		struct DualStateHeader header;
+		memset(&header, 0, sizeof(header));
+		header.magic = DUAL_MAGIC;
+		header.version = DUAL_STATE_VERSION;
+		header.state_size[0] = (uint32_t) a;
+		header.state_size[1] = (uint32_t) b;
+		memcpy(data, &header, sizeof(header));
+		uint8_t* out = (uint8_t*) data + sizeof(header);
+		ok = vfa->seek(vfa, 0, SEEK_SET) >= 0 &&
+		     vfa->read(vfa, out, a) == (ssize_t) a &&
+		     vfb->seek(vfb, 0, SEEK_SET) >= 0 &&
+		     vfb->read(vfb, out + a, b) == (ssize_t) b;
 	}
-	struct DualStateHeader header;
-	memset(&header, 0, sizeof(header));
-	header.magic = DUAL_MAGIC;
-	header.version = DUAL_STATE_VERSION;
-	header.state_size[0] = (uint32_t) a;
-	header.state_size[1] = (uint32_t) b;
-	memcpy(data, &header, sizeof(header));
-	uint8_t* out = (uint8_t*) data + sizeof(header);
-	return save_one(&consoles[0], out, a) == a &&
-	       save_one(&consoles[1], out + a, b) == b;
+	if (vfa) vfa->close(vfa);
+	if (vfb) vfb->close(vfb);
+	return ok;
 }
 
 bool retro_dual_unserialize(const void* data, size_t size) {
@@ -725,7 +750,7 @@ bool retro_dual_unserialize(const void* data, size_t size) {
 	size_t a = header.state_size[0];
 	size_t b = header.state_size[1];
 	if (header.magic != DUAL_MAGIC || header.version != DUAL_STATE_VERSION ||
-	    size != sizeof(header) + a + b) {
+	    a > size - sizeof(header) || b != size - sizeof(header) - a) {
 		return false;
 	}
 	const uint8_t* in = (const uint8_t*) data + sizeof(header);

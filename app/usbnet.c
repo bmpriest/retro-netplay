@@ -1126,13 +1126,24 @@ static int cp_tun_read(void) {
  * appends nothing for us, and a transfer with no short packet leaves the peer
  * waiting for the rest of something that will never come. The question is the
  * pure layer's, so both ends answer it the same way. */
-static void cp_tx_flush(int* pending, unsigned maxpacket) {
+static void cp_tx_flush(int* pending, bool* zlp_pending, unsigned maxpacket) {
+	if (*zlp_pending) {
+		ssize_t z = write(cp_ep_in, "", 0);
+		if (z < 0 && (errno == EAGAIN || errno == EINTR)) return;
+		if (z < 0) cp_log("terminating packet refused: %s\n", strerror(errno));
+		*zlp_pending = false;
+		return;
+	}
 	if (*pending <= 0) return;
 
 	ssize_t n = write(cp_ep_in, cp_tx_record, (size_t)*pending);
 	if (n == *pending) {
-		if (cp_needs_terminator((size_t)*pending, maxpacket) && write(cp_ep_in, "", 0) < 0 && errno != EAGAIN)
-			cp_log("terminating packet refused: %s\n", strerror(errno));
+		if (cp_needs_terminator((size_t)*pending, maxpacket)) {
+			if (write(cp_ep_in, "", 0) < 0) {
+				if (errno == EAGAIN || errno == EINTR) *zlp_pending = true;
+				else cp_log("terminating packet refused: %s\n", strerror(errno));
+			}
+		}
 		*pending = 0;
 		return;
 	}
@@ -1248,11 +1259,11 @@ static bool cp_slow_tick(bool peer_present, bool link_failed) {
 		if (want != cp_status.state) {
 			cp_status_set_state(&cp_status, want);
 			cp_log("%s\n", peer_present ? "peer present - link up" : "no peer yet - waiting");
+			cp_publish();
 		}
 	}
 
 	if (!cp_lifetime_ok()) return false;
-	cp_publish();
 	return true;
 }
 
@@ -1514,6 +1525,7 @@ static void cp_gadget_pump(void) {
 	struct timeval last_tick;
 	pthread_t rx;
 	int pending = 0;
+	bool zlp_pending = false;
 
 	fds[0].fd = cp_tun_fd; fds[0].events = POLLIN; fds[0].revents = 0;
 	fds[1].fd = cp_ep0;    fds[1].events = POLLIN; fds[1].revents = 0;
@@ -1530,7 +1542,10 @@ static void cp_gadget_pump(void) {
 	gettimeofday(&last_tick, NULL);
 
 	while (!cp_stopping) {
-		int n = poll(fds, 3, pending ? CP_TX_RETRY_MS : CP_TICK_MS);
+		bool tx_busy = pending || zlp_pending;
+		fds[0].fd = tx_busy ? -1 : cp_tun_fd;
+		fds[0].revents = 0;
+		int n = poll(fds, 3, tx_busy ? CP_TX_RETRY_MS : CP_TICK_MS);
 		if (n < 0) {
 			if (errno == EINTR) continue;
 			cp_fail("poll: %s", strerror(errno));
@@ -1538,13 +1553,13 @@ static void cp_gadget_pump(void) {
 		}
 
 		if (fds[1].revents & POLLIN || fds[2].revents & POLLIN) cp_ep0_events();
-		if (!pending && cp_hello_ack_pending) {
+		if (!pending && !zlp_pending && cp_hello_ack_pending) {
 			pending = cp_frame_encode(cp_tx_record, sizeof(cp_tx_record),
 			                          cp_hello_ack, sizeof(cp_hello_ack));
 			cp_hello_ack_pending = 0;
 		}
-		if (!pending && (fds[0].revents & POLLIN)) pending = cp_tun_read();
-		if (pending) cp_tx_flush(&pending, maxpacket);
+		if (!pending && !zlp_pending && (fds[0].revents & POLLIN)) pending = cp_tun_read();
+		if (pending || zlp_pending) cp_tx_flush(&pending, &zlp_pending, maxpacket);
 
 		struct timeval now;
 		gettimeofday(&now, NULL);
@@ -2002,7 +2017,8 @@ static void cp_host_pump(void) {
 	gettimeofday(&last_tick, NULL);
 
 	while (!cp_stopping) {
-		link[0].fd = cp_tun_fd; link[0].events = POLLIN;  link[0].revents = 0;
+		link[0].fd = (cp_usb_fd >= 0 && !cp_urb_out_in_flight) ? cp_tun_fd : -1;
+		link[0].events = POLLIN;  link[0].revents = 0;
 		link[1].fd = cp_usb_fd; link[1].events = POLLOUT; link[1].revents = 0;
 
 		int n = poll(link, 2, CP_TICK_MS);
@@ -2093,7 +2109,10 @@ static bool cp_host_start(char* err, int errlen) {
 	}
 	if (!cp_status_put("iface", cp_facts.iface) ||
 	    !cp_status_put("ip", NS_CABLE_CLIENT_IP) ||
-	    !cp_status_put("peer", NS_CABLE_HOST_IP)) return false;
+	    !cp_status_put("peer", NS_CABLE_HOST_IP)) {
+		snprintf(err, errlen, "cannot record host cable status");
+		return false;
+	}
 	cp_tun_fd = cp_tun_open(err, errlen);
 	if (cp_tun_fd < 0 || !cp_iface_up(NS_CABLE_CLIENT_IP, err, errlen)) return false;
 	cp_status_set_state(&cp_status, CP_STATE_WAIT);
@@ -2107,7 +2126,7 @@ static void cp_host_teardown(void) {
 }
 
 static void cp_host_run(void) {
-	char err[CP_ERROR_MAX];
+	char err[CP_ERROR_MAX] = "";
 
 	if (!cp_host_start(err, sizeof(err))) {
 		cp_fail("%s", err);

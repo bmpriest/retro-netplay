@@ -2813,6 +2813,9 @@ int main(int argc, char* argv[]) {
 			if (rows[opt_sel].kind == ROW_VALUE && (direction || PAD_justPressed(BTN_A))) {
 				change_option(id, direction ? direction : 1);
 				dirty = 1;
+			} else if (id == OPT_INSTANCED && PAD_justPressed(BTN_A)) {
+				change_option(id, 1);
+				dirty = 1;
 			} else if (id == OPT_REMOVE && PAD_justPressed(BTN_A)) {
 				pak_kind = NS_PAK_MGBA;
 				pak_return = SCREEN_CORE_OPTIONS;
