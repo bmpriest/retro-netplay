@@ -102,8 +102,8 @@ size_t np_start(NP_Pipe* p, uint8_t out[NP_HANDSHAKE_MAX]);
  *   - a HELLO the host answers spends an attempt even if its key proves
  *     degenerate (NP_E_PEER, back to NP_WAITING), and one past the last
  *     attempt locks the room (NP_E_LOCKED, NP_LOCKED);
- *   - a guest's REPLY whose proof fails is a wrong passkey (NP_E_PASSKEY,
- *     NP_FAILED).
+ *   - a guest's REPLY with a failed proof (NP_E_PASSKEY) or a degenerate
+ *     peer key (NP_E_PEER) ends the attempt in NP_FAILED.
  * shim/test/fuzz/fuzz_pipe.c holds np_recv to exactly these. */
 int np_recv(NP_Pipe* p, const uint8_t* in, size_t n, uint8_t* plain, size_t cap,
             uint8_t* reply, size_t* reply_len);

@@ -75,7 +75,8 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
 		bool wrong_confirm = r == NP_E_AUTH && type == 0x03 && before.state == NP_REPLIED;
 		bool spent_hello = r == NP_E_PEER && type == 0x01;
 		bool locked = r == NP_E_LOCKED && type == 0x01;
-		bool wrong_reply = r == NP_E_PASSKEY && type == 0x02 && before.state == NP_HELLO_SENT;
+		bool wrong_reply = (r == NP_E_PASSKEY || r == NP_E_PEER) &&
+			type == 0x02 && before.state == NP_HELLO_SENT;
 		if (r < 0 && !wrong_confirm && !spent_hello && !locked && !wrong_reply)
 			assert(!memcmp(&before, rx, sizeof(before)));
 		if (wrong_confirm) assert(rx->state == NP_WAITING && rx->attempts == before.attempts);
