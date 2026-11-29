@@ -97,6 +97,12 @@ static size_t pending_beacon_length;
 static uint64_t mp_cmds_out;
 static uint64_t mp_replies_in;
 static uint64_t barrier_window_credits;
+static int mp_verbose_log;
+
+void dwifi_transport_set_verbose(int enabled)
+{
+	mp_verbose_log = enabled ? 1 : 0;
+}
 
 static uint64_t mp_outstanding(void)
 {
@@ -776,9 +782,9 @@ static void log_mp_progress(const char *direction, const uint8_t *frame,
 	 * Keep a sparse heartbeat after the generic frame log reaches its cap so a
 	 * trace still reveals which role stopped without flooding stderr. */
 	/* A reply that is not the 40-byte empty default carries an actual payload.
-	 * Those are rare and are exactly what the sparse heartbeat would hide, so
-	 * they are always reported. */
-	int populated_reply = kind == 3 && length != 40;
+	 * During active multiplayer gameplay every reply is populated, so only
+	 * bypass power-of-two throttling when DRASTIC_WIFI_VERBOSE=1 is set. */
+	int populated_reply = mp_verbose_log && kind == 3 && length != 40;
 	if (!populated_reply && count > 8 && (count & (count - 1)) != 0)
 		return;
 	uint16_t word24 = length >= 12 + 26 ?

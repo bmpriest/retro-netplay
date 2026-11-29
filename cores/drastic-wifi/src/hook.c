@@ -244,6 +244,7 @@ static int packet_writer_ready;
 static uint32_t last_beacon_hash;
 static unsigned beacon_snapshot_count;
 static int verbose_trace;
+static int profile_enabled;
 
 static void hooked_raise_irq(void *opaque);
 static void store_trace_hex16(char *output, uint16_t value);
@@ -398,11 +399,13 @@ static void trace_event(enum dwifi_operation operation, uint32_t address,
 	uint16_t value)
 {
 	char line[160];
+	if (!__builtin_expect(profile_enabled, 0))
+		return;
 	if (operation == DWIFI_OP_LOAD16)
 		__sync_fetch_and_add(&load_count, 1);
 	else
 		__sync_fetch_and_add(&store_count, 1);
-	if (!verbose_trace)
+	if (!__builtin_expect(verbose_trace, 0))
 		return;
 
 	/* Mario Kart polls 0x019c hundreds of thousands of times and otherwise
@@ -940,15 +943,19 @@ static void hooked_store16(void *memory, uint32_t address, uint32_t value)
 						UINT32_C(0x4000) + packet_offset + index, word);
 				}
 				packet_sync_count++;
-				char line[160];
-				int length = snprintf(line, sizeof(line),
-					"drastic-wifi packet-sync=%llu reg=%04x slot=%04x"
-					" addr=%04x len=%u\n",
-					(unsigned long long)packet_sync_count, (unsigned)offset,
-					(unsigned)value, (unsigned)packet_offset,
-					(unsigned)frame_length);
-				if (length > 0)
-					trace_write(line, (size_t)length);
+				if (__builtin_expect(verbose_trace, 0)) {
+					char line[160];
+					int length = snprintf(line, sizeof(line),
+						"drastic-wifi packet-sync=%llu reg=%04x slot=%04x"
+						" addr=%04x len=%u\n",
+						(unsigned long long)packet_sync_count, (unsigned)offset,
+						(unsigned)value, (unsigned)packet_offset,
+						(unsigned)frame_length);
+					if (length > 0) {
+						size_t n = (size_t)length >= sizeof(line) ? sizeof(line) - 1 : (size_t)length;
+						trace_write(line, n);
+					}
+				}
 			}
 		}
 		/* A read-only MMIO burst cannot raise a modeled interrupt, so avoid
@@ -969,32 +976,37 @@ static void hooked_execute_events(void *system)
 {
 	observed_system = system;
 	uint64_t before = load_u64((uint8_t *)system + 8);
-	uint64_t events_start = monotonic_ns();
+	int prof = __builtin_expect(profile_enabled, 0);
+	uint64_t events_start = prof ? monotonic_ns() : 0;
 	original_execute_events(system);
-	uint64_t events_cost = monotonic_ns() - events_start;
-	__sync_fetch_and_add(&events_ns, events_cost);
-	/* Both consoles must latch this: only the host sets mp_cmd_active, so gating
-	 * on it alone left the client's multiplayer-phase costs unmeasured, which is
-	 * exactly the comparison needed. */
-	if (wifi_model.mp_cmd_active || wifi_model.mp_reply_active ||
-	    wifi_model.mp_ack_active)
-		mp_phase_seen = 1;
-	if (mp_phase_seen) {
-		mp_events_ns += events_cost;
-		mp_event_calls++;
-		if (events_cost > max_events_ns)
-			max_events_ns = events_cost;
+	if (prof) {
+		uint64_t events_cost = monotonic_ns() - events_start;
+		__sync_fetch_and_add(&events_ns, events_cost);
+		/* Both consoles must latch this: only the host sets mp_cmd_active, so gating
+		 * on it alone left the client's multiplayer-phase costs unmeasured, which is
+		 * exactly the comparison needed. */
+		if (wifi_model.mp_cmd_active || wifi_model.mp_reply_active ||
+		    wifi_model.mp_ack_active)
+			mp_phase_seen = 1;
+		if (mp_phase_seen) {
+			mp_events_ns += events_cost;
+			mp_event_calls++;
+			if (events_cost > max_events_ns)
+				max_events_ns = events_cost;
+		}
 	}
 	uint64_t after = load_u64((uint8_t *)system + 8);
 	/* A reset or savestate load may move the absolute counter backwards during
 	 * an event callback. Treat that boundary as zero elapsed instead of wrapping. */
 	uint64_t elapsed = after >= before ? after - before : 0;
-	if (after < before)
-		backward_delta_events++;
-	else if (elapsed == 0)
-		zero_delta_events++;
-	event_call_count++;
-	emulated_cycle_count += elapsed;
+	if (prof) {
+		if (after < before)
+			backward_delta_events++;
+		else if (elapsed == 0)
+			zero_delta_events++;
+		event_call_count++;
+		emulated_cycle_count += elapsed;
+	}
 	/* ARM7 packet RAM is ordinary emulated memory and can be modified without
 	 * passing through the Wi-Fi I/O dispatcher. Refresh the active beacon at a
 	 * low rate so transmit-time contents include those direct guest writes. */
@@ -1003,14 +1015,16 @@ static void hooked_execute_events(void *system)
 		last_beacon_refresh_us = wifi_model.us_timestamp;
 		refresh_beacon_packet(observed_memory);
 	}
-	uint64_t advance_start = monotonic_ns();
+	uint64_t advance_start = prof ? monotonic_ns() : 0;
 	(void)dwifi_cycle_clock_advance(&cycle_clock, &wifi_model, elapsed);
-	uint64_t advance_cost = monotonic_ns() - advance_start;
-	__sync_fetch_and_add(&advance_ns, advance_cost);
-	if (mp_phase_seen) {
-		mp_advance_ns += advance_cost;
-		if (advance_cost > max_advance_ns)
-			max_advance_ns = advance_cost;
+	if (prof) {
+		uint64_t advance_cost = monotonic_ns() - advance_start;
+		__sync_fetch_and_add(&advance_ns, advance_cost);
+		if (mp_phase_seen) {
+			mp_advance_ns += advance_cost;
+			if (advance_cost > max_advance_ns)
+				max_advance_ns = advance_cost;
+		}
 	}
 #if defined(__aarch64__)
 	/* execute_events is the outermost emulator frame, so the one-time packet
@@ -1032,16 +1046,18 @@ static void hooked_execute_events(void *system)
 	 * still avoids per-event locking while promptly starting the next frame. */
 	if (wifi_model.us_timestamp - last_transport_poll_us >= UINT64_C(64)) {
 		last_transport_poll_us = wifi_model.us_timestamp;
-		uint64_t poll_start = monotonic_ns();
+		uint64_t poll_start = prof ? monotonic_ns() : 0;
 		dwifi_transport_poll(&wifi_model);
-		uint64_t poll_cost = monotonic_ns() - poll_start;
-		__sync_fetch_and_add(&poll_ns, poll_cost);
-		poll_calls++;
-		if (mp_phase_seen) {
-			mp_poll_ns += poll_cost;
-			mp_poll_calls++;
-			if (poll_cost > max_poll_ns)
-				max_poll_ns = poll_cost;
+		if (prof) {
+			uint64_t poll_cost = monotonic_ns() - poll_start;
+			__sync_fetch_and_add(&poll_ns, poll_cost);
+			poll_calls++;
+			if (mp_phase_seen) {
+				mp_poll_ns += poll_cost;
+				mp_poll_calls++;
+				if (poll_cost > max_poll_ns)
+					max_poll_ns = poll_cost;
+			}
 		}
 	}
 }
@@ -1210,6 +1226,7 @@ static void dwifi_initialize(void)
 	const char *irq = getenv("DRASTIC_WIFI_IRQ");
 	const char *session = getenv("DRASTIC_WIFI_SESSION");
 	const char *verbose = getenv("DRASTIC_WIFI_VERBOSE");
+	const char *profile = getenv("DRASTIC_WIFI_PROFILE");
 	const char *no_default_reply = getenv("DRASTIC_WIFI_NO_DEFAULT_REPLY");
 	const char *own_radio = getenv("DRASTIC_WIFI_OWN_RADIO");
 	dwifi_model_set_radio_ownership(own_radio && own_radio[0] == '1');
@@ -1236,10 +1253,11 @@ static void dwifi_initialize(void)
 	 * through both marker files. */
 	cycle_enabled = cycle && strcmp(cycle, "1") == 0;
 	irq_enabled = model_enabled && irq && strcmp(irq, "1") == 0;
-	/* The packaged library is currently diagnostic-only. Preserve the bounded
-	 * MMIO trace so RX cursor consumption can be verified on the Brick without
-	 * modifying its launcher between iterations. */
-	verbose_trace = !verbose || strcmp(verbose, "0") != 0;
+	/* Verbose MMIO tracing and per-event profiling default off in live play;
+	 * set DRASTIC_WIFI_VERBOSE=1 or DRASTIC_WIFI_PROFILE=1 when diagnosing. */
+	verbose_trace = verbose && verbose[0] && strcmp(verbose, "0") != 0;
+	profile_enabled = verbose_trace || (profile && profile[0] && strcmp(profile, "0") != 0);
+	dwifi_transport_set_verbose(verbose_trace);
 	/* DraStic invokes helper processes from its UI. They must not inherit a
 	 * preload library that patches fixed addresses or reopens this trace. */
 	unsetenv("LD_PRELOAD");
@@ -1249,6 +1267,7 @@ static void dwifi_initialize(void)
 	unsetenv("DRASTIC_WIFI_IRQ");
 	unsetenv("DRASTIC_WIFI_SESSION");
 	unsetenv("DRASTIC_WIFI_VERBOSE");
+	unsetenv("DRASTIC_WIFI_PROFILE");
 	unsetenv("DRASTIC_WIFI_NO_DEFAULT_REPLY");
 	if (model_enabled)
 		dwifi_model_reset(&wifi_model);

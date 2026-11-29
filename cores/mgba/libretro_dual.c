@@ -115,6 +115,7 @@ struct DualProfile {
 };
 
 static struct DualProfile profile;
+static bool profile_enabled;
 
 static uint64_t monotonic_us(void) {
 	struct timespec ts;
@@ -487,6 +488,10 @@ void retro_init(void) {
 	}
 	audio_signal_reported = false;
 	memset(&profile, 0, sizeof(profile));
+	{
+		const char* env = getenv("NETPLAY_PROFILE");
+		profile_enabled = env && env[0] && strcmp(env, "0") != 0;
+	}
 	dual_logger.log = dual_log;
 	mLogSetDefaultLogger(&dual_logger);
 }
@@ -540,7 +545,8 @@ void retro_run(void) {
 	if (!content_loaded) {
 		return;
 	}
-	uint64_t total_started = monotonic_us();
+	bool prof = __builtin_expect(profile_enabled, 0);
+	uint64_t total_started = prof ? monotonic_us() : 0;
 	if (input_poll_cb) {
 		input_poll_cb();
 	}
@@ -548,9 +554,9 @@ void retro_run(void) {
 	for (i = 0; i < NCONSOLES; ++i) {
 		consoles[i].core->setKeys(consoles[i].core, read_keys(i));
 	}
-	uint64_t input_finished = monotonic_us();
+	uint64_t input_finished = prof ? monotonic_us() : 0;
 	bool ok = run_visible_frame();
-	uint64_t emulate_finished = monotonic_us();
+	uint64_t emulate_finished = prof ? monotonic_us() : 0;
 	unsigned width, height;
 	consoles[visible_console].core->currentVideoSize(
 		consoles[visible_console].core, &width, &height);
@@ -558,20 +564,22 @@ void retro_run(void) {
 		video_cb(ok ? consoles[visible_console].video : NULL, width, height,
 		         VIDEO_STRIDE * sizeof(mColor));
 	}
-	uint64_t video_finished = monotonic_us();
+	uint64_t video_finished = prof ? monotonic_us() : 0;
 	drain_audio(visible_console);
-	uint64_t audio_finished = monotonic_us();
-	uint32_t emulate_us = (uint32_t) (emulate_finished - input_finished);
-	uint32_t total_us = (uint32_t) (audio_finished - total_started);
-	profile.input_us += input_finished - total_started;
-	profile.emulate_us += emulate_us;
-	profile.video_us += video_finished - emulate_finished;
-	profile.audio_us += audio_finished - video_finished;
-	profile.total_us += total_us;
-	if (emulate_us > profile.emulate_max_us) profile.emulate_max_us = emulate_us;
-	if (total_us > profile.total_max_us) profile.total_max_us = total_us;
-	++profile.frames;
-	profile_report();
+	if (prof) {
+		uint64_t audio_finished = monotonic_us();
+		uint32_t emulate_us = (uint32_t) (emulate_finished - input_finished);
+		uint32_t total_us = (uint32_t) (audio_finished - total_started);
+		profile.input_us += input_finished - total_started;
+		profile.emulate_us += emulate_us;
+		profile.video_us += video_finished - emulate_finished;
+		profile.audio_us += audio_finished - video_finished;
+		profile.total_us += total_us;
+		if (emulate_us > profile.emulate_max_us) profile.emulate_max_us = emulate_us;
+		if (total_us > profile.total_max_us) profile.total_max_us = total_us;
+		++profile.frames;
+		profile_report();
+	}
 }
 
 void retro_reset(void) {

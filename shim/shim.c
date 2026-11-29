@@ -541,6 +541,9 @@ static struct timeval stat_since;
 // No session file -> pure passthrough. Read once at load; the launcher decides
 // whether a session is armed before minarch ever starts.
 static int session_active = 0;
+/* Opt-in /tmp/netplay-test-* trigger files (NETPLAY_TEST_HOOKS=1). Off by
+ * default so live play never polls the filesystem from the frame loop. */
+static int test_hooks_enabled = 0;
 /* Core-managed auxiliary saves (memory cards, high scores, etc.) bypass
  * RETRO_MEMORY_SAVE_RAM. A shared-screen guest sees a fresh process-local
  * directory in /tmp so those files can function during play but never touch
@@ -3529,15 +3532,17 @@ static bool netplay_recovery_tick(void) {
 static int link_delay_proposal(const char* how) {
 	/* Test hook: /tmp/netplay-test-delay-change holding a delay forces one
 	 * change through the same path, then is removed. */
-	FILE* tf = fopen("/tmp/netplay-test-delay-change", "r");
-	if (tf) {
-		int d = 0;
-		bool ok = fscanf(tf, "%d", &d) == 1 && d >= 1 && d <= 20 && d != input_delay;
-		fclose(tf);
-		remove("/tmp/netplay-test-delay-change");
-		if (ok) {
-			shim_log("test hook: changing input delay from %d to %d %s\n", input_delay, d, how);
-			return d;
+	if (__builtin_expect(test_hooks_enabled, 0)) {
+		FILE* tf = fopen("/tmp/netplay-test-delay-change", "r");
+		if (tf) {
+			int d = 0;
+			bool ok = fscanf(tf, "%d", &d) == 1 && d >= 1 && d <= 20 && d != input_delay;
+			fclose(tf);
+			remove("/tmp/netplay-test-delay-change");
+			if (ok) {
+				shim_log("test hook: changing input delay from %d to %d %s\n", input_delay, d, how);
+				return d;
+			}
 		}
 	}
 	static long min_ms = -1;   /* NETPLAY_DELAY_ADAPT_MS: tests shorten it */
@@ -3817,6 +3822,7 @@ static void equalise_after_resync(void) {
  * resync mid-play, as a desync's recovery or leaving rollback would, then is
  * removed. */
 static void test_resync_tick(void) {
+	if (!__builtin_expect(test_hooks_enabled, 0)) return;
 	if (NetLink_getRole() != NETLINK_ROLE_CLIENT || !netplay_synced ||
 	    recovery_phase != RECOVERY_IDLE || access("/tmp/netplay-test-resync", F_OK) != 0) return;
 	remove("/tmp/netplay-test-resync");
@@ -3895,9 +3901,12 @@ static bool netplay_checkDivergence(void) {
 		size_t snapshot_len = 0;
 		uint32_t mine = 0;
 		if (!capture_state(&snapshot, &snapshot_len, &mine)) return false;
-		/* Diagnosis: with /tmp/netplay-dump-checks present, keep the exact bytes
-		 * each side hashed, to diff a desync down to the field. */
-		if (access("/tmp/netplay-dump-checks", F_OK) == 0) {
+		/* Diagnosis: with /tmp/netplay-dump-checks present at startup, keep the
+		 * exact bytes each side hashed, to diff a desync down to the field. */
+		static int dump_checks = -1;
+		if (__builtin_expect(dump_checks < 0, 0))
+			dump_checks = access("/tmp/netplay-dump-checks", F_OK) == 0;
+		if (__builtin_expect(dump_checks, 0)) {
 			char dump[96];
 			snprintf(dump, sizeof(dump), "/tmp/netplay-check-%s-%u.state",
 			         NetLink_getRole() == NETLINK_ROLE_HOST ? "host" : "guest", netplay_frame);
@@ -4287,6 +4296,10 @@ void retro_set_input_state(retro_input_state_t cb) {
 
 void retro_init(void) {
 	ensure_loaded();
+	{
+		const char* th = getenv("NETPLAY_TEST_HOOKS");
+		test_hooks_enabled = th && th[0] && strcmp(th, "0") != 0;
+	}
 	// Before the core's own init, so link-capable cores see a ready transport.
 	if (session_active && !ra_mode) NetLink_start();
 	core.init();
@@ -6968,21 +6981,27 @@ static void rb_frame(void) {
 	/* Test hook: /tmp/netplay-test-leave-rollback makes this device ask to
 	 * continue in lockstep, as it does when it waits too much, then is
 	 * removed. */
-	if (rb_active && access("/tmp/netplay-test-leave-rollback", F_OK) == 0) {
+	static int leave_env_read;
+	static const char* leave_next;
+	static int leave_cpu;
+	if (__builtin_expect(!leave_env_read, 0)) {
+		leave_next = getenv("NETPLAY_TEST_LEAVE_AT");
+		leave_cpu = getenv("NETPLAY_TEST_LEAVE_CPU") != NULL;
+		leave_env_read = 1;
+	}
+	if (__builtin_expect(test_hooks_enabled, 0) && rb_active &&
+	    access("/tmp/netplay-test-leave-rollback", F_OK) == 0) {
 		remove("/tmp/netplay-test-leave-rollback");
-		rb_request_leave("test hook", 0, getenv("NETPLAY_TEST_LEAVE_CPU") != NULL);
+		rb_request_leave("test hook", 0, leave_cpu);
 	}
 	/* ...or NETPLAY_TEST_LEAVE_AT=FRAME[,FRAME...], for the host suites:
 	 * each frame once, so a re-entry after it stays. NETPLAY_TEST_LEAVE_CPU
 	 * makes them leaves for no time to replay. */
-	{
-		static const char* next;
-		if (!next) next = getenv("NETPLAY_TEST_LEAVE_AT");
-		if (rb_active && next && *next && RB_NOW >= (uint32_t)atol(next)) {
-			const char* comma = strchr(next, ',');
-			next = comma ? comma + 1 : "";
-			rb_request_leave("test hook", 0, getenv("NETPLAY_TEST_LEAVE_CPU") != NULL);
-		}
+	if (__builtin_expect(leave_next != NULL && *leave_next != '\0', 0) &&
+	    rb_active && RB_NOW >= (uint32_t)atol(leave_next)) {
+		const char* comma = strchr(leave_next, ',');
+		leave_next = comma ? comma + 1 : "";
+		rb_request_leave("test hook", 0, leave_cpu);
 	}
 	if (rb_broken) {
 		/* rb_break: the leave request may not have gone out yet (a guest

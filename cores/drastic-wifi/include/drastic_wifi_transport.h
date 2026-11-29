@@ -9,5 +9,6 @@ void dwifi_transport_poll(struct dwifi_model *model);
 void dwifi_transport_await_for_peer(void *opaque);
 void dwifi_transport_stop(void);
 int dwifi_transport_is_active(void);
+void dwifi_transport_set_verbose(int enabled);
 
 #endif

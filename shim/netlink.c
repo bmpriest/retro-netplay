@@ -240,6 +240,17 @@ static struct {
 	 * ring; 256 frames is ~4 s of history at 60 fps. */
 	TxEntry tx_sent[INPUT_RING];
 	unsigned udp_test_drop; /* NETLINK_TEST_DROP_FIRST_UDP countdown */
+	bool     test_no_udp;
+	bool     test_drop_first_echo;
+	bool     test_drop_first_echo_udp_done;
+	bool     test_drop_first_echo_tcp_done;
+	long     test_drop_at_ms;
+	bool     test_drop_at_done;
+	struct timeval test_drop_since;
+	long long test_slow_first_rtt_ms;
+	bool     test_slow_first_rtt_done;
+	bool     test_no_delta;
+	bool     test_stale_basis;
 
 	pthread_t       thread;
 	pthread_mutex_t lock;
@@ -578,7 +589,7 @@ static void setup_udp(void) {
 		return;
 	}
 	/* Test hook: the pre-R1 transport, for A/B loss simulations. */
-	if (getenv("NETLINK_TEST_NO_UDP")) {
+	if (nl.test_no_udp) {
 		nl_log("test hook: UDP disabled - input/hash staying on TCP\n");
 		return;
 	}
@@ -683,11 +694,9 @@ static void note_rtt_echo(uint32_t token, bool by_datagram) {
 		long long total = (long long)sec * 1000000LL + usec;
 		/* Test hook: the first round trip of each process arrives this
 		 * much late, as from a peer still loading its game. */
-		static bool slow_first_applied;
-		if (!slow_first_applied) {
-			const char* v = getenv("NETLINK_TEST_SLOW_FIRST_RTT_MS");
-			if (v) total += atoll(v) * 1000LL;
-			slow_first_applied = true;
+		if (__builtin_expect(nl.test_slow_first_rtt_ms && !nl.test_slow_first_rtt_done, 0)) {
+			total += nl.test_slow_first_rtt_ms * 1000LL;
+			nl.test_slow_first_rtt_done = true;
 		}
 		if (total < 0) total = 0;
 		if (total > UINT32_MAX) total = UINT32_MAX;
@@ -748,8 +757,10 @@ static void handle_udp_payload(const uint8_t* buf, size_t n) {
 		memcpy(&probe, buf + UDP_HEADER, 4);
 		if (count != 1) return;
 		if (cmd == CMD_RTT_ECHO) { note_rtt_echo(ntohl(probe), true); return; }
-		static bool first_dropped;   /* as the stream's NETLINK_TEST_DROP_FIRST_ECHO */
-		if (!first_dropped && getenv("NETLINK_TEST_DROP_FIRST_ECHO")) { first_dropped = true; return; }
+		if (__builtin_expect(nl.test_drop_first_echo && !nl.test_drop_first_echo_udp_done, 0)) {
+			nl.test_drop_first_echo_udp_done = true;
+			return;
+		}
 		uint32_t e[1][2] = { { ntohl(probe), 0 } };
 		uint8_t pkt[UDP_MAX_PACKET];
 		pthread_mutex_lock(&nl.lock);
@@ -865,8 +876,17 @@ bool NetLink_configure(const char* session_path) {
 	nl.port = NETLINK_DEFAULT_PORT;
 	nl.hybrid_network = true;
 	nl.redundancy = UDP_REDUNDANCY;
+	nl.test_drop_at_ms = -1;
 	{ const char* v = getenv("NETLINK_TEST_DROP_FIRST_UDP");
-	  if (v) nl.udp_test_drop = (unsigned)atoi(v); }
+	  if (v) nl.udp_test_drop = (unsigned)atoi(v);
+	  nl.test_no_udp = getenv("NETLINK_TEST_NO_UDP") != NULL;
+	  nl.test_drop_first_echo = getenv("NETLINK_TEST_DROP_FIRST_ECHO") != NULL;
+	  v = getenv("NETLINK_TEST_DROP_AT_MS");
+	  if (v && *v) nl.test_drop_at_ms = atol(v);
+	  v = getenv("NETLINK_TEST_SLOW_FIRST_RTT_MS");
+	  if (v && *v) nl.test_slow_first_rtt_ms = atoll(v);
+	  nl.test_no_delta = getenv("NETLINK_TEST_NO_DELTA") != NULL;
+	  nl.test_stale_basis = getenv("NETLINK_TEST_STALE_BASIS") != NULL; }
 	pthread_mutex_init(&nl.lock, NULL);
 	pthread_mutex_init(&nl.send_lock, NULL);
 
@@ -1345,13 +1365,10 @@ static void* worker(void* arg) {
 
 		/* Test hook: drop this process's connection once, this long after it
 		 * came up, as a link loss mid-game does. */
-		{
-			static bool test_dropped;
-			static struct timeval test_since;
-			const char* v = getenv("NETLINK_TEST_DROP_AT_MS");
-			if (v && !test_since.tv_sec) gettimeofday(&test_since, NULL);
-			if (v && !test_dropped && ms_since(&test_since) > atol(v)) {
-				test_dropped = true;
+		if (__builtin_expect(nl.test_drop_at_ms >= 0 && !nl.test_drop_at_done, 0)) {
+			if (!nl.test_drop_since.tv_sec) gettimeofday(&nl.test_drop_since, NULL);
+			if (ms_since(&nl.test_drop_since) > nl.test_drop_at_ms) {
+				nl.test_drop_at_done = true;
 				drop_connection("test hook: dropped once");
 				continue;
 			}
@@ -1610,9 +1627,8 @@ static void* worker(void* arg) {
 		if (hdr.cmd == CMD_RTT_PROBE && size == 4) {
 			/* Test hook: this process never answers its first probe, as a
 			 * peer can miss one while it is still connecting. */
-			static bool first_echo_dropped;
-			if (!first_echo_dropped && getenv("NETLINK_TEST_DROP_FIRST_ECHO")) {
-				first_echo_dropped = true;
+			if (__builtin_expect(nl.test_drop_first_echo && !nl.test_drop_first_echo_tcp_done, 0)) {
+				nl.test_drop_first_echo_tcp_done = true;
 				goto rtt_probe_done;
 			}
 			/* Echo verbatim and immediately - this runs on the worker thread, so
@@ -2047,7 +2063,7 @@ bool NetLink_sendState(NetLinkStateKind kind, const void* data, size_t len) {
 
 bool NetLink_setStateBasis(NetLinkStateKind kind, const void* data, size_t len) {
 	if (kind != NETLINK_STATE_AUTHORITATIVE || !len || len > NETLINK_MAX_STATE) return false;
-	if (getenv("NETLINK_TEST_NO_DELTA")) return false;   /* test hook: the whole-state path */
+	if (nl.test_no_delta) return false;   /* test hook: the whole-state path */
 	uint32_t count = (uint32_t)((len + DELTA_BLOCK - 1) / DELTA_BLOCK);
 	size_t msg_len = BASIS_HEADER + (size_t)count * 8;
 	uint8_t* msg = malloc(msg_len);
@@ -2061,7 +2077,7 @@ bool NetLink_setStateBasis(NetLinkStateKind kind, const void* data, size_t len) 
 	}
 	/* Test hook: keep bytes the hashes do not describe, so the rebuilt state
 	 * fails its check and the full-resend path runs. */
-	if (getenv("NETLINK_TEST_STALE_BASIS")) copy[len / 2] ^= 0xFF;
+	if (nl.test_stale_basis) copy[len / 2] ^= 0xFF;
 
 	pthread_mutex_lock(&nl.lock);
 	uint32_t id = ++nl.basis_seq;
