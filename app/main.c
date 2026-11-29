@@ -58,6 +58,7 @@ typedef enum {
 	SCREEN_CHECKS,
 	SCREEN_JOINING,
 	SCREEN_INET_JOIN,       /* Join over Internet: room and password entry */
+	SCREEN_INET_HOST,       /* Host over Internet: the room and password, waiting for the guest */
 } Screen;
 
 /* Join over Internet: the 4-digit room, then the 8 button presses of the
@@ -91,7 +92,7 @@ static void onboarding_finish(void) {
 		const OB_Page* page = OB_page(i);
 		if (page->setting[0]) OB_apply(page->setting, page->options[onboarding_choice[i]].value, settings);
 	}
-	NS_settingsSave();
+	NS_settingsSave(); cores_fresh = false;
 	char marker_tmp[sizeof(onboarding_marker) + 8];
 	snprintf(marker_tmp, sizeof(marker_tmp), "%s.tmp", onboarding_marker);
 	FILE* f = fopen(marker_tmp, "w");
@@ -164,21 +165,52 @@ static void dedupe_adhoc(void) {
 // drawing helpers
 //////////////////////////////////////////////////////////////////////////////
 
+/* The screen's title sits in the top row, level with NextUI's status group
+ * (clock, WiFi, battery) on the right, and the content starts one row down -
+ * as NextUI's own lists start at the top: on a 480-line screen that leaves
+ * five rows, four with a hint line under them. hw_group_w is the status
+ * group's width, from the last GFX_blitHardwareGroup. */
+#define CONTENT_Y SCALE1(PADDING + PILL_SIZE)
+static int hw_group_w;
+
 static void draw_title(SDL_Surface* screen_s, const char* title) {
-	SDL_Surface* t = TTF_RenderUTF8_Blended(font.large, title, COLOR_WHITE);
+	int x = SCALE1(PADDING + BUTTON_PADDING);
+	int room = screen_s->w - SCALE1(PADDING) - hw_group_w - SCALE1(BUTTON_PADDING) - x;
+	/* A title too long for the large font beside the status group takes the
+	 * medium one; still too long, it is cut with an ellipsis. */
+	TTF_Font* f = font.large;
+	int w = 0;
+	TTF_SizeUTF8(f, title, &w, NULL);
+	if (w > room) f = font.medium;
+	char cut[96];
+	snprintf(cut, sizeof(cut), "%s", title);
+	TTF_SizeUTF8(f, cut, &w, NULL);
+	for (size_t n = strlen(cut); w > room && n > 4; n--) {
+		snprintf(cut + n - 4, 4, "...");
+		TTF_SizeUTF8(f, cut, &w, NULL);
+	}
+	SDL_Surface* t = TTF_RenderUTF8_Blended(f, cut, COLOR_WHITE);
 	if (t) {
-		SDL_BlitSurface(t, NULL, screen_s,
-		                &(SDL_Rect){SCALE1(PADDING + BUTTON_PADDING), SCALE1(PADDING + 4)});
+		int y = SCALE1(PADDING) + (SCALE1(PILL_SIZE) - t->h) / 2;
+		SDL_BlitSurface(t, NULL, screen_s, &(SDL_Rect){x, y, 0, 0});
 		SDL_FreeSurface(t);
 	}
 }
 
+static int draw_line_f(SDL_Surface* screen_s, TTF_Font* f, const char* text, int y, SDL_Color color);
 static int draw_line(SDL_Surface* screen_s, const char* text, int y, SDL_Color color, bool small) {
-	SDL_Surface* t = TTF_RenderUTF8_Blended(small ? font.small : font.large, text, color);
+	return draw_line_f(screen_s, small ? font.small : font.large, text, y, color);
+}
+
+static int draw_line_f(SDL_Surface* screen_s, TTF_Font* f, const char* text, int y, SDL_Color color) {
+	bool small = f != font.large;
+	SDL_Surface* t = TTF_RenderUTF8_Blended(f, text, color);
 	if (t) {
 		SDL_BlitSurface(t, NULL, screen_s,
 		                &(SDL_Rect){SCALE1(PADDING + BUTTON_PADDING), y, 0, 0});
-		y += t->h + SCALE1(4);
+		/* Small lines sit closer: two of them under a list then leave room
+		 * for a fourth row on a 480-line screen. */
+		y += t->h + (small ? SCALE1(2) : SCALE1(4));
 		SDL_FreeSurface(t);
 	}
 	return y;
@@ -290,9 +322,17 @@ static bool session_inet_code(char* room, char* pass) {
 
 /* Small text wrapped to the screen width, at most max_lines lines. With
  * lines non-NULL nothing is drawn; *lines gets how many it would take. */
-static int wrap_text(SDL_Surface* s, const char* text, int y, SDL_Color color, int max_lines, int* lines) {
+static int wrap_in(SDL_Surface* s, TTF_Font* f, const char* text, int x, int width, int y, SDL_Color color,
+                   int max_lines, int* lines);
+static int wrap_text(SDL_Surface* s, TTF_Font* f, const char* text, int y, SDL_Color color, int max_lines, int* lines) {
 	int x = SCALE1(PADDING + BUTTON_PADDING);
-	int width = s->w - x - SCALE1(PADDING);
+	return wrap_in(s, f, text, x, s->w - 2 * x, y, color, max_lines, lines);   /* the same margin both sides */
+}
+
+/* Text wrapped into `width` from x. With lines non-NULL nothing is drawn and
+ * *lines counts every line the whole text takes (max_lines or not). */
+static int wrap_in(SDL_Surface* s, TTF_Font* f, const char* text, int x, int width, int y, SDL_Color color,
+                   int max_lines, int* lines) {
 	char line[256];
 	const char* p = text;
 	for (int n = 0; *p && n < max_lines; n++) {
@@ -301,7 +341,7 @@ static int wrap_text(SDL_Surface* s, const char* text, int y, SDL_Color color, i
 			int next = len;
 			while (p[next] && p[next] != ' ') next++;
 			snprintf(line, sizeof(line), "%.*s", next, p);
-			if (fit && text_w(font.small, line) > width) break;
+			if (fit && text_w(f, line) > width) break;
 			fit = next;
 			len = next;
 			if (!p[len]) break;
@@ -310,7 +350,14 @@ static int wrap_text(SDL_Surface* s, const char* text, int y, SDL_Color color, i
 		if (!fit) fit = (int)strlen(p);
 		snprintf(line, sizeof(line), "%.*s", fit, p);
 		if (lines) ++*lines;
-		else y = draw_line(s, line, y, color, true);
+		else {
+			SDL_Surface* t = TTF_RenderUTF8_Blended(f, line, color);
+			if (t) {
+				SDL_BlitSurface(t, NULL, s, &(SDL_Rect){x, y, 0, 0});
+				y += t->h + (f == font.large ? SCALE1(4) : SCALE1(2));
+				SDL_FreeSurface(t);
+			}
+		}
 		p += fit;
 		while (*p == ' ') p++;
 	}
@@ -318,13 +365,52 @@ static int wrap_text(SDL_Surface* s, const char* text, int y, SDL_Color color, i
 }
 
 static int draw_wrapped(SDL_Surface* s, const char* text, int y, SDL_Color color, int max_lines) {
-	return wrap_text(s, text, y, color, max_lines, NULL);
+	return wrap_text(s, font.small, text, y, color, max_lines, NULL);
 }
 
-static int wrapped_lines(SDL_Surface* s, const char* text, int max_lines) {
+/* A list row's hint, under the list: the tiny font, so the hint takes less
+ * of the screen than the rows it explains (a fourth row fits under the
+ * Cores headings on a 480-line screen). */
+static int draw_hint(SDL_Surface* s, const char* text, int y, int max_lines) {
+	return wrap_text(s, font.tiny, text, y, COLOR_GRAY, max_lines, NULL);
+}
+
+static int hint_lines(SDL_Surface* s, const char* text, int max_lines) {
 	int n = 0;
-	wrap_text(s, text, 0, COLOR_GRAY, max_lines, &n);
+	wrap_text(s, font.tiny, text, 0, COLOR_GRAY, max_lines, &n);
 	return n;
+}
+
+/* The empty left of the bottom row, beside a right-aligned button group of
+ * width buttons_w: a hint that fits there in two tiny lines goes there, and
+ * the list above runs down to the button bar. */
+static void hint_box(SDL_Surface* s, int buttons_w, int* x, int* w) {
+	*x = SCALE1(PADDING + BUTTON_PADDING);
+	*w = s->w - SCALE1(PADDING) - buttons_w - SCALE1(BUTTON_PADDING) - *x;
+}
+
+static bool hint_fits_box(SDL_Surface* s, const char* text, int buttons_w) {
+	if (!text[0]) return true;
+	int x, w, n = 0;
+	hint_box(s, buttons_w, &x, &w);
+	if (w < SCALE1(60)) return false;
+	wrap_in(s, font.tiny, text, x, w, 0, COLOR_GRAY, 8, &n);
+	return n <= 2;
+}
+
+static void draw_hint_box(SDL_Surface* s, const char* text, int buttons_w) {
+	if (!text[0]) return;
+	int x, w, n = 0;
+	hint_box(s, buttons_w, &x, &w);
+	wrap_in(s, font.tiny, text, x, w, 0, COLOR_GRAY, 2, &n);
+	int line_h = TTF_FontHeight(font.tiny) + SCALE1(2);
+	int top = s->h - SCALE1(PADDING + PILL_SIZE) + (SCALE1(PILL_SIZE) - n * line_h) / 2;
+	wrap_in(s, font.tiny, text, x, w, top, COLOR_GRAY, 2, NULL);
+}
+
+/* Height of n lines in a font, as draw_line_f spaces them. */
+static int lines_height(TTF_Font* f, int n) {
+	return n * (TTF_FontHeight(f) + (f == font.large ? SCALE1(4) : SCALE1(2)));
 }
 
 //////////////////////////////////////////////////////////////////////////////
@@ -469,10 +555,9 @@ static int draw_two_col(SDL_Surface* s, const Row* r, int y, bool selected) {
 
 /* The rows, scrolled so the selection is visible above footer_lines lines of
  * small text (hint, status) and the button bar. */
-static int draw_rows(SDL_Surface* s, int sel, int* top, int y, int footer_lines) {
-	/* Down to the top of the button bar, less the footer's lines. */
-	int line_h = TTF_FontHeight(font.small) + SCALE1(4);
-	int bottom = s->h - SCALE1(PADDING + PILL_SIZE) - SCALE1(2) - line_h * footer_lines;
+static int draw_rows(SDL_Surface* s, int sel, int* top, int y, int footer_h) {
+	/* Down to the top of the button bar, less the footer's height. */
+	int bottom = s->h - SCALE1(PADDING + PILL_SIZE) - SCALE1(2) - footer_h;
 	if (!row_count) return y;
 	if (*top >= row_count) *top = row_count - 1;
 	if (sel < *top) *top = sel;
@@ -552,8 +637,124 @@ static int  ij_cursor;
 
 static int config_sel = 0, config_top = 0;
 static char nickname_edit[NS_NICK_LEN];
-static int nickname_char = 0;
-static const char NICK_CHARS[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 -_.";
+
+//////////////////////////////////////////////////////////////////////////////
+// on-screen keyboard
+//
+// NextUI has none of its own (paks in the Pak Store ship minui-keyboard), and
+// spruce's is its own; this one is drawn like the rest of the app. A QWERTY
+// grid under the text: the D-pad moves, A types the key, B deletes, Y shifts,
+// START saves and SELECT cancels. The bottom row's keys are SHIFT, SPACE, DEL
+// and DONE, two to four columns wide.
+//////////////////////////////////////////////////////////////////////////////
+
+#define KB_COLS 10
+static const char* const KB_ROWS[] = { "1234567890", "qwertyuiop", "asdfghjkl-", "zxcvbnm_." };
+#define KB_TEXT_ROWS 4
+enum { KB_SHIFT, KB_SPACE, KB_DEL, KB_DONE, KB_SPECIALS };
+static const struct { const char* label; int cols; } KB_SPECIAL[KB_SPECIALS] = {
+	{ "SHIFT", 2 }, { "SPACE", 4 }, { "DEL", 2 }, { "DONE", 2 },
+};
+static int kb_row, kb_col;   /* kb_row KB_TEXT_ROWS is the specials row; kb_col then a KB_* */
+static bool kb_shift;
+
+static int kb_row_len(int row) { return row < KB_TEXT_ROWS ? (int)strlen(KB_ROWS[row]) : KB_SPECIALS; }
+
+/* The column a key starts at, for moving between rows of different widths. */
+static int kb_key_col(int row, int col) {
+	if (row < KB_TEXT_ROWS) return col;
+	int c = 0;
+	for (int i = 0; i < col; i++) c += KB_SPECIAL[i].cols;
+	return c;
+}
+
+static int kb_key_at(int row, int col_pos) {
+	if (row < KB_TEXT_ROWS) {
+		int n = kb_row_len(row);
+		return col_pos < n ? col_pos : n - 1;
+	}
+	int c = 0;
+	for (int i = 0; i < KB_SPECIALS; i++) {
+		if (col_pos < c + KB_SPECIAL[i].cols) return i;
+		c += KB_SPECIAL[i].cols;
+	}
+	return KB_SPECIALS - 1;
+}
+
+static void kb_reset(void) { kb_row = 1; kb_col = 0; kb_shift = false; }
+
+static char kb_char(int row, int col) {
+	char c = KB_ROWS[row][col];
+	return kb_shift && c >= 'a' && c <= 'z' ? (char)(c - 'a' + 'A') : c;
+}
+
+/* The text being entered, then the keyboard under it. */
+static void kb_draw(SDL_Surface* s, const char* text, const char* placeholder, int y) {
+	int x0 = SCALE1(PADDING);
+	int field_h = SCALE1(PILL_SIZE);
+	/* The text, with a caret after it. */
+	char shown[NS_NICK_LEN + 2];
+	snprintf(shown, sizeof(shown), "%s_", text);
+	if (text[0]) blit_text(s, font.large, shown, x0 + SCALE1(BUTTON_PADDING), y + field_h / 2, COLOR_WHITE);
+	else {
+		int w = blit_text(s, font.large, "_", x0 + SCALE1(BUTTON_PADDING), y + field_h / 2, COLOR_WHITE);
+		blit_text(s, font.medium, placeholder, x0 + SCALE1(BUTTON_PADDING) + w + SCALE1(8), y + field_h / 2, COLOR_GRAY);
+	}
+	y += field_h + SCALE1(4);
+
+	int cell_w = (s->w - 2 * x0) / KB_COLS;
+	int key_h = SCALE1(PILL_SIZE * 3 / 4);
+	for (int row = 0; row <= KB_TEXT_ROWS; row++) {
+		int n = kb_row_len(row);
+		/* A shorter text row sits centred under the full ones. */
+		int rx = x0 + (row < KB_TEXT_ROWS ? (KB_COLS - n) * cell_w / 2 : 0);
+		for (int k = 0; k < n; k++) {
+			int kx = rx + kb_key_col(row, k) * cell_w - (row < KB_TEXT_ROWS ? 0 : 0);
+			int kw = (row < KB_TEXT_ROWS ? 1 : KB_SPECIAL[k].cols) * cell_w;
+			bool here = row == kb_row && k == kb_col;
+			char label[8];
+			TTF_Font* f = font.large;
+			if (row < KB_TEXT_ROWS) snprintf(label, sizeof(label), "%c", kb_char(row, k));
+			else {
+				snprintf(label, sizeof(label), "%s", KB_SPECIAL[k].label);
+				f = font.small;
+			}
+			bool lit = row == KB_TEXT_ROWS && k == KB_SHIFT && kb_shift;
+			/* A plain box: NextUI's pill is drawn for a full row's height
+			 * and clipped on a key this size. */
+			if (here) SDL_FillRect(s, &(SDL_Rect){kx + SCALE1(2), y + SCALE1(1), kw - SCALE1(4), key_h - SCALE1(2)},
+			                       SDL_MapRGB(s->format, 0xff, 0xff, 0xff));
+			SDL_Color c = here ? COLOR_BLACK : lit ? COLOR_WHITE : row < KB_TEXT_ROWS ? COLOR_WHITE : COLOR_GRAY;
+			blit_text(s, f, label, kx + (kw - text_w(f, label)) / 2, y + key_h / 2, c);
+		}
+		y += key_h;
+	}
+}
+
+/* One frame's input; returns 1 when DONE or START, -1 for SELECT, 0 else.
+ * Typing stops at cap - 1 characters. */
+static int kb_input(char* text, size_t cap, int* dirty) {
+	int col_pos = kb_key_col(kb_row, kb_col);
+	if (PAD_justRepeated(BTN_UP))    { kb_row = (kb_row + KB_TEXT_ROWS) % (KB_TEXT_ROWS + 1); kb_col = kb_key_at(kb_row, col_pos); *dirty = 1; }
+	if (PAD_justRepeated(BTN_DOWN))  { kb_row = (kb_row + 1) % (KB_TEXT_ROWS + 1); kb_col = kb_key_at(kb_row, col_pos); *dirty = 1; }
+	if (PAD_justRepeated(BTN_LEFT))  { int n = kb_row_len(kb_row); kb_col = (kb_col + n - 1) % n; *dirty = 1; }
+	if (PAD_justRepeated(BTN_RIGHT)) { int n = kb_row_len(kb_row); kb_col = (kb_col + 1) % n; *dirty = 1; }
+	if (PAD_justPressed(BTN_Y)) { kb_shift = !kb_shift; *dirty = 1; }
+	size_t len = strlen(text);
+	if (PAD_justRepeated(BTN_B) && len) { text[len - 1] = '\0'; *dirty = 1; }
+	if (PAD_justPressed(BTN_START)) return 1;
+	if (PAD_justPressed(BTN_SELECT)) return -1;
+	if (!PAD_justRepeated(BTN_A)) return 0;
+	*dirty = 1;
+	char c = 0;
+	if (kb_row < KB_TEXT_ROWS) c = kb_char(kb_row, kb_col);
+	else if (kb_col == KB_SPACE) c = ' ';
+	else if (kb_col == KB_SHIFT) kb_shift = !kb_shift;
+	else if (kb_col == KB_DEL) { if (len) text[len - 1] = '\0'; }
+	else if (kb_col == KB_DONE) return 1;
+	if (c && len + 1 < cap) { text[len] = c; text[len + 1] = '\0'; }
+	return 0;
+}
 static int list_sel = 0, list_top = 0;
 static int settings_sel = 0, settings_top = 0;
 static int debug_sel = 0, debug_top = 0;
@@ -601,11 +802,23 @@ static const struct {
 
 static bool core_expanded[GROUP_COUNT];
 
+static void set_progress(const char* title, const char* note);
+static void draw_progress(const char* stage, int step, int steps);
+
+/* Reading which cores and paks the device has takes ~2.7 s on an RG35XXH
+ * (pak-manage.sh hashes each managed pak; DSperate's binary is searched for
+ * its LAN options). Nothing outside Netplay changes them while it runs, so
+ * the list is read once per launch and again only after something here
+ * changed it (cores_fresh is cleared by a pak action or a settings save). */
 static void open_core_list(void) {
 	list_sel = 1;
 	list_top = 0;
 	status[0] = '\0';
-	refresh_cores();
+	if (!cores_fresh) {
+		set_progress("Cores", "Only the first time Cores opens.");
+		draw_progress("Checking this device's cores", 1, 1);
+		refresh_cores();
+	}
 	screen = SCREEN_CORE_LIST;
 }
 
@@ -859,7 +1072,7 @@ static void build_rows(void) {
 static int draw_footer(SDL_Surface* s, int sel, int y) {
 	y += SCALE1(2);
 	if (sel >= 0 && sel < row_count && rows[sel].hint[0])
-		y = draw_wrapped(s, rows[sel].hint, y, COLOR_GRAY, 2);
+		y = draw_hint(s, rows[sel].hint, y, 2);
 	if (status[0]) y = draw_wrapped(s, status, y, COLOR_GRAY, 1);
 	return y;
 }
@@ -998,7 +1211,7 @@ static void chord_tick(void) {
 				snprintf(c->quick_keys, sizeof(c->quick_keys), "%s", keys);
 				snprintf(c->quick_label, sizeof(c->quick_label), "%s", chord_label);
 			}
-			NS_settingsSave();
+			NS_settingsSave(); cores_fresh = false;
 			snprintf(status, sizeof(status), "The quick menu opens with %s.", chord_label);
 			close_chord();
 		} else if (PAD_justPressed(BTN_B)) {
@@ -1060,7 +1273,7 @@ static int draw_wifi_line(SDL_Surface* s, int y) {
 			if (!strcmp(state, "linked"))  snprintf(line, sizeof(line), "USB cable: linked");
 			else if (!strcmp(state, "failed")) snprintf(line, sizeof(line), "USB cable failed: %s", detail);
 			else snprintf(line, sizeof(line), "USB cable: waiting for the other device");
-			y = draw_line(s, line, y, COLOR_GRAY, true);
+			y = draw_wrapped(s, line, y, COLOR_GRAY, 2);
 		}
 	}
 	return y;
@@ -1127,8 +1340,8 @@ static void pak_done(void) {
 static void pak_restore_done(bool pak_restored) {
 	if (!restore_then_off || pak_restored) {
 		if (pak_kind == NS_PAK_MGBA) set_instanced(1, false);
-		else if (pak_kind == NS_PAK_DSP) { NS_settings()->dsperate = false; NS_settingsSave(); }
-		else { NS_settings()->drastic = false; NS_settingsSave(); }
+		else if (pak_kind == NS_PAK_DSP) { NS_settings()->dsperate = false; NS_settingsSave(); cores_fresh = false; }
+		else { NS_settings()->drastic = false; NS_settingsSave(); cores_fresh = false; }
 	}
 	if (restore_then_off) turn_off_from((NS_ManagedPak)(pak_kind + 1));
 	else pak_done();
@@ -1163,7 +1376,7 @@ static void ds_row_action(NS_ManagedPak k, const CoreState* st) {
 		/* Netplay's own DSP.pak, only switched off: switch it back on. */
 		if (pak_status.managed && pak_status.installed && !pak_status.missing && !pak_status.mismatch) {
 			NS_settings()->dsperate = true;
-			NS_settingsSave();
+			NS_settingsSave(); cores_fresh = false;
 			snprintf(status, sizeof(status), "DSperate plays over Netplay again.");
 			cores_fresh = false;
 			return;
@@ -1194,11 +1407,11 @@ static void run_pak_install(void) {
 			snprintf(status, sizeof(status), "Instanced mGBA installed.");
 		} else if (pak_kind == NS_PAK_DSP) {
 			NS_settings()->dsperate = true;
-			NS_settingsSave();
+			NS_settingsSave(); cores_fresh = false;
 			snprintf(status, sizeof(status), "DSperate installed.");
 		} else {
 			NS_settings()->drastic = true;
-			NS_settingsSave();
+			NS_settingsSave(); cores_fresh = false;
 			snprintf(status, sizeof(status), pak_status.base_installed
 			         ? "DS local wireless added to NDS.pak." : "NDS.pak installed with local wireless.");
 		}
@@ -1215,10 +1428,10 @@ static void draw_progress(const char* stage, int step, int steps) {
 
 	SDL_Surface* s = progress_surface;
 	GFX_clear(s);
-	GFX_blitHardwareGroup(s, 0);
+	hw_group_w = GFX_blitHardwareGroup(s, 0);
 	draw_title(s, progress_title);
 
-	int y = SCALE1(PADDING + 44);
+	int y = CONTENT_Y;
 	char line[128];
 	snprintf(line, sizeof(line), "%s %s", SPINNER[tick++ % 4], stage);
 	y = draw_line(s, line, y, COLOR_WHITE, false);
@@ -1245,7 +1458,7 @@ static void render(SDL_Surface* s) {
 	GFX_clear(s);
 
 	/* Battery and the WiFi signal icon, in the standard top-right position. */
-	GFX_blitHardwareGroup(s, 0);
+	hw_group_w = GFX_blitHardwareGroup(s, 0);
 	build_rows();
 
 	switch (screen) {
@@ -1253,7 +1466,7 @@ static void render(SDL_Surface* s) {
 		const OB_Page* page = OB_page(onboarding_page);
 		if (!page) break;
 		draw_title(s, page->title);
-		int y = SCALE1(PADDING + 44);
+		int y = CONTENT_Y;
 		if (onboarding_image_page != onboarding_page) {
 			if (onboarding_image) SDL_FreeSurface(onboarding_image);
 			onboarding_image = NULL;
@@ -1301,11 +1514,13 @@ static void render(SDL_Surface* s) {
 	case SCREEN_MENU: {
 		NS_SessionInfo session;
 		bool armed = NS_sessionInfo(&session);
-		int config_y = s->h - SCALE1(PADDING + PILL_SIZE * 2);
+		/* The lowest a row or line may reach: the top of the button bar. */
+		int bottom = s->h - SCALE1(PADDING + PILL_SIZE) - SCALE1(4);
+		int small_h = TTF_FontHeight(font.small) + SCALE1(2);
 		draw_title(s, quick_mode
 		           ? (armed ? "Netplay Quick - armed" : "Netplay Quick")
 		           : (armed ? "Netplay - armed" : "Netplay"));
-		int y = SCALE1(PADDING + 44);
+		int y = CONTENT_Y;
 		if (armed) {
 			char line[128];
 			const char* network = session.network[0] ? session.network
@@ -1333,7 +1548,7 @@ static void render(SDL_Surface* s) {
 					y = draw_line(s, "Host broker is not running.", y, COLOR_GRAY, true);
 			} else if (inet && session.role == NS_ROLE_HOST) {
 				y = draw_line(s, "Hosting over the Internet", y, COLOR_WHITE, false);
-				y = draw_line(s, "On the other device: Join over Internet, then enter", y, COLOR_GRAY, true);
+				y = draw_wrapped(s, "On the other device: Join over Internet", y, COLOR_GRAY, 2);
 				char code[IJ_LEN];
 				for (int i = 0; i < IJ_LEN; i++)
 					code[i] = i < IJ_ROOM ? inet_room[i] : inet_pass[i - IJ_ROOM];
@@ -1385,19 +1600,25 @@ static void render(SDL_Surface* s) {
 				         session.host[0] ? session.host : "unknown");
 				y = draw_line(s, line, y + SCALE1(4), COLOR_GRAY, true);
 			}
+			/* Configuration under what the session says, never over it; then
+			 * the status and the WiFi line while they fit. */
 			Row conf = { .kind = ROW_ACTION };
 			snprintf(conf.label, sizeof(conf.label), "Configuration");
-			y = draw_wifi_line(s, y + SCALE1(8));
-			if (status[0]) draw_line(s, status, y, COLOR_GRAY, true);
-			draw_two_col(s, &conf, config_y, true);
+			int conf_y = y + SCALE1(6);
+			if (conf_y + SCALE1(PILL_SIZE) > bottom) conf_y = bottom - SCALE1(PILL_SIZE);
+			y = draw_two_col(s, &conf, conf_y, true) + SCALE1(4);
+			if (status[0] && y + small_h <= bottom) y = draw_wrapped(s, status, y, COLOR_GRAY, 1);
+			if (y + small_h <= bottom) draw_wifi_line(s, y);
 		} else {
+			/* Host, Join and Configuration are one list; the hint (or the
+			 * status) and the WiFi line follow it. */
 			y = draw_two_col(s, &rows[MENU_HOST], y, menu_sel == MENU_HOST);
 			y = draw_two_col(s, &rows[MENU_JOIN], y, menu_sel == MENU_JOIN);
-			y += SCALE1(2);
-			if (status[0]) y = draw_wrapped(s, status, y, COLOR_GRAY, 1);
-			else if (rows[menu_sel].hint[0]) y = draw_wrapped(s, rows[menu_sel].hint, y, COLOR_GRAY, 1);
-			draw_wifi_line(s, y + SCALE1(2));
-			draw_two_col(s, &rows[MENU_CONFIG], config_y, menu_sel == MENU_CONFIG);
+			y = draw_two_col(s, &rows[MENU_CONFIG], y, menu_sel == MENU_CONFIG);
+			y += SCALE1(4);
+			if (status[0]) y = draw_wrapped(s, status, y, COLOR_GRAY, 2);
+			else if (rows[menu_sel].hint[0]) y = draw_hint(s, rows[menu_sel].hint, y, 2);
+			if (y + small_h <= bottom) draw_wifi_line(s, y + SCALE1(2));
 		}
 		GFX_blitButtonGroup(armed
 		                    ? (char*[]){"B", "EXIT", "X", "END SESSION", "A", "SELECT", NULL}
@@ -1406,7 +1627,7 @@ static void render(SDL_Surface* s) {
 	}
 	case SCREEN_HOST_MENU: {
 		draw_title(s, "Host");
-		int y = SCALE1(PADDING + 44);
+		int y = CONTENT_Y;
 		int items[HOST_COUNT], n = host_items(items);
 		for (int i = 0; i < n; i++) {
 			Row r = { .kind = ROW_ACTION };
@@ -1414,8 +1635,8 @@ static void render(SDL_Surface* s) {
 			y = draw_two_col(s, &r, y, i == sub_sel);
 		}
 		if (!NS_canHostAdhoc())
-			y = draw_line(s, "This device cannot create a network (no AP interface).",
-			              y + SCALE1(6), COLOR_GRAY, true);
+			y = draw_wrapped(s, "This device cannot create a network (no AP interface).",
+			                 y + SCALE1(6), COLOR_GRAY, 2);
 		y = draw_wifi_line(s, y + SCALE1(8));
 		if (status[0]) draw_line(s, status, y, COLOR_GRAY, true);
 		GFX_blitButtonGroup((char*[]){"B", "BACK", "A", "SELECT", NULL}, 1, s, 1);
@@ -1423,20 +1644,23 @@ static void render(SDL_Surface* s) {
 	}
 	case SCREEN_JOIN_MENU: {
 		draw_title(s, "Join");
-		int y = SCALE1(PADDING + 44);
+		int y = CONTENT_Y;
 		int jitems[JOIN_COUNT], jn = join_items(jitems);
 		for (int i = 0; i < jn; i++) {
 			Row r = { .kind = ROW_ACTION };
 			snprintf(r.label, sizeof(r.label), "%s", join_label(jitems[i]));
 			y = draw_two_col(s, &r, y, i == sub_sel);
 		}
-		if (can_cable) {
+		/* Which sockets the cable joins, under the list while its row is
+		 * the selection; otherwise the WiFi line. */
+		int bottom = s->h - SCALE1(PADDING + PILL_SIZE) - SCALE1(4);
+		if (status[0]) y = draw_wrapped(s, status, y + SCALE1(4), COLOR_GRAY, 2);
+		else if (sub_sel < jn && jitems[sub_sel] == JOIN_CABLE) {
 			char hint[256];
-			snprintf(hint, sizeof(hint), "USB cable: %s Both players choose USB cable.", NS_cablePortHint());
-			y = draw_line(s, hint, y + SCALE1(6), COLOR_GRAY, true);
+			snprintf(hint, sizeof(hint), "%s Both players choose USB cable.", NS_cablePortHint());
+			y = draw_wrapped(s, hint, y + SCALE1(4), COLOR_GRAY, 3);
 		}
-		y = draw_wifi_line(s, y + SCALE1(8));
-		if (status[0]) draw_line(s, status, y, COLOR_GRAY, true);
+		if (y + TTF_FontHeight(font.small) <= bottom) draw_wifi_line(s, y + SCALE1(4));
 		GFX_blitButtonGroup((char*[]){"B", "BACK", "A", "SELECT", NULL}, 1, s, 1);
 		break;
 	}
@@ -1466,50 +1690,76 @@ static void render(SDL_Surface* s) {
 			break;
 		}
 		draw_title(s, title);
-		int y = SCALE1(PADDING + 44);
+		int y = CONTENT_Y;
 		if (*sel >= row_count) *sel = row_count ? row_count - 1 : 0;
 		/* Room for the longest hint on this screen, so the list does not
 		 * change length as the selection moves. */
-		int hint_lines = 0;
-		for (int i = 0; i < row_count; i++) {
-			int n = wrapped_lines(s, rows[i].hint, 2);
-			if (n > hint_lines) hint_lines = n;
-		}
-		y = draw_rows(s, *sel, top, y, hint_lines + (status[0] ? 1 : 0));
-		draw_footer(s, *sel, y);
 		bool lr = values && *sel < row_count && rows[*sel].kind == ROW_VALUE;
-		GFX_blitButtonGroup(lr ? (char*[]){"B", "BACK", "A", "CHANGE", NULL}
-		                       : (char*[]){"B", "BACK", "A", "SELECT", NULL}, 1, s, 1);
+		int buttons_w = GFX_blitButtonGroup(lr ? (char*[]){"B", "BACK", "A", "CHANGE", NULL}
+		                                       : (char*[]){"B", "BACK", "A", "SELECT", NULL}, 1, s, 1);
+		/* Hints beside the buttons when every one on this screen fits there;
+		 * otherwise under the list, with room kept for the longest so the
+		 * list does not change length as the selection moves. */
+		bool boxed = true;
+		int most = 0;
+		for (int i = 0; i < row_count; i++) {
+			if (!hint_fits_box(s, rows[i].hint, buttons_w)) boxed = false;
+			int n = hint_lines(s, rows[i].hint, 2);
+			if (n > most) most = n;
+		}
+		int footer_h = (boxed ? 0 : SCALE1(2) + lines_height(font.tiny, most)) +
+		               (status[0] ? SCALE1(2) + lines_height(font.small, 1) : 0);
+		y = draw_rows(s, *sel, top, y, footer_h);
+		if (boxed) {
+			if (*sel >= 0 && *sel < row_count) draw_hint_box(s, rows[*sel].hint, buttons_w);
+			if (status[0]) draw_wrapped(s, status, y + SCALE1(2), COLOR_GRAY, 1);
+		} else {
+			draw_footer(s, *sel, y);
+		}
 		break;
 	}
 	case SCREEN_INET_JOIN: {
 		draw_title(s, "Join over Internet");
-		int y = SCALE1(PADDING + 44);
+		int y = CONTENT_Y;
 		y = draw_wrapped(s, "Enter the room and password shown on the host's screen.", y, COLOR_WHITE, 2);
-		y = draw_wrapped(s, ij_cursor < IJ_ROOM
-		                    ? "Room: UP/DOWN chooses each digit, A goes to the next."
+		/* What went wrong (no host in that room, a refused password), in
+		 * place of the how-to line: under the code it ran into the buttons. */
+		if (status[0]) y = draw_wrapped(s, status, y + SCALE1(4), COLOR_WHITE, 2);
+		else y = draw_wrapped(s, ij_cursor < IJ_ROOM
+		                    ? (ij_code[IJ_LEN - 1] ? "Room: LEFT/RIGHT moves, UP/DOWN changes a digit, A joins again."
+		                                           : "Room: LEFT/RIGHT moves, UP/DOWN changes a digit, A when all four are set.")
 		                    : "Password: press each button as it is shown.", y + SCALE1(4), COLOR_GRAY, 2);
 		y = draw_code(s, ij_code, ij_cursor, y + SCALE1(16));
-		if (status[0]) draw_wrapped(s, status, y, COLOR_GRAY, 2);
 		GFX_blitButtonGroup((char*[]){"L", "DELETE", "R", "NEXT", NULL}, 0, s, 0);
 		GFX_blitButtonGroup((char*[]){"START+SELECT", "CANCEL", NULL}, 1, s, 1);
 		break;
 	}
+	case SCREEN_INET_HOST: {
+		/* As spruce shows it: the code to read out, until the guest is in. */
+		draw_title(s, "Hosting over the Internet");
+		int y = CONTENT_Y;
+		y = draw_wrapped(s, "On the other device: Join over Internet", y, COLOR_WHITE, 2);
+		char room[8], pass[16], code[IJ_LEN];
+		if (session_inet_code(room, pass)) {
+			for (int i = 0; i < IJ_LEN; i++) code[i] = i < IJ_ROOM ? room[i] : pass[i - IJ_ROOM];
+			y = draw_code(s, code, -1, y + SCALE1(10));
+		}
+		y = draw_wrapped(s, "Waiting for the other player...", y, COLOR_GRAY, 1);
+		if (status[0]) draw_wrapped(s, status, y, COLOR_GRAY, 2);
+		GFX_blitButtonGroup((char*[]){"B", "BACK", "X", "END SESSION", NULL}, 1, s, 1);
+		break;
+	}
 	case SCREEN_NICKNAME: {
 		draw_title(s, "Nickname");
-		int y = SCALE1(PADDING + 50);
-		y = draw_line(s, nickname_edit[0] ? nickname_edit : "(device name)", y, COLOR_WHITE, false);
-		y = draw_line(s, "Up/Down: choose character", y + SCALE1(12), COLOR_GRAY, true);
-		char choice[48];
-		snprintf(choice, sizeof(choice), "Add:  %c", NICK_CHARS[nickname_char]);
-		y = draw_line(s, choice, y + SCALE1(8), COLOR_WHITE, false);
-		draw_line(s, "A add  X erase  START save", y + SCALE1(12), COLOR_GRAY, true);
-		GFX_blitButtonGroup((char*[]){"B", "CANCEL", "A", "ADD", NULL}, 1, s, 1);
+		kb_draw(s, nickname_edit, "(the device's name)", CONTENT_Y - SCALE1(PILL_SIZE) / 4);
+		/* DONE (or START) saves; two groups of four did not fit 640 px. */
+		GFX_blitButtonGroup((char*[]){"SELECT", "CANCEL", NULL}, 0, s, 0);
+		GFX_blitButtonGroup((char*[]){"B", "DELETE", "A", "TYPE", NULL}, 1, s, 1);
 		break;
 	}
 	case SCREEN_CHORD: {
 		draw_title(s, "Quick Menu Buttons");
-		int y = SCALE1(PADDING + 44);
+		int y = CONTENT_Y;
 		if (chord_step == CS_CONFIRM) {
 			y = draw_line(s, chord_label, y, COLOR_WHITE, false);
 			y += SCALE1(4);
@@ -1530,7 +1780,7 @@ static void render(SDL_Surface* s) {
 	case SCREEN_PAK_INSTALL: {
 		bool nds_base = pak_kind == NS_PAK_NDS && !pak_status.base_installed;
 		draw_title(s, nds_base ? "Install NDS.pak?" : PAK_UI[pak_kind].install_title);
-		int y = SCALE1(PADDING + 44);
+		int y = CONTENT_Y;
 		char line[128];
 		if (nds_base) {
 			y = draw_line(s, "Netplay installs NDS.pak (DraStic 2.5.2.0)", y, COLOR_WHITE, true);
@@ -1562,7 +1812,7 @@ static void render(SDL_Surface* s) {
 		char line[128];
 		snprintf(line, sizeof(line), "%s build changed", PAK_UI[pak_kind].name);
 		draw_title(s, line);
-		int y = SCALE1(PADDING + 44);
+		int y = CONTENT_Y;
 		snprintf(line, sizeof(line), "The installed %s does not match", PAK_UI[pak_kind].binary);
 		y = draw_line(s, line, y, COLOR_WHITE, true);
 		y = draw_line(s, "the build supplied by Netplay.", y, COLOR_WHITE, true);
@@ -1577,7 +1827,7 @@ static void render(SDL_Surface* s) {
 		char line[128];
 		snprintf(line, sizeof(line), "Delete %s.pak?", PAK_UI[pak_kind].pak);
 		draw_title(s, line);
-		int y = SCALE1(PADDING + 44);
+		int y = CONTENT_Y;
 		y = draw_wrapped(s, HINT_getf("remove.device.%s", PAK_UI[pak_kind].pak), y, COLOR_WHITE, 2);
 		y += SCALE1(5);
 		draw_choice(s, y, "Delete", "Cancel", prompt_sel);
@@ -1586,7 +1836,7 @@ static void render(SDL_Surface* s) {
 	}
 	case SCREEN_POWERSAVE_CONFIRM: {
 		draw_title(s, "Disable Power Saving?");
-		int y = SCALE1(PADDING + 44);
+		int y = CONTENT_Y;
 		y = draw_line(s, "Disabling Power Saving requires a driver reboot", y, COLOR_WHITE, true);
 		y = draw_line(s, "that may take several seconds. Continue?", y, COLOR_WHITE, true);
 		y += SCALE1(5);
@@ -1597,7 +1847,7 @@ static void render(SDL_Surface* s) {
 	case SCREEN_VARNISH_CONFIRM: {
 		bool update = varnish_state == NS_VARNISH_OUTDATED;
 		draw_title(s, update ? "Update Varnish?" : "Install Varnish?");
-		int y = SCALE1(PADDING + 44);
+		int y = CONTENT_Y;
 		if (update) {
 			y = draw_line(s, "The status icon and quick menu need a newer", y, COLOR_WHITE, true);
 			y = draw_line(s, "Varnish.pak. Update it from Netplay now?", y, COLOR_WHITE, true);
@@ -1612,7 +1862,7 @@ static void render(SDL_Surface* s) {
 	}
 	case SCREEN_VARNISH_REBOOT: {
 		draw_title(s, "Varnish installed");
-		int y = SCALE1(PADDING + 44);
+		int y = CONTENT_Y;
 		y = draw_line(s, "NextUI loads it when it starts, so it", y, COLOR_WHITE, true);
 		y = draw_line(s, "begins drawing after a reboot. Reboot now?", y, COLOR_WHITE, true);
 		GFX_blitButtonGroup((char*[]){"B", "LATER", "A", "REBOOT", NULL}, 1, s, 1);
@@ -1623,7 +1873,7 @@ static void render(SDL_Surface* s) {
 		if (pak_kind == NS_PAK_NDS) {
 			/* Nothing but NDS.pak's own files to put back: no saves, no states. */
 			draw_title(s, "Remove DS local wireless?");
-			int y = SCALE1(PADDING + 44);
+			int y = CONTENT_Y;
 			y = draw_line(s, "NDS.pak gets its own launcher back. DraStic,", y, COLOR_WHITE, true);
 			y = draw_line(s, "its settings and your saves are not touched.", y, COLOR_WHITE, true);
 			y += SCALE1(5);
@@ -1633,7 +1883,7 @@ static void render(SDL_Surface* s) {
 		}
 		snprintf(line, sizeof(line), "Restore %s backup?", PAK_UI[pak_kind].name);
 		draw_title(s, line);
-		int y = SCALE1(PADDING + 42);
+		int y = CONTENT_Y;
 		snprintf(line, sizeof(line), "Backup created: %s",
 		         pak_status.backup_date[0] ? pak_status.backup_date : "unknown date");
 		y = draw_line(s, line, y, COLOR_GRAY, true);
@@ -1658,7 +1908,7 @@ static void render(SDL_Surface* s) {
 	}
 	case SCREEN_CHECKS: {
 		draw_title(s, "Checks");
-		int y = SCALE1(PADDING + 44);
+		int y = CONTENT_Y;
 		for (int i = 0; i < check_count; i++) {
 			char line[160];
 			const char* mark = checks[i].result == NS_CHECK_OK ? "OK  "
@@ -1673,7 +1923,7 @@ static void render(SDL_Surface* s) {
 	}
 	case SCREEN_JOINING: {
 		draw_title(s, "Join");
-		int y = SCALE1(PADDING + 44);
+		int y = CONTENT_Y;
 		if (join_total == 0 && join_cable) {
 			char detail[96];
 			const char* state = NS_cableState(detail, sizeof(detail));
@@ -1811,7 +2061,7 @@ static void change_setting(int id, int dir) {
 		}
 		break;
 	}
-	NS_settingsSave();
+	NS_settingsSave(); cores_fresh = false;
 }
 
 static void change_option(int id, int direction) {
@@ -1957,7 +2207,7 @@ static int prompt_main(int argc, char* argv[]) {
 
 	GFX_clear(s);
 	draw_title(s, title);
-	int y = SCALE1(PADDING + 44);
+	int y = CONTENT_Y;
 	if (art) {
 		int maxw = s->w - SCALE1(PADDING * 2 + BUTTON_PADDING * 2);
 		int maxh = s->h - y - SCALE1(PADDING + PILL_SIZE * 2 + 40);
@@ -2095,7 +2345,7 @@ int main(int argc, char* argv[]) {
 	 * on behind the setting's back. Show what the radio is actually doing. */
 	if (NS_settings()->disable_powersave && NS_wifiPowerSaveNeedsReload()) {
 		NS_settings()->disable_powersave = false;
-		NS_settingsSave();
+		NS_settingsSave(); cores_fresh = false;
 		snprintf(status, sizeof(status), "WiFi power saving is back on after a reboot.");
 	}
 	/* An installed pak can be replaced by an updater while the setting remains
@@ -2267,10 +2517,26 @@ int main(int argc, char* argv[]) {
 			if (PAD_justPressed(BTN_R1) && ij_cursor < IJ_LEN - 1 && ij_code[ij_cursor]) { ij_cursor++; dirty = 1; }
 			bool complete = false;
 			if (ij_cursor < IJ_ROOM) {
+				/* The room: LEFT/RIGHT move between its digits, UP/DOWN change
+				 * one, A goes on to the password once all four are set (until
+				 * then it sets this one and moves right). */
 				char* d = &ij_code[ij_cursor];
 				if (PAD_justPressed(BTN_UP))   { *d = !*d ? '0' : *d == '9' ? '0' : *d + 1; dirty = 1; }
 				if (PAD_justPressed(BTN_DOWN)) { *d = !*d ? '9' : *d == '0' ? '9' : *d - 1; dirty = 1; }
-				if (PAD_justPressed(BTN_A))    { if (!*d) *d = '0'; ij_cursor++; dirty = 1; }
+				if (PAD_justPressed(BTN_LEFT) && ij_cursor > 0)           { ij_cursor--; dirty = 1; }
+				if (PAD_justPressed(BTN_RIGHT) && ij_cursor < IJ_ROOM - 1) { ij_cursor++; dirty = 1; }
+				if (PAD_justPressed(BTN_A)) {
+					bool all = true, pass = true;
+					for (int i = 0; i < IJ_ROOM; i++) if (!ij_code[i]) all = false;
+					for (int i = IJ_ROOM; i < IJ_LEN; i++) if (!ij_code[i]) pass = false;
+					/* With the password still there (a room corrected after
+					 * "no host"), A joins at once. */
+					if (all && pass) complete = true;
+					else if (all) ij_cursor = IJ_ROOM;
+					else { if (!*d) *d = '0'; if (ij_cursor < IJ_ROOM - 1) ij_cursor++; }
+					status[0] = '\0';
+					dirty = 1;
+				}
 			} else {
 				static const struct { int btn; char sym; } keys[] = {
 					{ BTN_UP, 'U' }, { BTN_DOWN, 'D' }, { BTN_LEFT, 'L' }, { BTN_RIGHT, 'R' },
@@ -2299,14 +2565,38 @@ int main(int argc, char* argv[]) {
 				NS_setInternet(NULL, NULL);
 				if (NS_isArmed()) status[0] = '\0';   /* the main screen says it */
 				if (!NS_isArmed() && screen == SCREEN_MENU) {
-					/* Stay to correct it: the reason is in status. The
-					 * password is cleared, the room kept. */
-					memset(ij_code + IJ_ROOM, 0, 8);
-					ij_cursor = IJ_ROOM;
+					/* Stay to correct it: the reason is in status. No host
+					 * in that room: back on the room's digits, the password
+					 * kept, A joins again. Otherwise the password was the
+					 * likelier fault: it is cleared, the room kept. */
+					if (nc_room_missing) {
+						ij_cursor = 0;
+					} else {
+						memset(ij_code + IJ_ROOM, 0, 8);
+						ij_cursor = IJ_ROOM;
+					}
 					screen = SCREEN_INET_JOIN;
 				}
 				dirty = 1;
 			}
+			break;
+		}
+
+		case SCREEN_INET_HOST: {
+			/* Back to the main screen once the guest's link is up (or the
+			 * session is gone); B goes there sooner, and the main screen
+			 * keeps the code. X ends the session (above). */
+			static uint32_t checked;
+			if (SDL_GetTicks() - checked >= 500) {
+				checked = SDL_GetTicks();
+				NS_SessionInfo si;
+				bool armed = NS_sessionInfo(&si);
+				if (!armed || !strcmp(si.link, "connected") || !strcmp(si.link, "lost") || !strcmp(si.link, "left")) {
+					screen = SCREEN_MENU;
+					dirty = 1;
+				}
+			}
+			if (PAD_justPressed(BTN_B)) { screen = SCREEN_MENU; dirty = 1; }
 			break;
 		}
 
@@ -2338,9 +2628,9 @@ int main(int argc, char* argv[]) {
 					NS_setInternet(room, pass);
 					do_arm(NS_ROLE_HOST, NULL);
 					NS_setInternet(NULL, NULL);
-					/* The main screen shows the code as buttons; the arming
-					 * message would repeat it as letters. */
-					if (NS_isArmed()) status[0] = '\0';
+					/* Its own screen shows the code as buttons until the guest
+					 * is in; the arming message would repeat it as letters. */
+					if (NS_isArmed()) { status[0] = '\0'; screen = SCREEN_INET_HOST; }
 					dirty = 1;
 					break;
 				}
@@ -2397,7 +2687,7 @@ int main(int argc, char* argv[]) {
 				switch (rows[config_sel].id) {
 				case CONF_NICKNAME:
 					snprintf(nickname_edit, sizeof(nickname_edit), "%s", NS_settings()->nickname);
-					nickname_char = 0;
+					kb_reset();
 					screen = SCREEN_NICKNAME;
 					break;
 				case CONF_CORES:    open_core_list(); break;
@@ -2410,30 +2700,15 @@ int main(int argc, char* argv[]) {
 			break;
 
 		case SCREEN_NICKNAME: {
-			int count = (int)strlen(NICK_CHARS);
-			if (PAD_justPressed(BTN_UP)) { nickname_char = (nickname_char + count - 1) % count; dirty = 1; }
-			if (PAD_justPressed(BTN_DOWN)) { nickname_char = (nickname_char + 1) % count; dirty = 1; }
-			if (PAD_justPressed(BTN_A)) {
-				size_t len = strlen(nickname_edit);
-				if (len + 1 < sizeof(nickname_edit)) {
-					nickname_edit[len] = NICK_CHARS[nickname_char];
-					nickname_edit[len + 1] = '\0';
-					dirty = 1;
-				}
-			}
-			if (PAD_justPressed(BTN_X)) {
-				size_t len = strlen(nickname_edit);
-				if (len) nickname_edit[len - 1] = '\0';
-				dirty = 1;
-			}
-			if (PAD_justPressed(BTN_START)) {
+			int done = kb_input(nickname_edit, sizeof(nickname_edit), &dirty);
+			if (done > 0) {
 				NS_sanitizeNickname(nickname_edit);
 				snprintf(NS_settings()->nickname, sizeof(NS_settings()->nickname), "%s", nickname_edit);
-				NS_settingsSave();
+				NS_settingsSave(); cores_fresh = false;
 				screen = SCREEN_CONFIG;
 				dirty = 1;
 			}
-			if (PAD_justPressed(BTN_B)) { screen = SCREEN_CONFIG; dirty = 1; }
+			if (done < 0) { screen = SCREEN_CONFIG; dirty = 1; }
 			break;
 		}
 
@@ -2490,6 +2765,7 @@ int main(int argc, char* argv[]) {
 				case CK_SHIM:
 				case CK_UNSUPPORTED:
 				case CK_SPRUCE_DS:
+				case CK_GGLINK:
 					break;   /* status only */
 				case CK_GAMBATTE:
 				case CK_ARMGBA:
@@ -2582,15 +2858,15 @@ int main(int argc, char* argv[]) {
 			case DEBUG_FORCE_COMPAT:
 				c->force_compatibility = !c->force_compatibility;
 				if (c->force_compatibility) c->compatibility_cores = true;
-				NS_settingsSave();
+				NS_settingsSave(); cores_fresh = false;
 				break;
 			case DEBUG_VERBOSE_LOGS:
 				c->verbose_logs = !c->verbose_logs;
-				NS_settingsSave();
+				NS_settingsSave(); cores_fresh = false;
 				break;
 			case DEBUG_SAVE_BACKUPS:
 				c->session_save_backups = !c->session_save_backups;
-				NS_settingsSave();
+				NS_settingsSave(); cores_fresh = false;
 				break;
 			case DEBUG_CHECKS:
 				check_count = NS_runChecks(checks, 8, &check_worst);
@@ -2631,14 +2907,14 @@ int main(int argc, char* argv[]) {
 			case REM_NETPLAY:
 				if (pak_kind == NS_PAK_DSP) {
 					NS_settings()->dsperate = false;
-					NS_settingsSave();
+					NS_settingsSave(); cores_fresh = false;
 					snprintf(status, sizeof(status), "DSP.pak kept; its games play offline now.");
 				} else {
 					set_progress("Removing DS local wireless", "Putting NDS.pak's own files back.");
 					draw_progress("Restoring", 1, 1);
 					if (NS_pakRestore(pak_kind, true, false, false, status, sizeof(status))) {
 						NS_settings()->drastic = false;
-						NS_settingsSave();
+						NS_settingsSave(); cores_fresh = false;
 						snprintf(status, sizeof(status), "NDS.pak has its own launcher back.");
 					}
 					set_progress("Joining", "This can take up to a minute.");
@@ -2674,7 +2950,7 @@ int main(int argc, char* argv[]) {
 					if (NS_pakRemove(pak_kind, status, sizeof(status))) {
 						if (pak_kind == NS_PAK_DSP) NS_settings()->dsperate = false;
 						else NS_settings()->drastic = false;
-						NS_settingsSave();
+						NS_settingsSave(); cores_fresh = false;
 						snprintf(status, sizeof(status), "%s.pak removed.", PAK_UI[pak_kind].pak);
 					}
 					set_progress("Joining", "This can take up to a minute.");
@@ -2696,7 +2972,7 @@ int main(int argc, char* argv[]) {
 					NS_Settings* c = NS_settings();
 					if (varnish_for == SET_STATUS_ICON) c->status_icon = NS_ICON_PERSISTENT;
 					else { c->quick_menu = true; c->quick_keys[0] = c->quick_label[0] = '\0'; }
-					NS_settingsSave();
+					NS_settingsSave(); cores_fresh = false;
 					screen = SCREEN_VARNISH_REBOOT;
 				}
 				dirty = 1;
@@ -2731,7 +3007,7 @@ int main(int argc, char* argv[]) {
 				status[0] = '\0';
 				if (NS_wifiPowerSaveReload(true, status, sizeof(status))) {
 					c->disable_powersave = true;
-					NS_settingsSave();
+					NS_settingsSave(); cores_fresh = false;
 					NS_SessionInfo armed;
 					if (NS_sessionInfo(&armed)) NS_wifiPowerSaveDisable();
 					if (!status[0])

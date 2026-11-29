@@ -32,7 +32,7 @@ A setting question adds `setting` and at least two `options`, each with `label`
 and integer `value`. Up and Down select an option; A advances and B returns to
 the previous page. Answers are saved together when the wizard finishes. The
 allowed settings are `compatibility_cores`, `add_gameswitcher`, `adhoc_switch`,
-`verbose_logs` (values 0 or 1). Settings that
+`verbose_logs`, `rollback` (values 0 or 1). Settings that
 install other paks or change the radio immediately remain in Configuration.
 
 Example page with an image and question:

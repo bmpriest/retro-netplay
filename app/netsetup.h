@@ -364,6 +364,7 @@ typedef enum {
 NS_SystemState NS_systemStatus(const char* tag, char* core, int core_len);
 /* The paired Gambatte core that dual-instance link play needs is staged. */
 bool NS_gambatteDualAvailable(void);
+bool NS_ggLinkAvailable(void);
 bool NS_mgbaDualAvailable(void);
 
 /* --- core manifest ------------------------------------------------------

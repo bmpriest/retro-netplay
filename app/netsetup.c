@@ -2233,6 +2233,14 @@ static bool write_compat_file(const char* path,
 /* Whether this device can offer each paired core: its setting is on and its
  * paired artifact is actually staged. Each bit must be present on both devices,
  * so the masks are exchanged with the manifest and intersected. */
+/* Netplay's Gearsystem link build (Gear-to-Gear), which every firmware's
+ * Game Gear sessions use first (app/engines.c). */
+bool NS_ggLinkAvailable(void) {
+	char path[512];
+	snprintf(path, sizeof(path), "%s/cores/override/%s/gearsystem_link_libretro.so", ns_pak, shared_platform());
+	return file_exists(path);
+}
+
 bool NS_gambatteDualAvailable(void) {
 	char path[512];
 	snprintf(path, sizeof(path), "%s/cores/override/%s/gambatte_dual_libretro.so",

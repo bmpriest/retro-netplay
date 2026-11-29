@@ -48,6 +48,10 @@ bool Inet_enabled(void);
 
 /* Pair with the peer and connect. Blocks up to ~30 s, returning early when
  * *running goes false. Returns the stream end for netlink, or -1. */
+/* Whether a host is waiting in the configured room (Inet_configure): 1 yes,
+ * 0 no such room, -1 unknown (unreachable, or a server without CHECK). */
+int Inet_roomCheck(void);
+
 int Inet_connect(bool host, uint16_t default_port,
                  void (*on_datagram)(const uint8_t* data, size_t len),
                  volatile bool* running);

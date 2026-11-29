@@ -888,6 +888,45 @@ static int rendezvous(bool host, int fd, struct sockaddr_in* peers, int max, vol
 	return n ? n : -1;
 }
 
+/* Is a host waiting in the configured room for a guest? The rendezvous
+ * server's CHECK (2026-11-28), which changes nothing there - a JOIN would
+ * spend the room's one introduction. 1 yes, 0 no such room, -1 unknown: the
+ * server cannot be reached or does not know CHECK (an older one answers ERR
+ * bad), and the guest then joins as it always has. */
+int Inet_roomCheck(void) {
+	if (!in.rendezvous[0] || !in.room[0] || !in.purpose[0]) return -1;
+	char msg[96], out[256];
+	int len = snprintf(msg, sizeof(msg), "NETPLAY-RDV 1\nCHECK %s %s\nEND\n", in.room, in.purpose);
+	out[0] = '\0';
+	if (!strncmp(in.rendezvous, "http://", 7) || !strncmp(in.rendezvous, "https://", 8)) {
+		char url[160];
+		snprintf(url, sizeof(url), "%s%s", in.rendezvous, strstr(in.rendezvous + 8, "/") ? "" : "/v1/rdv");
+		volatile bool go = true;
+		if (http_post(url, msg, len, out, sizeof(out), 8000, &go) < 0) return -1;
+	} else {
+		char server[128];
+		const char* port = "55440";
+		snprintf(server, sizeof(server), "%s", in.rendezvous);
+		char* colon = strrchr(server, ':');
+		if (colon) { *colon = '\0'; port = colon + 1; }
+		struct addrinfo hints = { .ai_family = AF_INET, .ai_socktype = SOCK_STREAM }, *res;
+		if (getaddrinfo(server, port, &hints, &res)) return -1;
+		int s = socket(AF_INET, SOCK_STREAM, 0);
+		struct timeval tv = { 5, 0 };
+		if (s >= 0) setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+		bool ok = s >= 0 && connect(s, res->ai_addr, res->ai_addrlen) == 0 &&
+		          send(s, msg, (size_t)len, MSG_NOSIGNAL) == len;
+		freeaddrinfo(res);
+		volatile bool go = true;
+		if (!ok || !read_line(s, out, sizeof(out), now_ms() + 5000, &go)) { if (s >= 0) close(s); return -1; }
+		close(s);
+	}
+	if (!strncmp(out, "OK", 2)) return 1;
+	if (!strncmp(out, "ERR noroom", 10)) return 0;
+	inet_log("rendezvous: no room check here (%.40s); joining as before\n", out);
+	return -1;
+}
+
 /* Where to send: the rendezvous server's candidates, a fixed inet_peer, or
  * the stand-in's file (tests). Fills targets; returns how many. */
 static int find_peers(bool host, struct sockaddr_in* targets, int max, volatile bool* running) {

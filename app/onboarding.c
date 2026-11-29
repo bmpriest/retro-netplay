@@ -193,6 +193,7 @@ int OB_settingValue(const char* k, const NS_Settings* s) {
 	if (!strcmp(k, "add_gameswitcher")) return s->add_gameswitcher;
 	if (!strcmp(k, "adhoc_switch")) return s->adhoc_switch;
 	if (!strcmp(k, "verbose_logs")) return s->verbose_logs;
+	if (!strcmp(k, "rollback")) return s->rollback;
 	return -1;
 }
 bool OB_apply(const char* k, int v, NS_Settings* s) {
@@ -204,6 +205,7 @@ bool OB_apply(const char* k, int v, NS_Settings* s) {
 	else if (!strcmp(k, "add_gameswitcher")) s->add_gameswitcher = v;
 	else if (!strcmp(k, "adhoc_switch")) s->adhoc_switch = v;
 	else if (!strcmp(k, "verbose_logs")) s->verbose_logs = v;
+	else if (!strcmp(k, "rollback")) s->rollback = v;   /* the host's choice decides a session */
 	else return false;
 	return true;
 }
