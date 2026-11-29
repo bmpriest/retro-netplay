@@ -53,7 +53,18 @@ help:
 
 ###########################################################
 
-shim:
+# Every shim and app binary carries the commit it was built from
+# (shim/build_stamp.h); check-release.py refuses a zip whose binaries were
+# not built from the commit it checks out, uncommitted changes included.
+# dist-* package whatever bin/ holds, so build every platform first.
+stamp-commit:
+	@c=$$(git rev-parse HEAD); [ -z "$$(git status --porcelain --untracked-files=no)" ] || c=$$c-dirty; \
+	 printf '#define NETPLAY_BUILD "netplay-build:%s"\n' "$$c" > shim/build_commit.h.tmp; \
+	 cmp -s shim/build_commit.h.tmp shim/build_commit.h 2>/dev/null && rm -f shim/build_commit.h.tmp || \
+	 mv shim/build_commit.h.tmp shim/build_commit.h
+.PHONY: stamp-commit
+
+shim: stamp-commit
 	@for p in $(PLATFORMS); do \
 		echo "== shim $$p"; \
 		$(MAKE) -s -C "$(BUILDER)" build PLATFORM=$$p PROJECT="$$PWD" \
@@ -656,7 +667,7 @@ check-nds:
 		test -f "$(NDS_OVERLAY)/$$p/NDS.pak/drastic/libs/libdrastic_wifi.so" || { echo "missing NDS overlay $$p - run 'make cores-nds' first"; exit 1; }; \
 	done
 
-app:
+app: stamp-commit
 	@for p in $(PLATFORMS); do \
 		echo "== app $$p"; \
 		$(MAKE) -s -C "$(BUILDER)" build PLATFORM=$$p PROJECT="$$PWD" \
@@ -689,7 +700,7 @@ SPRUCE_ARCHIVE   := dist/Spruce-Netplay-Complete.zip
 # The my355 build (the Flip and every dArkMoss device) is compiled with the
 # H700 toolchain, the build those bases have run so far; PLATFORM at runtime
 # still selects my355's cores, state and Wi-Fi profile.
-app-spruce:
+app-spruce: stamp-commit
 	@for p in $(SPRUCE_PLATFORMS); do \
 		echo "== app spruce $$p"; \
 		sdk=$$p; [ "$$p" != my355 ] || sdk=h700; [ "$$p" != my285 ] || sdk=my282; \

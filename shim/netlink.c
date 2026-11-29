@@ -1,3 +1,4 @@
+#include "build_stamp.h"   /* netplay-build:<commit>, for the release check */
 #include "netlink.h"
 #include "netplay_features.h"
 

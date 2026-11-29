@@ -1,3 +1,4 @@
+#include "../shim/build_stamp.h"   /* netplay-build:<commit>, for the release check */
 #include "netsetup.h"
 #include "sessionlink.h"
 #include "engines.h"
