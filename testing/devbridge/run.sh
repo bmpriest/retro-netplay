@@ -104,12 +104,18 @@ sshd() {
 # NextUI: the Tools/<platform> holding Netplay.pak. spruce: spruce-<the
 # platform its App/Netplay build runs as>.
 platform_of() {
-	p=$(sshd "$1" 'for d in /mnt/SDCARD/Tools/*/Netplay.pak; do [ -d "$d" ] && basename "$(dirname "$d")"; done
-		if [ -f /mnt/SDCARD/App/Netplay/launcher/firmware.sh ]; then
-			. /mnt/SDCARD/spruce/scripts/helperFunctions.sh >/dev/null 2>&1
-			. /mnt/SDCARD/App/Netplay/launcher/firmware.sh
-			echo "spruce-$(np_spruce_platform "$PLATFORM")"
-		fi' | head -1)
+	p=$(sshd "$1" '
+		for d in /mnt/SDCARD/Tools/*/Netplay.pak /mnt/SDCARD/Tools/*/Netplay-Beta.pak; do
+			[ -d "$d" ] && basename "$(dirname "$d")"
+		done
+		for fw in /mnt/SDCARD/App/Netplay/launcher/firmware.sh /mnt/SDCARD/App/Netplay-Beta/launcher/firmware.sh; do
+			if [ -f "$fw" ]; then
+				. /mnt/SDCARD/spruce/scripts/helperFunctions.sh >/dev/null 2>&1
+				. "$fw"
+				echo "spruce-$(np_spruce_platform "$PLATFORM")"
+				break
+			fi
+		done' | head -1)
 	[ -n "$p" ] || { echo "no Netplay on $1" >&2; exit 1; }
 	echo "$p"
 }
@@ -192,16 +198,20 @@ pair_refs() {
 				alt = refs "/" plat "/with-" partner "/" name
 				if (exists(alt)) tok = "/refs/" plat "/with-" partner "/" name
 				else if (!exists(refs "/" plat "/" name)) {
-					found = ""
-					for (pass = 1; pass <= 2 && found == ""; pass++)
-						for (i = 1; i <= np && found == ""; i++) {
-							o = plist[i]
-							if (o == plat || (pass == 1 && family(o) != family(plat))) continue
-							if (exists(refs "/" o "/" name)) found = o
+					if (exists(refs "/common/" name)) {
+						tok = "/refs/common/" name
+					} else {
+						found = ""
+						for (pass = 1; pass <= 2 && found == ""; pass++)
+							for (i = 1; i <= np && found == ""; i++) {
+								o = plist[i]
+								if (o == plat || o == "common" || (pass == 1 && family(o) != family(plat))) continue
+								if (exists(refs "/" o "/" name)) found = o
+							}
+						if (found != "") {
+							tok = "/refs/" found "/" name
+							printf "# %s has no %s: borrowed from %s\n", plat, name, found
 						}
-					if (found != "") {
-						tok = "/refs/" found "/" name
-						printf "# %s has no %s: borrowed from %s\n", plat, name, found
 					}
 				}
 				out = out substr(rest, 1, RSTART - 1) tok
@@ -296,6 +306,7 @@ for test in "$@"; do
 					# Steer by the recorded platform provisional reference
 					# when one exists, else by the partner platform one.
 					steer = refs "/" dir "/" parts[n]
+					if (!exists(steer)) steer = refs "/common/" parts[n]
 					if (!exists(steer)) steer = refs "/" partner "/" parts[n]
 					if (only != "" && partner != only && exists(steer)) {
 						line2 = $0; sub(w[2], steer, line2); print line2
@@ -357,9 +368,10 @@ for test in "$@"; do
 			base=$(basename "$f" .png); base=${base#rec__}
 			plat=${base%%__*}; ref=${base#*__}; ref=${ref%-host}; ref=${ref%-guest}
 			[ -z "$record_only" ] || [ "$plat" = "$record_only" ] || continue
-			mkdir -p "$HERE/refs/$plat"
-			cp "$f" "$HERE/refs/$plat/$ref.png"
-			echo "recorded refs/$plat/$ref.png"
+			dest_dir=${record_only:-common}
+			mkdir -p "$HERE/refs/$dest_dir"
+			cp "$f" "$HERE/refs/$dest_dir/$ref.png"
+			echo "recorded refs/$dest_dir/$ref.png"
 		done
 	fi
 done
