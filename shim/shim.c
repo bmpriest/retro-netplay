@@ -3696,6 +3696,8 @@ static void link_report_pacing(void) {
  * whole whenever the guest needs it. */
 static int state_check_by_memory = -1;
 static int rb_hash_memory;   /* rollback's checks compare game memory */
+/* The content is a Game Boy or Game Boy Color cartridge (retro_load_game). */
+static int content_game_boy;
 
 static bool check_by_memory(void) {
 	/* A session that agreed rollback with game-memory checks keeps them in
@@ -3714,6 +3716,18 @@ static bool check_by_memory(void) {
 		state_check_by_memory = info.library_name &&
 		                        (contains_ci(info.library_name, "genesis plus gx") ||
 		                         contains_ci(info.library_name, "gearsystem"));
+		/* armGBA 2.1 runs GB and GBC on its own armGB core, whose state is
+		 * not the same bytes after a load though the game is (rbprobe on
+		 * Tetris and Super Mario Bros. Deluxe: game memory identical at every
+		 * check, the state at none), so a guest that loaded the host's state
+		 * at frame 0 already disagreed with it (RG35XXH and spruce Brick,
+		 * Together, 2026-11-28). Its GBA states load exactly and keep whole-
+		 * state checks. In Together mode armGBA exposes only the first
+		 * console's memory, so the second is checked only through the link:
+		 * docs/upcoming.md, "armGBA 2.1 Game Boy checks see one console". */
+		if (!state_check_by_memory && info.library_name && content_game_boy &&
+		    contains_ci(info.library_name, "armgba"))
+			state_check_by_memory = 1;
 		/* Internet sessions resync mid-play (input delay changes,
 		 * reconnects), and after a load FCEUmm's and PicoDrive's sound-filter
 		 * accumulators drift apart between the devices while the game stays
@@ -7534,8 +7548,21 @@ static void gpsp_engine_gate(const struct retro_game_info* game) {
 	shim_log("gpSP link: %.4s is not a game gpSP links - %s\n", (const char*)header + 0xAC, engine_refusal);
 }
 
+/* A Game Boy (Color) cartridge: the Nintendo logo at 0x104 of its header
+ * (a GBA ROM has its own at 0x04), or failing the bytes, the file's name. */
+static bool content_is_game_boy(const struct retro_game_info* game) {
+	static const uint8_t logo[4] = { 0xCE, 0xED, 0x66, 0x66 };
+	if (!game) return false;
+	if (game->data && game->size >= 0x150)
+		return !memcmp((const uint8_t*)game->data + 0x104, logo, sizeof(logo));
+	if (!game->path) return false;
+	const char* dot = strrchr(game->path, '.');
+	return dot && (!strcasecmp(dot, ".gb") || !strcasecmp(dot, ".gbc"));
+}
+
 bool retro_load_game(const struct retro_game_info* game) {
 	ensure_loaded();
+	content_game_boy = content_is_game_boy(game);
 	if (session_active && !ra_mode) gpsp_engine_gate(game);
 	/* RetroArch's content_get_crc(): the CRC-32 of the content's bytes - the
 	 * file, or the archive member, which minarch has already extracted. Only

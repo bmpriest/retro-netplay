@@ -185,6 +185,22 @@ a game that cached card state.
   ([nintendo-ds/drastic.md](nintendo-ds/drastic.md)).
 - **DS**: Pokémon (Union Room, trading) untested; DraStic on the A30
   (ARMv7) has no radio hook.
+- **armGBA 2.1 Game Boy checks see one console only**: armGBA 2.1 runs GB
+  and GBC on its own armGB core, whose state does not save back as the same
+  bytes after a load though the game is the same (rbprobe: game memory equal
+  at every check, the state at none). Whole-state checks then failed at
+  every checkpoint and a Together session disconnected after four resyncs
+  (RG35XXH and spruce Brick, 2026-11-28). The shim now compares game memory
+  for armGBA on a Game Boy cartridge (`check_by_memory`), but in Together mode
+  armGBA exposes only the first console's work RAM and cartridge RAM, not the
+  second's (`0x200 | id` is 0), so the second console is checked only through
+  what it sends the first over the link. Decided 2026-11-28 to keep this.
+  Closing it: leave the bytes that change after a load out of the
+  whole-state hash (dump them with `/tmp/netplay-dump-checks`), or have
+  armGBA expose the second console's memory as Netplay's Gambatte and
+  Gearsystem builds do. GBA on armGBA loads exactly and keeps whole-state
+  checks. rbprobe's `ROLLBACK-OK-RAM` for armGBA Together carries the same
+  gap.
 
 ## Platforms
 

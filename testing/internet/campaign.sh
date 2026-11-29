@@ -4,7 +4,12 @@
 # or SSH, several passes for comparison. TRANSPORT=internet (the default) arms
 # through the rendezvous server the way the app does it (ctl host internet /
 # join internet) and plays over transport=enet; TRANSPORT=lan arms Host over
-# WiFi and joins the host's address. RELAY_ONLY=1 makes an internet guest
+# WiFi and joins the host's address; TRANSPORT=adhoc has the host create its
+# ad hoc network (it must keep its house WiFi: ctl set adhoc_switch 0) and the
+# guest join it. The guest then has no house address, so it is reached
+# through an SSH tunnel via the host (a local port, ADHOC_PORT, 2222 by
+# default), and its join and session end run detached on it, since its
+# connection drops as it changes network. RELAY_ONLY=1 makes an internet guest
 # reach the host only through its TURN relay.
 #
 #   campaign.sh HOST GUEST OUT_DIR [PASSES]
@@ -16,8 +21,9 @@
 # Each pass, re-arming between phases:
 #   lockstep   FC, SFC, MD, GB/GBC (Gambatte dual), PS, NDS (DSperate)
 #   rollback   FC, SFC, MD with ctl set rollback 1 (the host decides; set on both)
-#   armgba     GB, GBC, GBA on armGBA in Together mode (GB and GBC pinned to
-#              it: the table runs Gambatte there)
+#   armgba     GB, GBC, GBA on armGBA in Together mode (all three pinned to
+#              it: the table runs Gambatte for GB and GBC)
+#   armgba-sep the same in Separate mode (one console per device)
 #   mgba       GBA on mGBA Dual, pinned (the table ranks armGBA first)
 # Pins are the host's ctl engine SYS ENGINE, cleared at every arm; a pin both
 # devices cannot run falls back to the table, and the host's broker.log says so.
@@ -37,6 +43,13 @@
 # exits), no game left running from the last one (quit, then killed). Everything run.sh prints goes
 # to OUT_DIR/campaign.log; OUT_DIR/summary.txt has one line per test.
 #
+# STOP_ON_FAIL=1 ends the run (game quit, sessions off) at the first test that
+# fails for a reason that leaves nothing to compare - a desync, a disconnect,
+# a harness error. A slow test, or one whose game showed a screen its script
+# did not expect, still measured the session's pacing and sync; and TEST_TIMEOUT (seconds, 480 by default; 0 for none) stops
+# a test that runs longer - a game left on a screen its script no longer
+# expects would otherwise hold both devices until run.sh gave up.
+#
 # Run from the repository root. DEVBRIDGE must point at DevBridge.pak when
 # run from a worktree.
 set -u
@@ -44,9 +57,11 @@ set -u
 dev() { case $1 in *:*|*.*) echo "$1" ;; *) echo "adb:$1" ;; esac; }
 H=$(dev "$1") G=$(dev "$2") OUT=$3 PASSES=${4:-2}
 : "${PHASES:=lockstep rollback mgba armgba}" "${TESTS:=}" "${RECORD:=0}"
-: "${TRANSPORT:=internet}" "${RELAY_ONLY:=0}" "${MIN_BATTERY:=20}" "${MAX_BATTERY_DROP:=10}"
+: "${TRANSPORT:=internet}" "${RELAY_ONLY:=0}" "${ADHOC_PORT:=2222}"
+: "${STOP_ON_FAIL:=0}" "${TEST_TIMEOUT:=480}" "${MIN_BATTERY:=20}" "${MAX_BATTERY_DROP:=10}"
 : "${LOCKSTEP_TESTS:=rcr sf2 sor2 tetris mariodx ctr dsp-mkds}" "${ROLLBACK_TESTS:=rcr sf2 sor2}"
 : "${MGBA_TESTS:=mkart}" "${ARMGBA_TESTS:=armgba-tetris-together armgba-mariodx-together armgba-mkart-together}"
+: "${ARMGBA_SEP_TESTS:=armgba-tetris-separate armgba-mariodx-separate armgba-mkart-separate}"
 mkdir -p "$OUT"
 LOG=$OUT/campaign.log SUM=$OUT/summary.txt
 T=testing/devbridge
@@ -73,16 +88,17 @@ sshx() {
 	case $1 in
 	adb:*) adb -s "${1#adb:}" shell "$2" | tr -d '\r'; return ;;
 	esac
-	a=$1 u=root
+	a=$1 u=root sp=22
 	case $a in *@*) u=${a%@*}; a=${a##*@} ;; esac
+	case $a in *:*) sp=${a##*:}; a=${a%:*} ;; esac   # ADDRESS:PORT (the ad hoc tunnel)
 	set -- "$a" "$2" -o ConnectTimeout=10 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR
 	if [ -n "$ASKPASS" ]; then
-		ssh -i "$IDENTITY" -o BatchMode=yes "$3" "$4" "$5" "$6" "$7" "$8" "$9" "${10}" "$u@$1" "$2" 2>/dev/null && return
+		ssh -p "$sp" -i "$IDENTITY" -o BatchMode=yes "$3" "$4" "$5" "$6" "$7" "$8" "$9" "${10}" "$u@$1" "$2" 2>/dev/null && return
 		[ $? = 255 ] || return 1
-		SSH_ASKPASS=$ASKPASS SSH_ASKPASS_REQUIRE=force setsid -w ssh "$3" "$4" "$5" "$6" "$7" "$8" "$9" "${10}" \
+		SSH_ASKPASS=$ASKPASS SSH_ASKPASS_REQUIRE=force setsid -w ssh -p "$sp" "$3" "$4" "$5" "$6" "$7" "$8" "$9" "${10}" \
 			-o PubkeyAuthentication=no "$u@$1" "$2"
 	else
-		ssh -i "$IDENTITY" -o BatchMode=yes "$3" "$4" "$5" "$6" "$7" "$8" "$9" "${10}" "$u@$1" "$2"
+		ssh -p "$sp" -i "$IDENTITY" -o BatchMode=yes "$3" "$4" "$5" "$6" "$7" "$8" "$9" "${10}" "$u@$1" "$2"
 	fi
 }
 on() { sshx "$1" "$2" </dev/null; }
@@ -174,9 +190,60 @@ inputs_back() {
 	done
 }
 
+# The guest's house-WiFi address, and the ad hoc tunnel while one is up.
+G0=$G TUNNEL=
+# Back on the house WiFi: the guest's session ended detached (its link to us
+# drops as it leaves the ad hoc network), then its house address answers.
+adhoc_down() {
+	[ -n "$TUNNEL" ] || return 0
+	on "$G" '(trap "" HUP; exec sh /tmp/netplay-devbridge/ctl.sh off) </dev/null >/tmp/np-off.out 2>&1 &'
+	sleep 3
+	kill "$TUNNEL" 2>/dev/null; TUNNEL= G=$G0
+	for i in $(seq 40); do on "$G" true 2>/dev/null && return 0; sleep 3; done
+	say "  guest $G0 did not come back to the house WiFi"
+	return 1
+}
+# Host's ad hoc network, the guest joined to it, and the tunnel to the guest.
+adhoc_arm() {
+	out=$(ctl "$H" "host adhoc" | tail -1)
+	case $out in ok*) ;; *) say "  host did not arm ad hoc: $out"; return 1 ;; esac
+	on "$G" 'rm -f /tmp/np-join.out; (trap "" HUP; exec sh /tmp/netplay-devbridge/ctl.sh join adhoc 40) </dev/null >/tmp/np-join.out 2>&1 &'
+	gip=
+	for i in $(seq 40); do
+		gip=$(ctl "$H" status | sed -n 's/^guest0=\(10\.[0-9.]*\)$/\1/p' | head -1)
+		[ -n "$gip" ] && break
+		sleep 3
+	done
+	[ -n "$gip" ] || { say "  no guest appeared on the host's ad hoc network"; return 1; }
+	hu=root ha=$H
+	case $ha in *@*) hu=${ha%@*}; ha=${ha##*@} ;; esac
+	# A host that takes the key; else, with DEVBRIDGE_PASSWORD, the password
+	# (a spruce Brick hosting the ad hoc network, 2026-11-29).
+	if [ -n "$ASKPASS" ] && ! ssh -i "$IDENTITY" -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=no \
+		-o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "$hu@$ha" true 2>/dev/null; then
+		SSH_ASKPASS=$ASKPASS SSH_ASKPASS_REQUIRE=force setsid ssh -o PubkeyAuthentication=no \
+			-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
+			-o ExitOnForwardFailure=yes -N -L "$ADHOC_PORT:$gip:22" "$hu@$ha" </dev/null &
+	else
+		ssh -i "$IDENTITY" -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+			-o LogLevel=ERROR -o ExitOnForwardFailure=yes -N -L "$ADHOC_PORT:$gip:22" "$hu@$ha" &
+	fi
+	TUNNEL=$!
+	G=127.0.0.1:$ADHOC_PORT
+	jout=
+	for i in $(seq 40); do
+		sleep 3
+		jout=$(on "$G" 'cat /tmp/np-join.out 2>/dev/null' 2>/dev/null | tail -1)
+		case $jout in ok*|error*) break ;; esac
+	done
+	say "  armed ad hoc, guest $gip via $G: $out / $jout"
+	case $jout in ok*) return 0 ;; *) return 1 ;; esac
+}
+
 # arm ROLLBACK ARMGBA_MODE [SYS=ENGINE...]: a fresh internet session.
 arm() {
 	rb=$1 mode=$2; shift 2
+	[ "$TRANSPORT" = adhoc ] && { adhoc_down || return 1; }
 	for d in "$H" "$G"; do
 		ctl "$d" off >/dev/null
 		ctl "$d" "set rollback $rb" >/dev/null
@@ -188,6 +255,11 @@ arm() {
 	done
 	ctl "$H" "core-option armgba_link_mode $mode" >/dev/null
 	ctl "$H" "core-option armgba_link_players 2" >/dev/null
+	if [ "$TRANSPORT" = adhoc ]; then
+		adhoc_arm || return 1
+		say "  (rollback=$rb, armgba=$mode${1:+, pins $*})"
+		return 0
+	fi
 	if [ "$TRANSPORT" = lan ]; then
 		hip=$(on "$H" 'ip -4 addr show wlan0 | sed -n "s/.*inet \([0-9.]*\).*/\1/p"' | head -1)
 		out=$(ctl "$H" "host wifi" | tail -1)
@@ -217,16 +289,56 @@ run() {
 	start=$(date +%s)
 	tmp=$(mktemp)
 	rec=; [ "$RECORD" = 1 ] && rec=--record
-	sh "$T/run.sh" $rec --keep-going --identity "$IDENTITY" "$H" "$G" "$3" > "$tmp" 2>&1
+	sh "$T/run.sh" $rec --keep-going --identity "$IDENTITY" "$H" "$G" "$3" > "$tmp" 2>&1 &
+	rpid=$!
+	timed_out=0
+	while kill -0 "$rpid" 2>/dev/null; do
+		if [ "$TEST_TIMEOUT" -gt 0 ] && [ $(( $(date +%s) - start )) -ge "$TEST_TIMEOUT" ]; then
+			# run.sh and what it started (devbridge.py, ssh); the game itself is
+			# quit by no_game, never signalled.
+			for c in $(ps -eo pid,ppid | awk -v p=$rpid '$2==p {print $1}'); do
+				for g in $(ps -eo pid,ppid | awk -v p=$c '$2==p {print $1}'); do kill "$g" 2>/dev/null; done
+				kill "$c" 2>/dev/null
+			done
+			kill "$rpid" 2>/dev/null
+			timed_out=1
+			echo "== $name: TIMEOUT after ${TEST_TIMEOUT}s" >> "$tmp"
+			break
+		fi
+		sleep 5
+	done
+	wait "$rpid" 2>/dev/null
+	# networks() turned power save off before the test; read it again, without
+	# setting it, since a spruce Brick's came back on during play (2026-11-28)
+	# and every power save period stalls lockstep.
+	ps_after=
+	for d in "$H" "$G"; do
+		ps_after="$ps_after$(on "$d" 'iw dev wlan0 get power_save 2>/dev/null | sed "s/.*: //"; sed -n "s/.*LPS mode: //p" /proc/net/rtl*/wlan0/ps_info 2>/dev/null' | head -1 | tr ' ' _)/"
+	done
+	say "  power save after the test (host/guest): ${ps_after%/}"
 	cat "$tmp" >> "$LOG"
 	result=$(sed -n "s/^== $name: \([A-Z]*\).*/\1/p" "$tmp" | tail -1)
+	[ "$timed_out" = 1 ] && result=TIMEOUT
 	fps=$(sed -n 's/^pacing: .*, \([0-9.]* fps\) average/\1/p' "$tmp" | tr '\n' ' ')
 	stalls=$(sed -n 's/^stalls: [0-9]* of [0-9]* frames (\([0-9.]*%\)).*/\1/p' "$tmp" | tr '\n' ' ')
 	delay=$(sed -n 's/^input delay: .*average \([0-9.]* frames\).*/\1/p' "$tmp" | head -1)
 	why=$(grep -E "^FAIL:|does not match|not found|timed out|DESYNC" "$tmp" | head -2 | cut -c1-110 | tr '\n' ' ')
-	printf '%s\t%s\t%-28s %-4s %4ss  fps %-16s stalls %-12s delay %-11s %s\n' \
-		"$1" "$2" "$name" "${result:-?}" "$(( $(date +%s) - start ))" "${fps:--}" "${stalls:--}" "${delay:--}" "$why" >> "$SUM"
+	cp "$tmp" "$tmp.why"
+	printf '%s\t%s\t%-28s %-4s %4ss  fps %-16s stalls %-12s delay %-11s ps %-12s %s\n' \
+		"$1" "$2" "$name" "${result:-?}" "$(( $(date +%s) - start ))" "${fps:--}" "${stalls:--}" "${delay:--}" "${ps_after%/}" "$why" >> "$SUM"
 	rm -f "$tmp"
+	full=$(grep -E "^FAIL:|does not match|not found|timed out|DESYNC|disconnect|returned [1-9]|TIMEOUT" "$tmp.why" 2>/dev/null)
+	if [ "$STOP_ON_FAIL" = 1 ] && [ "$result" != PASS ] && { [ "$result" = TIMEOUT ] ||
+	   printf '%s\n' "$full" | grep -v "below [0-9]* fps" | grep -v "screen does not match" | grep -q .; }; then
+		say "stopping: $name ${result:-?} (STOP_ON_FAIL)"
+		no_game
+		[ "$TRANSPORT" = adhoc ] && adhoc_down
+		for d in "$H" "$G"; do ctl "$d" off >/dev/null; ctl "$d" "set rollback 0" >/dev/null; done
+		cat "$SUM"
+		rm -f "$tmp.why"
+		exit 1
+	fi
+	rm -f "$tmp.why"
 }
 
 # phase PASS NAME ROLLBACK ARMGBA_MODE "SYS=ENGINE ..." TEST...
@@ -245,7 +357,7 @@ phase() {
 }
 
 # Cleanup on the way out; INT and TERM exit (a trap alone would carry on).
-trap 'ctl "$H" "engine clear" >/dev/null; inputs_back; [ -n "$ASKPASS" ] && rm -f "$ASKPASS"' EXIT
+trap 'adhoc_down; ctl "$H" "engine clear" >/dev/null; inputs_back; [ -n "$ASKPASS" ] && rm -f "$ASKPASS"' EXIT
 trap 'exit 130' INT TERM
 
 push_helpers
@@ -259,10 +371,12 @@ for pass in $(seq 1 "$PASSES"); do
 	phase "$pass" lockstep 0 separate "" $LOCKSTEP_TESTS
 	phase "$pass" rollback 1 separate "" $ROLLBACK_TESTS
 	phase "$pass" mgba     0 separate "GBA=mgba-dual" $MGBA_TESTS
-	phase "$pass" armgba   0 together "GB=armgba-together GBC=armgba-together" $ARMGBA_TESTS
+	phase "$pass" armgba   0 together "GB=armgba-together GBC=armgba-together GBA=armgba-together" $ARMGBA_TESTS
+	phase "$pass" armgba-sep 0 separate "GB=armgba-separate GBC=armgba-separate GBA=armgba-separate" $ARMGBA_SEP_TESTS
 	}
 done
 no_game
+[ "$TRANSPORT" = adhoc ] && adhoc_down
 for d in "$H" "$G"; do ctl "$d" off >/dev/null; ctl "$d" "set rollback 0" >/dev/null; done
 ctl "$H" "engine clear" >/dev/null
 ctl "$H" "core-option armgba_link_mode separate" >/dev/null

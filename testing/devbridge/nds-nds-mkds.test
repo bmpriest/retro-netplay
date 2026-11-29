@@ -13,22 +13,58 @@
 # first presses follow the launch closely.
 
 all:WAIT_FOR devbridge 30000
-all:OPEN_GAME NDS "Nintendo DS (NDS)/mariokart.nds"
+# One line per device: run.sh rewrites a spruce device's ROM path only on its
+# own lines (and on all: lines only when both are spruce).
+host:OPEN_GAME NDS "Nintendo DS (NDS)/mariokart.nds"
+guest:OPEN_GAME NDS "Nintendo DS (NDS)/mariokart.nds"
 all:WAIT_FOR game 30000
 
 WAIT 11000
-host:VERIFY_WAIT {host_refs}/nds-mk-menu.png 8000
+host:VERIFY_WAIT {host_refs}/nds-mk-menu.png 8000 # not-spruce
 
-# MULTIPLAYER on both. Mario Kart drops the first D-pad press.
-all:BTN RIGHT
+# MULTIPLAYER on both. Mario Kart drops the first D-pad press. Each device
+# takes its own platform's steps, so a NextUI device and a spruce one can be
+# paired (spruce-nds-mkds's steps for the spruce side, 2026-11-29).
+host:BTN RIGHT # not-spruce
+guest:BTN RIGHT # not-spruce
 WAIT 1000
-all:BTN DOWN
+host:BTN DOWN # not-spruce
+guest:BTN DOWN # not-spruce
 WAIT 1500
-host:VERIFY_WAIT {host_refs}/nds-mk-menu-multiplayer.png 3000
-guest:VERIFY_WAIT {guest_refs}/nds-mk-menu-multiplayer.png 3000
-all:BTN A
+host:VERIFY_WAIT {host_refs}/nds-mk-menu-multiplayer.png 3000 # not-spruce
+guest:VERIFY_WAIT {guest_refs}/nds-mk-menu-multiplayer.png 3000 # not-spruce
+host:BTN A # not-spruce
+guest:BTN A # not-spruce
 WAIT 4000
-host:VERIFY_WAIT {host_refs}/nds-mk-groups.png 6000
+host:VERIFY_WAIT {host_refs}/nds-mk-groups.png 6000 # not-spruce
+#spruce host:VERIFY_WAIT {host_refs}/ds-main-single.png 12000
+#spruce host:TRM sh {helpers}/keys.sh b:0.2:0.5
+#spruce host:VERIFY_UNTIL {host_refs}/ds-main-multiplayer.png 12000 every=1500 threshold=12 region=0.28,0.64,0.44,0.10 :: sh {helpers}/keys.sh down:0.2:0
+#spruce host:TRM sh {helpers}/keys.sh a:0.25:0
+#spruce host:TRM sleep 2
+#spruce host:IF_SCREEN {host_refs}/ds-wireless-confirm.png threshold=12 region=0.29,0.83,0.18,0.10 :: sh {helpers}/keys.sh a:0.25:0
+#spruce host:TRM sleep 1
+#spruce host:IF_SCREEN {host_refs}/ds-wireless-confirm.png threshold=12 region=0.29,0.83,0.18,0.10 :: sh {helpers}/keys.sh a:0.25:0
+#spruce host:TRM sleep 1
+#spruce host:IF_SCREEN {host_refs}/ds-wireless-confirm.png threshold=12 region=0.29,0.83,0.18,0.10 :: sh {helpers}/keys.sh a:0.25:0
+#spruce host:TRM sleep 1
+#spruce host:IF_SCREEN {host_refs}/ds-main-single.png threshold=12 region=0.28,0.52,0.44,0.10 :: sh {helpers}/keys.sh down:0.2:0.8 a:0.25:0
+#spruce host:IF_SCREEN {host_refs}/ds-main-multiplayer.png threshold=12 region=0.28,0.64,0.44,0.10 :: sh {helpers}/keys.sh a:0.25:0
+#spruce host:VERIFY_WAIT {host_refs}/dsp-mk-groups.png 15000
+#spruce guest:VERIFY_WAIT {guest_refs}/ds-main-single.png 12000
+#spruce guest:TRM sh {helpers}/keys.sh b:0.2:0.5
+#spruce guest:VERIFY_UNTIL {guest_refs}/ds-main-multiplayer.png 12000 every=1500 threshold=12 region=0.28,0.64,0.44,0.10 :: sh {helpers}/keys.sh down:0.2:0
+#spruce guest:TRM sh {helpers}/keys.sh a:0.25:0
+#spruce guest:TRM sleep 2
+#spruce guest:IF_SCREEN {guest_refs}/ds-wireless-confirm.png threshold=12 region=0.29,0.83,0.18,0.10 :: sh {helpers}/keys.sh a:0.25:0
+#spruce guest:TRM sleep 1
+#spruce guest:IF_SCREEN {guest_refs}/ds-wireless-confirm.png threshold=12 region=0.29,0.83,0.18,0.10 :: sh {helpers}/keys.sh a:0.25:0
+#spruce guest:TRM sleep 1
+#spruce guest:IF_SCREEN {guest_refs}/ds-wireless-confirm.png threshold=12 region=0.29,0.83,0.18,0.10 :: sh {helpers}/keys.sh a:0.25:0
+#spruce guest:TRM sleep 1
+#spruce guest:IF_SCREEN {guest_refs}/ds-main-single.png threshold=12 region=0.28,0.52,0.44,0.10 :: sh {helpers}/keys.sh down:0.2:0.8 a:0.25:0
+#spruce guest:IF_SCREEN {guest_refs}/ds-main-multiplayer.png threshold=12 region=0.28,0.64,0.44,0.10 :: sh {helpers}/keys.sh a:0.25:0
+#spruce guest:VERIFY_WAIT {guest_refs}/dsp-mk-groups.png 15000
 
 # The host creates a Normal group.
 host:BTN UP

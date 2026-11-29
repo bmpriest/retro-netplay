@@ -7,7 +7,7 @@
   "repo_url": "https://github.com/bmpriest/retro-netplay",
   "release_filename": "NextUI-Netplay-Complete.zip",
   "changelog": {
-    "v1.2.0": "Internet play (beta): host a room, share its number and passkey. Rollback (experimental) for less input lag in shared-screen games. Input delay follows the Wi-Fi during play. Still plays with v1.1.0 devices; new features turn on when both have them.",
+    "v1.2.0": "Internet play (beta): host a room, share its number and passkey. Rollback (experimental) for less input lag in shared-screen games. Input delay follows the Wi-Fi during play.",
     "v1.1.0": "Added initial usb cable support. Best support for TrimUI Bricks. Also added explicit Game Gear Link support via GearSystem.",
     "v1.0.0": "First official release. Play together on NextUI or Spruce devices. Check github for previous version notes."
   },

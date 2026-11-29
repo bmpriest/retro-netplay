@@ -3332,9 +3332,16 @@ static bool file_contains(const char* path, const char* needle) {
 	return found;
 }
 
+/* A DSperate that can play a Netplay session: the LAN flags, and
+ * DS_LAN_TIMEOUT_MS, which arrived with Netplay's fixes (a guest that keeps
+ * trying until its host answers, the configurable MP wait, begin() for a
+ * transport attached while the radio is on, VCOUNT writes). Upstream has them
+ * from v3.5.0 (bmpriest/DSperate#47), which spruce ships; NextUI's DSP.pak
+ * carries them as patches 0101-0107 on v3.0.5. An older DSperate reads as
+ * present but not ready. */
 bool NS_dsperateLanAvailable(const char* path) {
 	return file_contains(path, "--lan-host") && file_contains(path, "--lan-join") &&
-	       file_contains(path, "--no-autoload");
+	       file_contains(path, "--no-autoload") && file_contains(path, "DS_LAN_TIMEOUT_MS");
 }
 
 /* A name a person would recognise: the setting; else what NextUI calls the
