@@ -417,6 +417,13 @@ void SL_attach(int fd) {
 	pthread_mutex_unlock(&sl.lock);
 }
 
+bool SL_isConnected(void) {
+	pthread_mutex_lock(&sl.lock);
+	bool up = sl.started && sl.run && sl.fd >= 0;
+	pthread_mutex_unlock(&sl.lock);
+	return up;
+}
+
 bool SL_sayLink(int fd) { return write_all(fd, SL_LINK_MAGIC, sizeof(SL_LINK_MAGIC) - 1); }
 
 bool SL_isLink(int fd, int timeout_ms) {

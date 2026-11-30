@@ -33,6 +33,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -266,6 +267,8 @@ int main(int argc, char** argv) {
 				int slot = -1;
 				for (int i = 0; i < MAX_CONN; i++) if (conns[i].fd < 0) { slot = i; break; }
 				if (slot < 0) { (void)!write(fd, "ERR full\n", 9); close(fd); continue; }
+				int nd = 1;
+				setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nd, sizeof(nd));
 				fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
 				Conn* c = &conns[slot];
 				memset(c, 0, sizeof(*c));

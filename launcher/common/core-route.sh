@@ -243,8 +243,11 @@ np_run_frontend() {
 			ARCHIVE_LOG="$LOG_BASENAME-$LOG_SEQUENCE.log"
 			LOG_SEQUENCE=$((LOG_SEQUENCE + 1))
 		done
-		STATUS_FILE="/tmp/netplay-frontend-status-$$"
-		if mkdir -p "$LOG_DIR" 2>/dev/null; then
+		FIFO="/tmp/netplay-frontend-log-$$"
+		rm -f "$FIFO"
+		if mkdir -p "$LOG_DIR" 2>/dev/null && mkfifo "$FIFO" 2>/dev/null; then
+			tee "$ARCHIVE_LOG" < "$FIFO" &
+			tee_pid=$!
 			{
 				echo "=== Netplay game process ==="
 				echo "time=$STAMP platform=$PLATFORM role=$ROLE session=$SESSION_ID pid=$$"
@@ -254,16 +257,12 @@ np_run_frontend() {
 				np_frontend "$@"
 				rc=$?
 				echo "=== process exited status=$rc ==="
-				printf '%s\n' "$rc" > "$STATUS_FILE"
-			} 2>&1 | tee "$ARCHIVE_LOG"
-			if [ -f "$STATUS_FILE" ]; then
-				read rc < "$STATUS_FILE"
-				rm -f "$STATUS_FILE"
-			else
-				rc=1
-			fi
+			} > "$FIFO" 2>&1
+			wait "$tee_pid" 2>/dev/null
+			rm -f "$FIFO"
 			return "$rc"
 		fi
+		rm -f "$FIFO"
 	fi
 	np_frontend "$@"
 }

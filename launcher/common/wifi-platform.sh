@@ -151,11 +151,8 @@ np_is_proc() {
 # which is right on exactly one of the five platforms.
 ###########################################################################
 
-np_ctrl_dir() {
-	if [ -n "${NP_CTRL_CACHE:-}" ]; then
-		printf '%s\n' "$NP_CTRL_CACHE"
-		return 0
-	fi
+np_ctrl_dir_resolve() {
+	[ -n "${NP_CTRL_CACHE:-}" ] && return 0
 	np_platform_profile
 	_ctrl=""
 	_conf=""
@@ -196,7 +193,11 @@ np_ctrl_dir() {
 	[ -n "$_ctrl" ] || _ctrl="$NP_CTRL"
 	[ -n "$_ctrl" ] || _ctrl=/var/run/wpa_supplicant
 	NP_CTRL_CACHE="$_ctrl"
-	printf '%s\n' "$_ctrl"
+}
+
+np_ctrl_dir() {
+	np_ctrl_dir_resolve
+	printf '%s\n' "$NP_CTRL_CACHE"
 }
 
 ###########################################################################
@@ -230,7 +231,8 @@ np_assoc_ssid_iw() {
 
 np_assoc_ssid_wpa() {
 	np_have wpa_cli || return 0
-	_st=$(wpa_cli -p "$(np_ctrl_dir)" -i "$NP_WIFI_IF" status 2>/dev/null)
+	np_ctrl_dir_resolve
+	_st=$(wpa_cli -p "$NP_CTRL_CACHE" -i "$NP_WIFI_IF" status 2>/dev/null)
 	# COMPLETED only. wpa_cli reports ASSOCIATED before the 4-way handshake
 	# finishes, and a DHCP request sent in that gap is dropped - the same trap
 	# the iw path documents and works around with a sleep.
@@ -248,7 +250,8 @@ np_assoc_ssid_wpa() {
 np_supplicant_reconfigure() {
 	np_have wpa_cli || return 1
 	np_platform_profile
-	wpa_cli -p "$(np_ctrl_dir)" -i "$NP_WIFI_IF" reconfigure >/dev/null 2>&1
+	np_ctrl_dir_resolve
+	wpa_cli -p "$NP_CTRL_CACHE" -i "$NP_WIFI_IF" reconfigure >/dev/null 2>&1
 }
 
 # Which association probe this device will actually use: iw, wpa_cli, or none.
@@ -387,8 +390,8 @@ np_is_spruce() {
 }
 
 np_spruce_cli() {
-	_sc_dir=$(np_ctrl_dir)
-	wpa_cli ${_sc_dir:+-p "$_sc_dir"} -i "$NP_WIFI_IF" "$@" 2>/dev/null
+	np_ctrl_dir_resolve
+	wpa_cli ${NP_CTRL_CACHE:+-p "$NP_CTRL_CACHE"} -i "$NP_WIFI_IF" "$@" 2>/dev/null
 }
 
 # Netplay's networks in the running supplicant, by id.

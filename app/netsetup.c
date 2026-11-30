@@ -2581,13 +2581,17 @@ int NS_runChecks(NS_Check* out, int max, NS_CheckResult* worst) {
 	 *    hook covers; with no binary there is nothing to cover. */
 	(void)line;
 	{
-		char ra[512], ra2[512];
-		snprintf(ra, sizeof(ra), "%s/RetroArch/ra64.universal", ns_sd);
-		snprintf(ra2, sizeof(ra2), "%s/RetroArch/ra64.h700", ns_sd);
-		bool ok = file_exists(ra) || file_exists(ra2);
+		static const char* const bins[] = {
+			"ra64.universal", "ra64.h700",
+			"ra32.universal", "ra32.h700", "ra32.a30", "ra32.mini",
+		};
+		bool ok = false;
+		for (size_t i = 0; i < sizeof(bins) / sizeof(bins[0]); i++) {
+			snprintf(path, sizeof(path), "%s/RetroArch/%s", ns_sd, bins[i]);
+			if (file_exists(path)) { ok = true; break; }
+		}
 		add(out, &n, max, ok ? NS_CHECK_OK : NS_CHECK_FAIL, "RetroArch",
-		    ok ? "64-bit RetroArch found" : "no 64-bit RetroArch");
-		(void)path;
+		    ok ? "RetroArch found" : "no supported RetroArch binary");
 	}
 #else
 	/* 1. Emu paks must invoke minarch.elf unqualified, or our PATH shim is
@@ -3095,9 +3099,11 @@ int NS_guestAgentRun(void) {
 		/* Ask as well as listen: in power save we are awake just after we
 		 * send, so the host's answer arrives where its pushed notice, sent
 		 * while we dozed, was lost behind an H700's AP. Nobody answers until
-		 * the host is ending the session. */
-		sendto(fd, session_end_poll, sizeof(session_end_poll) - 1, 0,
-		       (struct sockaddr*)&host_addr, sizeof(host_addr));
+		 * the host is ending the session. When the TCP session link is up,
+		 * the host delivers END over the link instead, so skip the UDP poll. */
+		if (!SL_isConnected())
+			sendto(fd, session_end_poll, sizeof(session_end_poll) - 1, 0,
+			       (struct sockaddr*)&host_addr, sizeof(host_addr));
 		struct pollfd p[2] = { { .fd = fd, .events = POLLIN }, { .fd = invites, .events = POLLIN } };
 		int ready = poll(p, invites >= 0 ? 2 : 1, 1000);
 		if (!NS_isArmed()) { ns_log("guest agent: session ended here - exiting\n"); break; }
@@ -3974,8 +3980,13 @@ void NS_discoverStart(void) {
 }
 
 int NS_discoverTick(NS_Peer* peers, int max) {
+	static NS_Peer list[NS_MAX_PEERS];
 	static int count = 0;
-	if (discover_fd < 0) return count;
+	if (discover_fd < 0) {
+		int out = count < max ? count : max;
+		if (peers && out > 0) memcpy(peers, list, (size_t)out * sizeof(*peers));
+		return out;
+	}
 	if (peers == NULL) { count = 0; return 0; }
 
 	NS_Announce3 a3;
@@ -4002,64 +4013,66 @@ int NS_discoverTick(NS_Peer* peers, int max) {
 
 		int known = -1;
 		for (int i = 0; i < count; i++)
-			if (!strcmp(peers[i].ip, ip)) { known = i; break; }
+			if (!strcmp(list[i].ip, ip)) { known = i; break; }
 		/* A version 2 or 3 packet completes the entry its version 1 twin made. */
-		if (known >= 0) gettimeofday(&peers[known].seen, NULL);
-		if (known >= 0 && v3) peers[known].features = ntohl(a3.features);
+		if (known >= 0) gettimeofday(&list[known].seen, NULL);
+		if (known >= 0 && v3) list[known].features = ntohl(a3.features);
 		if (known >= 0 && v2) {
 			if (cable) {
-				peers[known].cable = true;
-				peers[known].hotspot = false;
+				list[known].cable = true;
+				list[known].hotspot = false;
 			}
-			peers[known].protocol = ntohl(a2.protocol) == NS_PROTO_RETROARCH
-			                      ? NS_PROTO_RETROARCH : NS_PROTO_LINKPLAY;
+			list[known].protocol = ntohl(a2.protocol) == NS_PROTO_RETROARCH
+			                     ? NS_PROTO_RETROARCH : NS_PROTO_LINKPLAY;
 			a2.nick[sizeof(a2.nick) - 1] = '\0';
-			snprintf(peers[known].nick, sizeof(peers[known].nick), "%s", a2.nick);
-			NS_sanitizeNickname(peers[known].nick);
+			snprintf(list[known].nick, sizeof(list[known].nick), "%s", a2.nick);
+			NS_sanitizeNickname(list[known].nick);
 		}
-		if (known >= 0 || count >= max) continue;
-		memset(&peers[count], 0, sizeof(peers[count]));
-		if (v3) peers[count].features = ntohl(a3.features);
+		if (known >= 0 || count >= NS_MAX_PEERS) continue;
+		memset(&list[count], 0, sizeof(list[count]));
+		if (v3) list[count].features = ntohl(a3.features);
 		if (v2) {
-			peers[count].protocol = ntohl(a2.protocol) == NS_PROTO_RETROARCH
-			                      ? NS_PROTO_RETROARCH : NS_PROTO_LINKPLAY;
+			list[count].protocol = ntohl(a2.protocol) == NS_PROTO_RETROARCH
+			                     ? NS_PROTO_RETROARCH : NS_PROTO_LINKPLAY;
 			a2.nick[sizeof(a2.nick) - 1] = '\0';
-			snprintf(peers[count].nick, sizeof(peers[count].nick), "%s", a2.nick);
-			NS_sanitizeNickname(peers[count].nick);
+			snprintf(list[count].nick, sizeof(list[count].nick), "%s", a2.nick);
+			NS_sanitizeNickname(list[count].nick);
 		}
-		peers[count].cable = cable;
+		list[count].cable = cable;
 
-		snprintf(peers[count].ip, NS_IP_LEN, "%s", ip);
+		snprintf(list[count].ip, NS_IP_LEN, "%s", ip);
 		a.platform[sizeof(a.platform) - 1] = '\0';
-		snprintf(peers[count].platform, sizeof(peers[count].platform), "%s", a.platform);
-		peers[count].mode = (ntohl(a.mode) == NS_MODE_LINK) ? NS_MODE_LINK : NS_MODE_NETPLAY;
-		peers[count].hotspot = ntohl(a.hotspot) != 0;
-		if (cable) peers[count].hotspot = false;
+		snprintf(list[count].platform, sizeof(list[count].platform), "%s", a.platform);
+		list[count].mode = (ntohl(a.mode) == NS_MODE_LINK) ? NS_MODE_LINK : NS_MODE_NETPLAY;
+		list[count].hotspot = ntohl(a.hotspot) != 0;
+		if (cable) list[count].hotspot = false;
 		a.ssid[sizeof(a.ssid) - 1] = '\0';
 		a.psk[sizeof(a.psk) - 1]   = '\0';
 		/* A forged or malformed network is not offered; the peer still is. */
-		if (peers[count].hotspot &&
+		if (list[count].hotspot &&
 		    (!NS_validAdhocSsid(a.ssid) || !NS_validAdhocPsk(a.psk))) {
-			peers[count].hotspot = false;
+			list[count].hotspot = false;
 			a.ssid[0] = a.psk[0] = '\0';
 		}
-		snprintf(peers[count].ssid, NS_SSID_LEN, "%s", a.ssid);
-		snprintf(peers[count].psk,  NS_PSK_LEN,  "%s", a.psk);
-		gettimeofday(&peers[count].seen, NULL);
+		snprintf(list[count].ssid, NS_SSID_LEN, "%s", a.ssid);
+		snprintf(list[count].psk,  NS_PSK_LEN,  "%s", a.psk);
+		gettimeofday(&list[count].seen, NULL);
 		count++;
 	}
 	/* Drop hosts that have stopped announcing, keeping the rest in order. */
 	int kept = 0;
 	for (int i = 0; i < count; i++) {
-		if (ms_since(&peers[i].seen) > PEER_EXPIRE_MS) {
-			ns_log("discovery: %s stopped announcing; dropped\n", peers[i].ip);
+		if (ms_since(&list[i].seen) > PEER_EXPIRE_MS) {
+			ns_log("discovery: %s stopped announcing; dropped\n", list[i].ip);
 			continue;
 		}
-		if (kept != i) peers[kept] = peers[i];
+		if (kept != i) list[kept] = list[i];
 		kept++;
 	}
 	count = kept;
-	return count;
+	int out = count < max ? count : max;
+	if (out > 0) memcpy(peers, list, (size_t)out * sizeof(*peers));
+	return out;
 }
 
 void NS_discoverStop(void) {

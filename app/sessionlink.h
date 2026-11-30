@@ -65,6 +65,9 @@ void SL_stop(void);
  * then calls Inet_disconnect. */
 void SL_attach(int fd);
 
+/* True while the session link stream is attached and up. */
+bool SL_isConnected(void);
+
 /* Guest: announce a link on a freshly connected stream. Host: true when the
  * stream is a link (its magic is consumed), false for an arming exchange
  * (nothing consumed). */
