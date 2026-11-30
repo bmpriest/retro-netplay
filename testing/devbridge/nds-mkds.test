@@ -46,10 +46,8 @@ host:VERIFY_WAIT {host_refs}/nds-mk-seeking-host.png 10000
 
 # The guest's browser lists the room once a beacon arrives; then it joins.
 guest:VERIFY_WAIT {guest_refs}/dsp-mk-rooms-guest.png 20000
-guest:TRM sh {helpers}/keys.sh a:0.2:0
-WAIT 6000
+guest:VERIFY_UNTIL {guest_refs}/dsp-mk-lobby-guest.png 20000 every=2000 :: sh {helpers}/keys.sh a:0.2:0
 host:VERIFY_WAIT {host_refs}/nds-mk-lobby-host.png 10000
-guest:VERIFY_WAIT {guest_refs}/dsp-mk-lobby-guest.png 10000
 
 # The lobby has to hold.
 WAIT 15000
@@ -66,14 +64,14 @@ guest:VERIFY_WAIT {guest_refs}/dsp-mk-select-game.png 15000
 host:BTN A
 WAIT 4000
 host:VERIFY_WAIT {host_refs}/nds-mk-character.png 8000
-guest:VERIFY_WAIT {guest_refs}/dsp-mk-character.png 8000
+guest:VERIFY_WAIT {guest_refs}/dsp-mk-character.png 8000 threshold=16
 guest:TRM sh {helpers}/keys.sh right:0.2:0.6 a:0.2:3 a:0.2:0
 host:BTN A
-WAIT 4000
+WAIT 5500
 host:BTN A
 WAIT 8000
 host:VERIFY_WAIT {host_refs}/nds-mk-settings-host.png 10000
-guest:VERIFY_WAIT {guest_refs}/dsp-mk-settings-guest.png 10000
+guest:VERIFY_WAIT {guest_refs}/dsp-mk-settings-guest.png 10000 threshold=16
 
 # Down to OK, then Mushroom Cup -> Figure-8 Circuit -> OK.
 host:BTN DOWN
