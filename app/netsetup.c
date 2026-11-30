@@ -972,6 +972,11 @@ static void system_core_path(const char* core, char* out, int len) {
 		snprintf(out, len, "%s/RetroArch/.retroarch/cores/%s_libretro.so", ns_sd, core);
 	else
 		snprintf(out, len, "%s/RetroArch/.retroarch/cores64/%s_libretro.so", ns_sd, core);
+#ifdef NETPLAY_ONION
+	/* The negotiated mGBA engine can use the bundled base core on Onion. */
+	if (!strcmp(core, "mgba") && !file_exists(out))
+		snprintf(out, len, "%s/cores/override/%s/mgba_libretro.so", ns_pak, shared_platform());
+#endif
 #else
 	snprintf(out, len, "%s/.system/%s/cores/%s_libretro.so", ns_sd, ns_platform, core);
 #endif

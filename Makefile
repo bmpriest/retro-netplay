@@ -1,5 +1,5 @@
 .PHONY: corecmp cores-gearsystem cores-tgbdual cores-dsp-spruce app-spruce dist-spruce udhcpd check-udhcpd cores-dsp check-dsp cores-nds check-nds drastic-radio dist dist-base dist-compatibility dist-full shim cores core-sources compatibility compatibility-sources compatibility-armv7 compatibility-aarch64 compatibility-spruce32 compatibility-spruce32-sources check-compatibility check-netplay-cores cores-gambatte cores-gambatte-dual cores-gpsp cores-mgba cores-mgba-dual mgba-pak gblc-pak app test test-gambatte-dual clean help nds-pak nds-wifi-hooks nds-wifi-paks nds-wifi-a30-pak varnish check-varnish
-.PHONY: dist-complete rollback-sources rollback-cores app-onion dist-onion check-onion-app
+.PHONY: dist-complete rollback-sources rollback-cores app-onion dist-onion check-onion-app check-onion-cores
 
 PAK        := Netplay.pak
 BASE_ARCHIVE   := dist/Netplay.pak.zip
@@ -782,11 +782,15 @@ check-spruce-app-%:
 
 ONION_STAGE   := dist/stage-onion
 ONION_ARCHIVE := dist/Onion-Netplay.zip
+ONION_OVERRIDE_CORES := $(addprefix dist/cores/my282/,$(addsuffix _libretro.so,gambatte gpsp mgba)) \
+                       $(addprefix dist/cores-experimental/my282/,$(addsuffix _libretro.so,gambatte_dual mgba_dual)) \
+                       $(GEARSYSTEM_LINK_CORE32) $(TGBDUAL_CORE32)
+ONION_COMPAT_CORES := $(addprefix dist/compatibility/armv7/,$(addsuffix _libretro.so,$(COMPAT_CORES)))
 # The Miyoo-UI checkout (widgets branch); app/onion finds one beside my-paks
 # when this is empty.
 MUI_DIR ?=
 
-app-onion:
+app-onion: stamp-commit
 	@echo "== app onion my285 (engine)"
 	@$(MAKE) -s -C "$(BUILDER)" build PLATFORM=my282 PROJECT="$$PWD" \
 		CMD='sh -c "cd app && make PLATFORM=my282 SPRUCE_RUNTIME_PLATFORM=my285 FIRMWARE=onion NEXTUI=/opt/nextui-src"'
@@ -794,7 +798,7 @@ app-onion:
 	@$(MAKE) -s -C app/onion $(if $(MUI_DIR),MUI_DIR=$(MUI_DIR))
 	@ls -la bin/onion/my285/ | awk 'NR > 3 {printf "   %-46s %s bytes\n", "bin/onion/my285/" $$NF, $$5}'
 
-dist-onion: check-shim-my282 check-onion-app
+dist-onion: check-shim-my282 check-onion-app check-onion-cores
 	@rm -rf "$(ONION_STAGE)" "$(ONION_ARCHIVE)"
 	@D="$(ONION_STAGE)/App/Netplay"; mkdir -p "$$D/backup" && \
 	launcher/flatten.sh onion "$$D/launcher" && \
@@ -811,21 +815,18 @@ dist-onion: check-shim-my282 check-onion-app
 	cp bin/onion/my285/netplay.elf bin/onion/my285/netplay-broker.elf \
 	   bin/onion/my285/netplay-wifips.elf bin/onion/my285/netplay-ui "$$D/bin/my285/" && \
 	cp bin/my282/netplay_shim.so "$$D/bin/my282/" && \
-	for c in dist/cores/my282/gambatte_libretro.so dist/cores/my282/gpsp_libretro.so \
-	         dist/cores-experimental/my282/gambatte_dual_libretro.so $(GEARSYSTEM_LINK_CORE32) $(TGBDUAL_CORE32); do \
-		if [ -f "$$c" ]; then cp "$$c" "$$D/cores/override/my282/"; \
-		else echo "   (no $$c: that engine falls back to Onion's own core)"; fi; \
-	done && \
-	if [ -d dist/compatibility/armv7 ]; then \
-		mkdir -p "$$D/cores/compatibility" && \
-		cp -R dist/compatibility/armv7 "$$D/cores/compatibility/" && \
-		cp cores/compatibility-platforms.txt "$$D/cores/compatibility/PLATFORMS.txt"; \
-	else \
-		echo "   (no dist/compatibility/armv7 - run 'make compatibility': Onion's own cores never match a peer's)"; \
-	fi && \
+	cp $(ONION_OVERRIDE_CORES) "$$D/cores/override/my282/" && \
+	mkdir -p "$$D/cores/compatibility/armv7" && \
+	cp $(ONION_COMPAT_CORES) "$$D/cores/compatibility/armv7/" && \
+	cp cores/compatibility-platforms.txt "$$D/cores/compatibility/PLATFORMS.txt" && \
 	chmod 755 "$$D/launch.sh" "$$D/launcher"/* && find "$$D/bin" -type f -exec chmod 755 {} +
 	@cd "$(ONION_STAGE)" && zip -q -r "$(abspath $(ONION_ARCHIVE))" App -x '*/.DS_Store'
 	@du -h "$(ONION_ARCHIVE)"
+
+check-onion-cores:
+	@for core in $(ONION_OVERRIDE_CORES) $(ONION_COMPAT_CORES); do \
+		test -s "$$core" || { echo "missing Onion core $$core - see docs/release.md" >&2; exit 1; }; \
+	done
 
 check-onion-app:
 	@for f in netplay.elf netplay-broker.elf netplay-wifips.elf netplay-ui; do \

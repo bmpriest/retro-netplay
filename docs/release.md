@@ -6,6 +6,7 @@
 | --- | --- | --- |
 | NextUI-Netplay-Complete.zip | SD `Tools/<PLATFORM>/Netplay.pak/` (pak at the zip root, as the Pak Store installs it) | Netplay.pak/ |
 | Spruce-Netplay-Complete.zip | SD root | App/Netplay/ |
+| Onion-Netplay.zip | SD root | App/Netplay/ |
 
 NextUI includes all five platform builds, Varnish on its supported platforms,
 ordinary Gambatte/gpSP, both paired cores where built, MGBA.pak, DSP.pak, the
@@ -57,6 +58,24 @@ Use a clean checkout or record the final commit; packaging does not publish a
 GitHub release. The final source commit includes the reviewed UI and harness
 changes. Historical test reports must retain their original results and
 measurement limitations.
+
+### Onion and RedOnion
+
+Build from a clean checkout with Miyoo-UI available (set `MUI_DIR` if needed).
+Onion uses the `my285` app and the `my282` ARMv7 shim and cores.
+
+```sh
+make app-onion shim PLATFORMS=my282
+make compatibility-sources
+make cores-gambatte PLATFORMS="my282 tg5040"
+make cores-gpsp cores-gambatte-dual cores-mgba cores-mgba-dual PLATFORMS=my282
+make cores-gearsystem cores-tgbdual compatibility-armv7
+make dist-onion
+```
+
+`dist-onion` requires the ordinary and paired Gambatte and mGBA builds, gpSP,
+Gearsystem Link, TGB Dual and all seven shared-revision ARMv7 compatibility
+cores. The archive places the cores under `App/Netplay/cores/`.
 
 ## Runtime requirements and scope
 
