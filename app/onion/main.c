@@ -7,10 +7,6 @@
  * launch.sh sets the environment netplay.elf expects (PLATFORM, NETPLAY_PAK,
  * NETPLAY_STATE, HOME, ...) and runs this from the app's folder, where
  * res/fonts holds Miyoo-UI's fonts.
- *
- * Scope so far: Host over Wi-Fi, Join (discovery on the current network),
- * the session's status and end, and Configuration (nickname, settings, debug,
- * turn off). No invitations, internet rooms, ad hoc or core lists yet.
  */
 
 #include <dlfcn.h>
@@ -54,6 +50,7 @@ static char engine[512];
  * (launch.sh's log). */
 static int run_ctl(char *const args[], char *out, size_t n)
 {
+    out[0] = '\0';
     char *argv[16];
     int argc = 0;
     argv[argc++] = engine;
@@ -179,14 +176,14 @@ typedef struct {
     char *out;
     size_t n;
     int rc;
-    volatile bool done;
+    bool done;
 } Job;
 
 static void *job_run(void *arg)
 {
     Job *job = arg;
     job->rc = run_ctl(job->args, job->out, job->n);
-    job->done = true;
+    __atomic_store_n(&job->done, true, __ATOMIC_RELEASE);
     return NULL;
 }
 
@@ -200,7 +197,7 @@ static bool working(const char *title, const char *text, char *const args[], cha
         job_run(&job);
     } else {
         int frame = 0;
-        while (!job.done) {
+        while (!__atomic_load_n(&job.done, __ATOMIC_ACQUIRE)) {
             chrome_draw(&gfx, icons, title, NULL, "Please wait");
             busy_draw(&gfx, SCREEN_W / 2, SCREEN_H / 2 - 30, frame++, text);
             gfx_present(&gfx);
@@ -294,6 +291,138 @@ static bool keyboard(const char *title, const char *initial, char *out, size_t n
     return true;
 }
 
+/* ------------------------------------------------------------ Internet play */
+
+enum { ROOM_DIGITS = 4, PASSKEY_BUTTONS = 8 };
+
+static const char *passkey_hint(char symbol)
+{
+    switch (symbol) {
+    case 'U': return "{UP}";
+    case 'D': return "{DOWN}";
+    case 'L': return "{LEFT}";
+    case 'R': return "{RIGHT}";
+    case 'A': return "{A}";
+    case 'B': return "{B}";
+    case 'X': return "{X}";
+    case 'Y': return "{Y}";
+    default: return "_";
+    }
+}
+
+static void draw_room_code(const char *room, const char *passkey, int digit, int entered)
+{
+    SDL_Rect area = chrome_content();
+    int center = area.x + area.w / 2;
+    int y = area.y + 56;
+    gfx_text(&gfx, gfx.font_small, "Room", center, y, C_DIM, 0, ALIGN_CENTER);
+    for (int i = 0; i < ROOM_DIGITS; i++) {
+        char number[2] = {room[i], '\0'};
+        gfx_text(&gfx, gfx.font_big, number, center + (2 * i - 3) * 20, y + 26,
+                 digit == i ? C_ACCENT : C_WHITE, 0, ALIGN_CENTER);
+    }
+    y += 114;
+    gfx_text(&gfx, gfx.font_small, "Passkey", center, y, C_DIM, 0, ALIGN_CENTER);
+    for (int i = 0; i < PASSKEY_BUTTONS; i++)
+        glyph_hint(&gfx, gfx.font, icons, passkey_hint(i < entered ? passkey[i] : '\0'),
+                   center + (2 * i - 7) * 22, y + 32, C_WHITE);
+    if (digit < 0 && entered < PASSKEY_BUTTONS) {
+        SDL_Rect marker = {center + (2 * entered - 7) * 22 - 12, y + 68, 24, 3};
+        gfx_fill(&gfx, &marker, C_ACCENT);
+    }
+}
+
+static bool room_code(const char *out, char *room, char *passkey)
+{
+    field(out, "inet_room", room, ROOM_DIGITS + 1);
+    field(out, "inet_passkey", passkey, PASSKEY_BUTTONS + 1);
+    return strlen(room) == ROOM_DIGITS && strspn(room, "0123456789") == ROOM_DIGITS &&
+           strlen(passkey) == PASSKEY_BUTTONS && strspn(passkey, "UDLRABXY") == PASSKEY_BUTTONS;
+}
+
+static void show_room(void)
+{
+    char room[ROOM_DIGITS + 1], passkey[PASSKEY_BUTTONS + 1];
+    char out[OUT_MAX];
+    char *const args[] = {"status", NULL};
+    for (;;) {
+        if (!ask(args, out, sizeof out) || !field_on(out, "armed") ||
+            !room_code(out, room, passkey)) {
+            message("Internet Room", "This room is no longer available.");
+            return;
+        }
+        char link[24];
+        field(out, "link", link, sizeof link);
+        const char *detail = !strcmp(link, "connected")
+            ? "Guest connected. Open the same game on both devices."
+            : "Share this code with the other player.";
+        chrome_draw(&gfx, icons, "Internet Room", NULL, "{B} Back");
+        draw_room_code(room, passkey, -1, PASSKEY_BUTTONS);
+        SDL_Rect area = chrome_content();
+        gfx_text(&gfx, gfx.font, detail, area.x + area.w / 2, area.y + 284,
+                 C_WHITE, area.w - 30, ALIGN_CENTER);
+        gfx_present(&gfx);
+        Button button = input_wait(1500, &quit_app);
+        if (button == BTN_MENU) quit_app = true;
+        if (quit_app || button == BTN_B) return;
+    }
+}
+
+static void join_internet(void)
+{
+    char room[ROOM_DIGITS + 1] = "0000", passkey[PASSKEY_BUTTONS + 1] = "";
+    char out[OUT_MAX];
+    int digit = 0, entered = 0;
+    int repeat_delay, repeat_interval;
+    SDL_GetKeyRepeat(&repeat_delay, &repeat_interval);
+    SDL_EnableKeyRepeat(0, 0);
+    while (!quit_app) {
+        chrome_draw(&gfx, icons, "Join over Internet", NULL,
+                    digit >= 0 ? "{DPAD} Edit room   {A} Passkey   {B} Back"
+                               : "{L1} Delete   START Cancel");
+        draw_room_code(room, passkey, digit, entered);
+        SDL_Rect area = chrome_content();
+        gfx_text(&gfx, gfx.font, digit >= 0 ? "Enter the four digits shown by the host."
+                                           : "Press the eight buttons shown by the host.",
+                 area.x + area.w / 2, area.y + 284, C_WHITE, area.w - 30, ALIGN_CENTER);
+        gfx_present(&gfx);
+        Button button = input_wait(-1, &quit_app);
+        if (button == BTN_MENU) quit_app = true;
+        if (quit_app || button == BTN_START) break;
+        if (digit >= 0) {
+            if (button == BTN_B) break;
+            if (button == BTN_LEFT) digit = (digit + ROOM_DIGITS - 1) % ROOM_DIGITS;
+            if (button == BTN_RIGHT) digit = (digit + 1) % ROOM_DIGITS;
+            if (button == BTN_UP) room[digit] = '0' + (room[digit] - '0' + 1) % 10;
+            if (button == BTN_DOWN) room[digit] = '0' + (room[digit] - '0' + 9) % 10;
+            if (button == BTN_A) digit = -1;
+            continue;
+        }
+        if (button == BTN_L1) {
+            if (entered > 0) passkey[--entered] = '\0';
+            else digit = 0;
+            continue;
+        }
+        /* Miyoo-UI orders its first eight buttons U D L R A B X Y. */
+        if (button < BTN_UP || button > BTN_Y) continue;
+        passkey[entered++] = "UDLRABXY"[button - BTN_UP];
+        if (entered < PASSKEY_BUTTONS) continue;
+
+        char *const args[] = {"join", "internet", room, passkey, NULL};
+        if (working("Join over Internet", "Finding the room and checking cores", args, out, sizeof out)) {
+            message("Join over Internet", "Joined. Open the same game as the host.");
+            break;
+        }
+        char why[FIELD_MAX];
+        error_text(out, why, sizeof why);
+        message("Join over Internet", why);
+        if (!strncmp(why, "No host is waiting", sizeof("No host is waiting") - 1)) digit = 0;
+        entered = 0;
+        passkey[0] = '\0';
+    }
+    SDL_EnableKeyRepeat(repeat_delay, repeat_interval);
+}
+
 /* ------------------------------------------------------------ host / join */
 
 /* Ad hoc: this device makes the network, so the other player needs no router.
@@ -303,17 +432,22 @@ static void host(void)
     static char st[OUT_MAX];
     char *const sargs[] = {"status", NULL};
     ask(sargs, st, sizeof st);
-    bool adhoc = false;
-    if (field_on(st, "can_host_adhoc")) {
-        static ListRow rows[4];
-        List list;
-        list_init(&list, rows, 4);
-        list_add(&list, 1, "This Wi-Fi network", NULL, "Both players on the same router");
-        list_add(&list, 2, "Ad hoc network", NULL, "This device makes the network: no router needed");
-        int id = menu("Host", NULL, &list, "{A} Select    {B} Back", BTN_NONE, 0);
-        if (id < 0) return;
-        adhoc = id == 2;
+    enum { HOST_WIFI = 1, HOST_ADHOC, HOST_INTERNET };
+    ListRow rows[3];
+    List list;
+    list_init(&list, rows, 3);
+    list_add(&list, HOST_WIFI, "This Wi-Fi network", NULL, "Both players on the same router");
+    if (field_on(st, "can_host_adhoc"))
+        list_add(&list, HOST_ADHOC, "Ad hoc network", NULL, "This device makes the network");
+    list_add(&list, HOST_INTERNET, "Host over Internet", "Beta", "Share a room and passkey");
+    int id = menu("Host", NULL, &list, "{A} Select    {B} Back", BTN_NONE, 0);
+    if (id < 0) return;
+    if (id == HOST_INTERNET) {
+        char *const args[] = {"host", "internet", NULL};
+        if (attempt("Host over Internet", "Opening an Internet room", args)) show_room();
+        return;
     }
+    bool adhoc = id == HOST_ADHOC;
     char *const args[] = {"host", adhoc ? "adhoc" : "wifi", NULL};
     if (!attempt("Host", adhoc ? "Starting the ad hoc network and the session"
                                : "Checking and starting the session", args))
@@ -356,7 +490,7 @@ static int parse_peers(char *out, Peer *peers, int max)
     return n;
 }
 
-static void join(void)
+static void join_lan(void)
 {
     static char out[OUT_MAX];
     static Peer peers[ROWS_MAX];
@@ -401,10 +535,179 @@ static void join(void)
     }
 }
 
+static void join(void)
+{
+    enum { JOIN_FIND = 1, JOIN_INTERNET };
+    ListRow rows[2];
+    List list;
+    list_init(&list, rows, 2);
+    list_add(&list, JOIN_FIND, "Find nearby hosts", NULL, "Shared Wi-Fi and ad hoc");
+    list_add(&list, JOIN_INTERNET, "Join over Internet", "Beta", "Enter the host's room and passkey");
+    int id = menu("Join", NULL, &list, "{A} Select    {B} Back", BTN_NONE, 0);
+    if (id == JOIN_FIND) join_lan();
+    if (id == JOIN_INTERNET) join_internet();
+}
+
+/* ------------------------------------------------------------ cores */
+
+typedef struct {
+    const char *key, *label;
+    const char *values[7];
+    const char *labels[7];
+    const char *system;
+} CoreOption;
+
+static const CoreOption gpsp_options[] = {
+    {"gpsp_serial", "Link type", {"auto", "rfu", "mul_poke", "mul_aw1", NULL},
+     {"Automatic", "Wireless Adapter", "Pokémon Gen III cable", "Advance Wars cable"}, NULL},
+};
+
+static const CoreOption armgba_options[] = {
+    {"armgba_link_players", "Number of players", {"2", "3", "4", NULL}, {"2", "3", "4"}, NULL},
+    {"armgba_link_port", "Link port", {"cable", "wireless", NULL}, {"Cable", "Wireless Adapter"}, "GBA"},
+    {"armgba_gb_link_port", "Link port", {"cable", "adapter", NULL}, {"Cable", "Four Player Adapter"}, "GB"},
+    {"armgba_gb_link_timing", "Link timing", {"standard", "exact", NULL}, {"Standard", "Exact"}, "GB"},
+    {"armgba_gb_model", "Game Boy model", {"Auto", "Game Boy", "Game Boy Pocket", "Game Boy Color",
+                                          "Game Boy Advance", NULL},
+     {"Auto", "Game Boy", "Game Boy Pocket", "Game Boy Color", "Game Boy Advance"}, "GB"},
+};
+
+static int option_index(const CoreOption *option, const char *out)
+{
+    char value[FIELD_MAX];
+    field(out, option->key, value, sizeof value);
+    for (int i = 0; option->values[i]; i++)
+        if (!strcmp(option->values[i], value)) return i;
+    return 0;
+}
+
+static bool core_options(const char *system, const char *core, const char *label, const char *out)
+{
+    const CoreOption *options;
+    int count;
+    if (!strcmp(core, "gpsp")) {
+        options = gpsp_options;
+        count = sizeof gpsp_options / sizeof *gpsp_options;
+    } else if (!strcmp(core, "armgba")) {
+        options = armgba_options;
+        count = sizeof armgba_options / sizeof *armgba_options;
+    } else {
+        return false;
+    }
+
+    ListRow rows[4];
+    List list;
+    list_init(&list, rows, 4);
+    for (int i = 0; i < count; i++) {
+        const CoreOption *option = &options[i];
+        if (option->system && strcmp(option->system, system)) continue;
+        list_add(&list, i, option->label, option->labels[option_index(option, out)], NULL);
+    }
+    int id = menu(label, NULL, &list, "{A} Change    {B} Back", BTN_NONE, 0);
+    if (id < 0) return false;
+
+    const CoreOption *option = &options[id];
+    ListRow value_rows[6];
+    list_init(&list, value_rows, 6);
+    for (int i = 0; option->values[i]; i++)
+        list_add(&list, i, option->labels[i], NULL, NULL);
+    list_select_id(&list, option_index(option, out));
+    int value = menu(option->label, NULL, &list, "{A} Save    {B} Back", BTN_NONE, 0);
+    if (value < 0) return false;
+    char *const args[] = {"core-option", (char *)option->key, (char *)option->values[value], NULL};
+    return attempt(label, "Saving link option", args);
+}
+
+static const char *core_state_label(const char *state)
+{
+    if (!strcmp(state, "dual") || !strcmp(state, "paired")) return "Paired";
+    if (!strcmp(state, "link")) return "Link";
+    if (!strcmp(state, "ready")) return "Ready";
+    if (!strcmp(state, "available")) return "Available";
+    if (!strcmp(state, "unsupported")) return "Unsupported";
+    return "Installed";
+}
+
+static const char *core_system_label(const char *tag)
+{
+    static const struct { const char *tag, *label; } labels[] = {
+        {"GB", "Game Boy / Game Boy Color"}, {"GBA", "Game Boy Advance"},
+        {"GG", "Game Gear"}, {"NDS", "Nintendo DS"}, {"FC", "NES"},
+        {"SFC", "SNES"}, {"MD", "Genesis / Mega Drive"}, {"SEGACD", "Sega CD / 32X"},
+        {"SMS", "Master System"}, {"PS", "PlayStation"},
+    };
+    for (size_t i = 0; i < sizeof labels / sizeof *labels; i++)
+        if (!strcmp(labels[i].tag, tag)) return labels[i].label;
+    return tag;
+}
+
+static void cores(void)
+{
+    static char out[OUT_MAX], data[OUT_MAX];
+    static ListRow rows[ROWS_MAX * 2];
+    struct { char *system, *core, *label, *state; bool more; } items[ROWS_MAX];
+    char *const args[] = {"cores", NULL};
+    int keep = 0;
+    bool refresh = true;
+    while (!quit_app) {
+        if (refresh && !working("Cores", "Checking cores", args, out, sizeof out)) {
+            char why[FIELD_MAX];
+            error_text(out, why, sizeof why);
+            message("Cores", why);
+            return;
+        }
+        strcpy(data, out);
+        List list;
+        list_init(&list, rows, ROWS_MAX * 2);
+        const char *last = "";
+        int n = 0;
+        char *save;
+        for (char *line = strtok_r(data, "\n", &save); line && n < ROWS_MAX;
+             line = strtok_r(NULL, "\n", &save)) {
+            if (strncmp(line, "core_engine\t", 12)) continue;
+            char *fields[5], *next = line + 12;
+            int count = 0;
+            while (count < 5 && next) fields[count++] = strsep(&next, "\t");
+            if (count != 5 || next || !strcmp(fields[3], "absent") ||
+                !strcmp(fields[3], "unavailable")) continue;
+            if (strcmp(last, fields[0])) {
+                list_add_heading(&list, core_system_label(fields[0]));
+                last = fields[0];
+            }
+            bool more = !strcmp(fields[4], "1");
+            ListRow *row = list_add(&list, n, fields[2], core_state_label(fields[3]),
+                                    more ? "Link options" : NULL);
+            if (!row) break;
+            items[n].state = fields[3];
+            items[n].system = fields[0];
+            items[n].core = fields[1];
+            items[n].label = fields[2];
+            items[n++].more = more;
+        }
+        if (!n) {
+            message("Cores", "No supported cores were found.");
+            return;
+        }
+        list_select_id(&list, keep);
+        int id = menu("Cores", NULL, &list, "{A} Options    {B} Back", BTN_NONE, 0);
+        if (id < 0) return;
+        keep = id;
+        if (items[id].more) {
+            refresh = core_options(items[id].system, items[id].core, items[id].label, out);
+        } else {
+            char detail[FIELD_MAX];
+            snprintf(detail, sizeof detail, "%s - %s.\n\nNetplay chooses the core when you connect.",
+                     core_system_label(items[id].system), core_state_label(items[id].state));
+            message(items[id].label, detail);
+            refresh = false;
+        }
+    }
+}
+
 /* ------------------------------------------------------------ configuration */
 
 enum {
-    SET_PROTOCOL = 1, SET_HYBRID, SET_COMPAT, SET_POWERSAVE,
+    SET_PROTOCOL = 1, SET_HYBRID, SET_COMPAT, SET_POWERSAVE, SET_ROLLBACK,
 };
 
 static void settings(void)
@@ -431,6 +734,8 @@ static void settings(void)
                  "Use matched cores when builds differ");
         list_add(&list, SET_POWERSAVE, "Disable Wi-Fi power saving",
                  field_on(out, "disable_powersave") ? "On" : "Off", "May improve connection timing");
+        list_add(&list, SET_ROLLBACK, "Rollback", field_on(out, "rollback") ? "On" : "Off",
+                 "Experimental: applies when you host the next session");
         list_select_id(&list, keep);
         int id = menu("Settings", NULL, &list, "{A} Change    {B} Back", BTN_NONE, 0);
         if (id < 0) return;
@@ -445,6 +750,9 @@ static void settings(void)
         } else if (id == SET_COMPAT) {
             char *const a[] = {"set", "compatibility_cores",
                                field_on(out, "compatibility_cores") ? "0" : "1", NULL};
+            attempt("Settings", "Saving", a);
+        } else if (id == SET_ROLLBACK) {
+            char *const a[] = {"set", "rollback", field_on(out, "rollback") ? "0" : "1", NULL};
             attempt("Settings", "Saving", a);
         } else if (id == SET_POWERSAVE) {
             bool off_now = field_on(out, "disable_powersave");
@@ -581,7 +889,7 @@ static void configuration(void)
 
 /* ------------------------------------------------------------ main menu */
 
-enum { MAIN_HOST = 1, MAIN_JOIN, MAIN_CONFIG, MAIN_SESSION, MAIN_END };
+enum { MAIN_HOST = 1, MAIN_JOIN, MAIN_CONFIG, MAIN_SESSION, MAIN_END, MAIN_ROOM, MAIN_CORES };
 
 /* One line about the armed session, from `ctl status`. */
 static void session_detail(const char *st, char *out, size_t n)
@@ -596,7 +904,12 @@ static void session_detail(const char *st, char *out, size_t n)
     bool joined = !strcmp(link, "connected") || !strcmp(link, "lost") || !strcmp(link, "left");
     const char *state = !strcmp(link, "connected") ? "connected"
                       : !strcmp(link, "left") ? "left the session" : "reconnecting";
-    if (hosting)
+    char room[8];
+    field(st, "inet_room", room, sizeof room);
+    if (room[0])
+        snprintf(out, n, "%s room %s - %s", hosting ? "Hosting" : "Joined", room,
+                 joined ? state : "waiting for a peer");
+    else if (hosting)
         snprintf(out, n, joined && nick[0] ? "Hosting - %s %s" : "Hosting - waiting for a guest",
                  nick, state);
     else if (joined && nick[0])
@@ -628,11 +941,17 @@ static void main_menu(void)
             char detail[LIST_DESC_MAX];
             session_detail(st, detail, sizeof detail);
             list_add(&list, MAIN_SESSION, "Session", NULL, detail);
+            char room[ROOM_DIGITS + 1], passkey[PASSKEY_BUTTONS + 1];
+            char role[16];
+            if (!strcmp(field(st, "role", role, sizeof role), "host") &&
+                room_code(st, room, passkey))
+                list_add(&list, MAIN_ROOM, "Room code", room, "Show the room and passkey");
             list_add(&list, MAIN_END, "End session", NULL, "Disconnect and return to normal play");
         } else {
-            list_add(&list, MAIN_HOST, "Host", NULL, "Start a session on this Wi-Fi network");
-            list_add(&list, MAIN_JOIN, "Join", NULL, "Find someone hosting on this network");
+            list_add(&list, MAIN_HOST, "Host", NULL, "Choose a local network or open an Internet room");
+            list_add(&list, MAIN_JOIN, "Join", NULL, "Find a nearby host or enter an Internet room");
         }
+        list_add(&list, MAIN_CORES, "Cores", NULL, "Supported systems and link settings");
         list_add(&list, MAIN_CONFIG, "Configuration", NULL, "Nickname, settings and debug");
         if (keep > 0) list_select_id(&list, keep);
 
@@ -648,6 +967,8 @@ static void main_menu(void)
         switch (id) {
         case MAIN_HOST: host(); break;
         case MAIN_JOIN: join(); break;
+        case MAIN_ROOM: show_room(); break;
+        case MAIN_CORES: cores(); break;
         case MAIN_CONFIG: configuration(); break;
         case MAIN_SESSION: {
             char detail[LIST_DESC_MAX];

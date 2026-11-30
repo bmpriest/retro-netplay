@@ -973,9 +973,10 @@ static void system_core_path(const char* core, char* out, int len) {
 	else
 		snprintf(out, len, "%s/RetroArch/.retroarch/cores64/%s_libretro.so", ns_sd, core);
 #ifdef NETPLAY_ONION
-	/* The negotiated mGBA engine can use the bundled base core on Onion. */
-	if (!strcmp(core, "mgba") && !file_exists(out))
-		snprintf(out, len, "%s/cores/override/%s/mgba_libretro.so", ns_pak, shared_platform());
+	/* Onion uses the shared ARMv7 builds when the firmware lacks these cores. */
+	if ((!strcmp(core, "mgba") || !strcmp(core, "gambatte") ||
+	     !strcmp(core, "gpsp") || !strcmp(core, "tgbdual")) && !file_exists(out))
+		snprintf(out, len, "%s/cores/override/%s/%s_libretro.so", ns_pak, shared_platform(), core);
 #endif
 #else
 	snprintf(out, len, "%s/.system/%s/cores/%s_libretro.so", ns_sd, ns_platform, core);

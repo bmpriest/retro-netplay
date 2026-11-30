@@ -20,7 +20,8 @@ Back up your SD card before installing or updating.
 - **Onion / RedOnion (early):** extract `Onion-Netplay.zip` at the SD-card
   root. The result is `App/Netplay/launch.sh`. This build targets the Miyoo Mini
   Plus and Mini Flip. The Flip needs RedOnion or Onion's `v4.5-dev`. Onion's
-  Netplay menu supports shared Wi-Fi and ad hoc play on supported hardware.
+  Netplay menu supports shared Wi-Fi, ad hoc play where available, and Internet
+  rooms (beta). Open **Cores** for core availability and link options.
   The RedOnion 4.5.1 Mini Flip has been tested against a Spruce RG35XX H.
 
 The release archives include Netplay's compatibility cores, so nothing is downloaded.
