@@ -29,6 +29,10 @@ fi
 
 CORE="$CORES_PATH/${EMU_EXE}_libretro.so"
 
+if [ -z "$NETPLAY_PAK" ] && [ -f /tmp/netplay/active-pak ]; then
+	_ap="$(cat /tmp/netplay/active-pak 2>/dev/null)"
+	[ -d "$_ap/launcher" ] && NETPLAY_PAK="$_ap"
+fi
 NETPLAY_PAK=${NETPLAY_PAK:-"$SDCARD_PATH/Tools/$PLATFORM/Netplay.pak"}
 if [ -f "$NETPLAY_PAK/launcher/pre-launch.sh" ]; then
 	. "$NETPLAY_PAK/launcher/pre-launch.sh"

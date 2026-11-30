@@ -7,7 +7,7 @@
 #include <time.h>
 #include <fcntl.h>
 #include <errno.h>
-#include <poll.h>
+#include <sys/select.h>
 #include <stdlib.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -1019,6 +1019,36 @@ static int deliver_pending(struct dwifi_model *model)
  * thread fill the queue: the peer is running the same code and converges on the
  * same point. Bounded, because a peer that is not in multiplayer mode must not
  * bring the emulator to a halt. */
+/* Wait up to max_us microseconds (capped at DWIFI_REPLY_WAIT_STEP_US) for a
+ * UDP datagram on mp_udp_fd, returning early on arrival. TCP/NetLink packets
+ * are drained on each <=500 us pass. Returns actual elapsed monotonic us so
+ * callers can bound total wait time and credit the beacon clock accurately. */
+static uint64_t wait_step_us(uint64_t max_us)
+{
+	struct timespec before, after;
+	uint64_t step_us = max_us < DWIFI_REPLY_WAIT_STEP_US ?
+		max_us : DWIFI_REPLY_WAIT_STEP_US;
+	if (!step_us)
+		return 0;
+	(void)clock_gettime(CLOCK_MONOTONIC, &before);
+	if (mp_udp_fd >= 0 && mp_udp_fd < FD_SETSIZE) {
+		fd_set rfds;
+		struct timeval tv;
+		FD_ZERO(&rfds);
+		FD_SET(mp_udp_fd, &rfds);
+		tv.tv_sec = (time_t)(step_us / 1000000);
+		tv.tv_usec = (suseconds_t)(step_us % 1000000);
+		(void)select(mp_udp_fd + 1, &rfds, NULL, NULL, &tv);
+	} else {
+		usleep((useconds_t)step_us);
+	}
+	(void)clock_gettime(CLOCK_MONOTONIC, &after);
+	int64_t diff_ns = (int64_t)(after.tv_sec - before.tv_sec) *
+		INT64_C(1000000000) +
+		(int64_t)(after.tv_nsec - before.tv_nsec);
+	return diff_ns > 0 ? (uint64_t)(diff_ns / 1000) : 0;
+}
+
 void dwifi_transport_await_for_peer(void *opaque)
 {
 	struct dwifi_model *model = opaque;
@@ -1054,7 +1084,9 @@ void dwifi_transport_await_for_peer(void *opaque)
 		barrier_entries++;
 		(void)clock_gettime(CLOCK_MONOTONIC, &barrier_start);
 	}
-	for (unsigned attempt = 0; attempt < attempts; ++attempt) {
+	uint64_t wait_budget_us = (uint64_t)attempts * DWIFI_REPLY_WAIT_STEP_US;
+	uint64_t waited_us = 0;
+	for (;;) {
 		size_t length;
 		int delivered = 0;
 		if (!model->rx_active)
@@ -1099,21 +1131,18 @@ void dwifi_transport_await_for_peer(void *opaque)
 			}
 			return;
 		}
-		if (mp_udp_fd >= 0) {
-			struct pollfd pfd = { .fd = mp_udp_fd, .events = POLLIN, .revents = 0 };
-			(void)poll(&pfd, 1, 1);
-		} else {
-			usleep(DWIFI_REPLY_WAIT_STEP_US);
-		}
+		if (waited_us >= wait_budget_us)
+			break;
+		uint64_t step_us = wait_step_us(wait_budget_us - waited_us);
+		waited_us += step_us;
 		/* This sleep is a transport artifact with no counterpart on hardware,
 		 * and the emulated clock does not move across it — so the host's beacon
 		 * timer is frozen for the whole stall while the client, which measures
 		 * the interval in its own emulated time, keeps counting. That is the
 		 * measured 1.2-1.4 s beacon gap. Keep the beacon obligation running on
 		 * wall time here; the MAC sends it without the CPU. */
-		if (beacon_in_barrier())
-			dwifi_model_advance_beacon_wall_us(model,
-				DWIFI_REPLY_WAIT_STEP_US);
+		if (beacon_in_barrier() && step_us)
+			dwifi_model_advance_beacon_wall_us(model, step_us);
 	}
 	if (!awaiting_mp_reply)
 		return;
@@ -1230,22 +1259,19 @@ void dwifi_transport_poll(struct dwifi_model *model)
 		/* One reply-barrier's worth per poll, not four. This is called well
 		 * over a million times a run; a long hold here is not a pause, it is a
 		 * hang. */
-		for (unsigned attempt = 0; attempt < DWIFI_CLOCK_HOLD_ATTEMPTS;
-		     ++attempt) {
+		uint64_t hold_budget_us =
+			(uint64_t)DWIFI_CLOCK_HOLD_ATTEMPTS * DWIFI_REPLY_WAIT_STEP_US;
+		uint64_t held_us = 0;
+		while (held_us < hold_budget_us) {
 			if (model->us_counter <= peer_clock_us + lead)
 				break;
 			if (monotonic_ms() - peer_clock_seen_ms >=
 			    DWIFI_PEER_CLOCK_FRESH_MS)
 				break;
-			if (mp_udp_fd >= 0) {
-			struct pollfd pfd = { .fd = mp_udp_fd, .events = POLLIN, .revents = 0 };
-			(void)poll(&pfd, 1, 1);
-		} else {
-			usleep(DWIFI_REPLY_WAIT_STEP_US);
-		}
-			if (beacon_in_barrier())
-				dwifi_model_advance_beacon_wall_us(model,
-					DWIFI_REPLY_WAIT_STEP_US);
+			uint64_t step_us = wait_step_us(hold_budget_us - held_us);
+			held_us += step_us;
+			if (beacon_in_barrier() && step_us)
+				dwifi_model_advance_beacon_wall_us(model, step_us);
 			while (NetLink_popPacket(incoming_frame,
 				sizeof(incoming_frame), &length))
 				(void)process_incoming_packet(model, incoming_frame,
