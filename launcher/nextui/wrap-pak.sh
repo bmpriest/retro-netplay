@@ -169,7 +169,8 @@ do_activate() {
 	retire_fbneo || return 1
 	for _pak in "$SD_EMUS"/*.pak; do
 		[ -d "$_pak" ] || continue
-		if mount_is_ours "$_pak"; then
+		if mount_is_ours "$_pak" || \
+		   { mount_is_mounted "$_pak" && grep -q "$MARKER" "$_pak/launch.sh" 2>/dev/null; }; then
 			do_up
 			return $?
 		fi
