@@ -29,7 +29,7 @@
 
 /* Upper bound on a peer-declared state size. Generous - picodrive's is 678KB -
  * but finite, so a malformed or hostile header cannot ask for a 4GB malloc. */
-#define NETLINK_MAX_STATE    (16u * 1024u * 1024u)
+#define NETLINK_MAX_STATE    (64u * 1024u * 1024u)
 
 typedef enum {
 	NETLINK_ROLE_NONE = 0,
@@ -137,7 +137,12 @@ bool NetLink_isPeerPaused(void);
 /* Inputs are addressed by frame number, so a late packet is still usable and a
  * duplicate is harmless. */
 bool NetLink_sendInput(uint32_t frame, uint32_t buttons);
+/* With NPF_ANALOG agreed the analog word travels with the buttons; to an
+ * older peer only the buttons go, so the caller must send 0 then. */
+bool NetLink_sendInputAnalog(uint32_t frame, uint32_t buttons, uint32_t analog);
 bool NetLink_getRemoteInput(uint32_t frame, uint32_t* buttons);
+/* analog is 0 for an input that came without one (an older peer). */
+bool NetLink_getRemoteInputAnalog(uint32_t frame, uint32_t* buttons, uint32_t* analog);
 /* Every redundant UDP copy of this frame was lost: ask the peer, over
  * TCP, to resend the input it still holds. The stall that follows is
  * one round trip instead of a dead session. */

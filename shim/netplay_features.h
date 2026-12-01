@@ -47,9 +47,16 @@ enum {
 	 * legacy shim refuses any mode but 1 ("mode differs"). The re-entry
 	 * bits inside rollback are agreed there, between rollback builds. */
 	NPF_ROLLBACK        = 1u << 3,
+	/* v1.3.0 */
+	/* Inputs carry the analog sticks: CMD_INPUT entries are {frame, buttons,
+	 * analog} (12 bytes) instead of {frame, buttons}, on the stream and in
+	 * datagrams. A legacy build drops a datagram or stream input of any other
+	 * size, and would run every frame without the peer's input. */
+	NPF_ANALOG          = 1u << 4,
 };
 
 /* Everything this build has. */
-#define NPF_LOCAL (NPF_DELAY_SWITCH | NPF_UDP_REDUNDANCY8 | NPF_RTT_DATAGRAM | NPF_ROLLBACK)
+#define NPF_LOCAL (NPF_DELAY_SWITCH | NPF_UDP_REDUNDANCY8 | NPF_RTT_DATAGRAM | NPF_ROLLBACK | \
+                   NPF_ANALOG)
 
 #endif

@@ -127,6 +127,13 @@ static int16_t fe_input_state(unsigned p, unsigned d, unsigned i, unsigned id) {
 		if (interval > 0 && harness_frame % interval == 0)
 			return 1u << RETRO_DEVICE_ID_JOYPAD_B;
 	}
+	/* HARNESS_ANALOG=X[,Y]: this side's left stick, for the analog sync test. */
+	if (d == RETRO_DEVICE_ANALOG && getenv("HARNESS_ANALOG")) {
+		if (i != RETRO_DEVICE_INDEX_ANALOG_LEFT) return 0;
+		const char* v = getenv("HARNESS_ANALOG");
+		const char* comma = strchr(v, ',');
+		return (int16_t)atoi(id == RETRO_DEVICE_ID_ANALOG_Y ? (comma ? comma + 1 : "0") : v);
+	}
 	static int buttons = -1;
 	if (buttons < 0) buttons = getenv("HARNESS_BUTTONS") ? atoi(getenv("HARNESS_BUTTONS")) : 42;
 	/* HARNESS_HELD_INPUT=seed: buttons held a few frames at a time, as a

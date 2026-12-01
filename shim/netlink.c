@@ -114,7 +114,8 @@
 #define UDP_REDUNDANCY_MAX 8
 /* {magic, token, cmd, count, client_id} then count x {frame, value}. */
 #define UDP_HEADER     12
-#define UDP_MAX_PACKET (UDP_HEADER + UDP_REDUNDANCY_MAX * 8)
+/* Input entries are 12 bytes with NPF_ANALOG ({frame, buttons, analog}). */
+#define UDP_MAX_PACKET (UDP_HEADER + UDP_REDUNDANCY_MAX * 12)
 /* Internet sessions ask for a lost input by datagram as well as over the
  * stream, again every INPUT_REQUEST_REPEAT_MS until it arrives, and are
  * answered by datagram: the stream's retransmission backs off far longer
@@ -193,6 +194,7 @@ typedef struct {
 typedef struct {
 	uint32_t frame;
 	uint32_t value;
+	uint32_t analog;   /* inputs with NPF_ANALOG */
 	bool     valid;
 } TxEntry;
 
@@ -270,6 +272,7 @@ static struct {
 	struct {
 		uint32_t frame;
 		uint32_t buttons;
+		uint32_t analog;
 		bool     valid;
 	} inputs[INPUT_RING];
 	/* Highest peer input frame stored on this timeline. */
@@ -545,11 +548,12 @@ static void drop_connection(const char* reason);
 /* Store one peer input. Frame-indexed, so duplicates and reordering -
  * both normal once UDP redundancy sends each frame three times - are
  * harmless: the same slot is simply rewritten with the same value. */
-static void store_peer_input(uint32_t frame, uint32_t buttons) {
+static void store_peer_input(uint32_t frame, uint32_t buttons, uint32_t analog) {
 	pthread_mutex_lock(&nl.lock);
 	unsigned slot = frame % INPUT_RING;
 	nl.inputs[slot].frame = frame;
 	nl.inputs[slot].buttons = buttons;
+	nl.inputs[slot].analog = analog;
 	nl.inputs[slot].valid = true;
 	if (!nl.inputs_any || (int32_t)(frame - nl.inputs_newest) > 0) {
 		nl.inputs_newest = frame;
@@ -644,8 +648,17 @@ static void setup_udp(void) {
 	nl.udp_port = ntohs(addr.sin_port);
 }
 
-/* Caller holds the lock. One datagram of count {frame, value} entries. */
-static size_t build_udp_locked(uint8_t* pkt, uint8_t cmd, const uint32_t (*entries)[2], unsigned count) {
+/* Caller holds the lock. Inputs go out as {frame, buttons, analog} once both
+ * sides have NPF_ANALOG; everything else, and inputs to an older peer, as
+ * {frame, value}. */
+static bool wide_inputs_locked(void) {
+	return nl.peer_features_known && (nl.features & NPF_ANALOG);
+}
+
+/* Caller holds the lock. One datagram of count {frame, value[, analog]}
+ * entries: the third word only for wide inputs. */
+static size_t build_udp_locked(uint8_t* pkt, uint8_t cmd, const uint32_t (*entries)[3], unsigned count) {
+	size_t stride = (cmd == CMD_INPUT && wide_inputs_locked()) ? 12 : 8;
 	uint32_t w = htonl(UDP_MAGIC);
 	memcpy(pkt, &w, 4);
 	w = htonl(nl.peer_udp_token);
@@ -655,11 +668,12 @@ static size_t build_udp_locked(uint8_t* pkt, uint8_t cmd, const uint32_t (*entri
 	uint16_t id = htons(NetLink_localClientId());
 	memcpy(pkt + 10, &id, 2);
 	for (unsigned i = 0; i < count; i++) {
-		uint32_t f = htonl(entries[i][0]), v = htonl(entries[i][1]);
-		memcpy(pkt + UDP_HEADER + i * 8, &f, 4);
-		memcpy(pkt + UDP_HEADER + i * 8 + 4, &v, 4);
+		uint32_t f = htonl(entries[i][0]), v = htonl(entries[i][1]), a = htonl(entries[i][2]);
+		memcpy(pkt + UDP_HEADER + i * stride, &f, 4);
+		memcpy(pkt + UDP_HEADER + i * stride + 4, &v, 4);
+		if (stride == 12) memcpy(pkt + UDP_HEADER + i * stride + 8, &a, 4);
 	}
-	return UDP_HEADER + count * 8;
+	return UDP_HEADER + count * stride;
 }
 
 /* Caller holds the lock. False when there is no datagram path (yet). */
@@ -676,7 +690,7 @@ static bool send_udp_locked(const uint8_t* pkt, size_t len) {
 
 /* Caller holds the lock. */
 static void send_input_request_dgram_locked(uint32_t frame) {
-	uint32_t e[1][2] = { { frame, 0 } };
+	uint32_t e[1][3] = { { frame, 0, 0 } };
 	uint8_t pkt[UDP_MAX_PACKET];
 	send_udp_locked(pkt, build_udp_locked(pkt, CMD_INPUT_REQUEST, e, 1));
 	nl_now(&nl.req_sent);
@@ -687,7 +701,7 @@ static void send_input_request_dgram_locked(uint32_t frame) {
  * usually a burst that killed its neighbours too. */
 static void answer_input_request_dgram(uint32_t f) {
 	pthread_mutex_lock(&nl.lock);
-	uint32_t e[UDP_REDUNDANCY_MAX][2];
+	uint32_t e[UDP_REDUNDANCY_MAX][3];
 	uint8_t pkt[UDP_MAX_PACKET];
 	unsigned n = 0, total = 0;
 	for (uint32_t k = 0; k < INPUT_RESEND_WINDOW; k++) {
@@ -695,6 +709,7 @@ static void answer_input_request_dgram(uint32_t f) {
 		if (!nl.tx_sent[slot].valid || nl.tx_sent[slot].frame != f + k) break;
 		e[n][0] = f + k;
 		e[n][1] = nl.tx_sent[slot].value;
+		e[n][2] = nl.tx_sent[slot].analog;
 		n++; total++;
 		if (n == UDP_REDUNDANCY_MAX) { send_udp_locked(pkt, build_udp_locked(pkt, CMD_INPUT, e, n)); n = 0; }
 	}
@@ -771,9 +786,13 @@ static void handle_udp_payload(const uint8_t* buf, size_t n) {
 	unsigned count = buf[9];
 	if ((cmd != CMD_INPUT && cmd != CMD_HASH && cmd != CMD_INPUT_REQUEST &&
 	     cmd != CMD_RTT_PROBE && cmd != CMD_RTT_ECHO) ||
-	    count < 1 || count > UDP_REDUNDANCY_MAX ||
-	    n != (size_t)(UDP_HEADER + count * 8))
+	    count < 1 || count > UDP_REDUNDANCY_MAX)
 		return;
+	/* Input entries say their own size: 12 bytes carry the sticks
+	 * (NPF_ANALOG), 8 do not. Everything else is 8. */
+	size_t stride = 8;
+	if (cmd == CMD_INPUT && n == (size_t)(UDP_HEADER + count * 12)) stride = 12;
+	else if (n != (size_t)(UDP_HEADER + count * 8)) return;
 	if (cmd == CMD_RTT_PROBE || cmd == CMD_RTT_ECHO) {
 		/* Over inet a probe also goes out as a datagram, so the round trip
 		 * measured is the link's and not the time a state transfer ahead
@@ -788,7 +807,7 @@ static void handle_udp_payload(const uint8_t* buf, size_t n) {
 			nl.test_drop_first_echo_udp_done = true;
 			return;
 		}
-		uint32_t e[1][2] = { { ntohl(probe), 0 } };
+		uint32_t e[1][3] = { { ntohl(probe), 0, 0 } };
 		uint8_t pkt[UDP_MAX_PACKET];
 		pthread_mutex_lock(&nl.lock);
 		if (nl.connected) send_udp_locked(pkt, build_udp_locked(pkt, CMD_RTT_ECHO, e, 1));
@@ -802,10 +821,11 @@ static void handle_udp_payload(const uint8_t* buf, size_t n) {
 		return;
 	}
 	for (unsigned i = 0; i < count; i++) {
-		uint32_t frame, value;
-		memcpy(&frame, buf + UDP_HEADER + i * 8, 4);
-		memcpy(&value, buf + UDP_HEADER + i * 8 + 4, 4);
-		if (cmd == CMD_INPUT) store_peer_input(ntohl(frame), ntohl(value));
+		uint32_t frame, value, analog = 0;
+		memcpy(&frame, buf + UDP_HEADER + i * stride, 4);
+		memcpy(&value, buf + UDP_HEADER + i * stride + 4, 4);
+		if (stride == 12) memcpy(&analog, buf + UDP_HEADER + i * stride + 8, 4);
+		if (cmd == CMD_INPUT) store_peer_input(ntohl(frame), ntohl(value), ntohl(analog));
 		else                  store_peer_hash(ntohl(frame), ntohl(value));
 	}
 }
@@ -836,7 +856,7 @@ static void drain_udp(void) {
  * peer's endpoint arrives - or if UDP is unavailable - the message goes
  * over TCP exactly as it did before R1, so priming traffic is never
  * held up waiting for the UDP handshake. */
-static bool send_expiring(uint8_t cmd, uint32_t frame, uint32_t value) {
+static bool send_expiring(uint8_t cmd, uint32_t frame, uint32_t value, uint32_t analog) {
 	pthread_mutex_lock(&nl.lock);
 	bool connected = nl.connected;
 	if (!connected) {
@@ -847,11 +867,13 @@ static bool send_expiring(uint8_t cmd, uint32_t frame, uint32_t value) {
 	memmove(&hist[1], &hist[0], (UDP_REDUNDANCY_MAX - 1) * sizeof(hist[0]));
 	hist[0].frame = frame;
 	hist[0].value = value;
+	hist[0].analog = analog;
 	hist[0].valid = true;
 	if (cmd == CMD_INPUT) {
 		unsigned slot = frame % INPUT_RING;
 		nl.tx_sent[slot].frame = frame;
 		nl.tx_sent[slot].value = value;
+		nl.tx_sent[slot].analog = analog;
 		nl.tx_sent[slot].valid = true;
 	}
 
@@ -863,7 +885,7 @@ static bool send_expiring(uint8_t cmd, uint32_t frame, uint32_t value) {
 			pthread_mutex_unlock(&nl.lock);
 			return true;
 		}
-		uint32_t e[UDP_REDUNDANCY_MAX][2];
+		uint32_t e[UDP_REDUNDANCY_MAX][3];
 		unsigned count = 0;
 		for (unsigned i = 0; i < nl.redundancy && i < UDP_REDUNDANCY_MAX; i++) {
 			/* Inputs: only frame, frame-1, frame-2... - after a timeline
@@ -876,15 +898,16 @@ static bool send_expiring(uint8_t cmd, uint32_t frame, uint32_t value) {
 			if (cmd == CMD_HASH && i && hist[i].frame >= hist[i - 1].frame) break;
 			e[count][0] = hist[i].frame;
 			e[count][1] = hist[i].value;
+			e[count][2] = hist[i].analog;
 			count++;
 		}
 		uint8_t pkt[UDP_MAX_PACKET];
 		sent = send_udp_locked(pkt, build_udp_locked(pkt, cmd, e, count));
 	}
 	if (!sent) {
-		uint32_t payload[2] = { htonl(frame), htonl(value) };
-		sent = send_framed(cmd, payload, sizeof(payload),
-		                   NetLink_localClientId());
+		uint32_t payload[3] = { htonl(frame), htonl(value), htonl(analog) };
+		size_t len = (cmd == CMD_INPUT && wide_inputs_locked()) ? 12 : 8;
+		sent = send_framed(cmd, payload, len, NetLink_localClientId());
 	}
 	pthread_mutex_unlock(&nl.lock);
 	if (!sent) drop_connection("protocol send failed");
@@ -1417,7 +1440,7 @@ static void* worker(void* arg) {
 			                        NetLink_localClientId());
 			if (sent && (nl.inet || (nl.features & NPF_RTT_DATAGRAM))) {
 				/* The same probe as a datagram: see handle_udp_payload. */
-				uint32_t e[1][2] = { { token, 0 } };
+				uint32_t e[1][3] = { { token, 0, 0 } };
 				uint8_t pkt[UDP_MAX_PACKET];
 				send_udp_locked(pkt, build_udp_locked(pkt, CMD_RTT_PROBE, e, 1));
 			}
@@ -1533,9 +1556,10 @@ static void* worker(void* arg) {
 
 		/* Inputs normally arrive by UDP; TCP still carries them until
 		 * the peer's endpoint is known, and the store is shared. */
-		if (hdr.cmd == CMD_INPUT && size == 8) {
+		if (hdr.cmd == CMD_INPUT && (size == 8 || size == 12)) {
 			store_peer_input(ntohl(*(uint32_t*)buf),
-			                 ntohl(*(uint32_t*)(buf + 4)));
+			                 ntohl(*(uint32_t*)(buf + 4)),
+			                 size == 12 ? ntohl(*(uint32_t*)(buf + 8)) : 0);
 		}
 
 		if (hdr.cmd == CMD_INPUT_REQUEST && size == 4) {
@@ -1553,9 +1577,10 @@ static void* worker(void* arg) {
 				unsigned slot = (f + k) % INPUT_RING;
 				if (!nl.tx_sent[slot].valid || nl.tx_sent[slot].frame != f + k)
 					break;
-				uint32_t payload[2] = { htonl(f + k), htonl(nl.tx_sent[slot].value) };
+				uint32_t payload[3] = { htonl(f + k), htonl(nl.tx_sent[slot].value),
+				                        htonl(nl.tx_sent[slot].analog) };
 				sent = nl.connected &&
-				       send_framed(CMD_INPUT, payload, sizeof(payload),
+				       send_framed(CMD_INPUT, payload, wide_inputs_locked() ? 12 : 8,
 				                   NetLink_localClientId());
 				any = any || sent;
 			}
@@ -1949,7 +1974,11 @@ static bool send_command(uint8_t cmd, const void* data, size_t len) {
 }
 
 bool NetLink_sendInput(uint32_t frame, uint32_t buttons) {
-	return send_expiring(CMD_INPUT, frame, buttons);
+	return send_expiring(CMD_INPUT, frame, buttons, 0);
+}
+
+bool NetLink_sendInputAnalog(uint32_t frame, uint32_t buttons, uint32_t analog) {
+	return send_expiring(CMD_INPUT, frame, buttons, analog);
 }
 
 /* A request may reach a slower peer before it produces the input. Keep
@@ -1976,10 +2005,15 @@ bool NetLink_requestInput(uint32_t frame) {
 }
 
 bool NetLink_getRemoteInput(uint32_t frame, uint32_t* buttons) {
+	return NetLink_getRemoteInputAnalog(frame, buttons, NULL);
+}
+
+bool NetLink_getRemoteInputAnalog(uint32_t frame, uint32_t* buttons, uint32_t* analog) {
 	pthread_mutex_lock(&nl.lock);
 	unsigned slot = frame % INPUT_RING;
 	bool ok = nl.inputs[slot].valid && nl.inputs[slot].frame == frame;
 	if (ok && buttons) *buttons = nl.inputs[slot].buttons;
+	if (ok && analog) *analog = nl.inputs[slot].analog;
 	pthread_mutex_unlock(&nl.lock);
 	return ok;
 }
@@ -2362,7 +2396,7 @@ ask_whole:;
 }
 
 bool NetLink_sendHash(uint32_t frame, uint32_t hash) {
-	return send_expiring(CMD_HASH, frame, hash);
+	return send_expiring(CMD_HASH, frame, hash, 0);
 }
 
 bool NetLink_sendSessionIdentity(const NetLinkSessionIdentity* identity) {

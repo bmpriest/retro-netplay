@@ -26,8 +26,8 @@ set)
 	CACHE="/mnt/SDCARD/Saves/spruce/last_core_run/$EMU/$ROM"
 	[ -f "$CFG" ] || { echo "spruce-core: no $CFG" >&2; exit 1; }
 	. /mnt/SDCARD/spruce/scripts/emu/lib/core_mappings.sh 2>/dev/null
-	folder=$(get_core_folder "${CORE}_libretro.so" 2>/dev/null)
-	[ -n "$folder" ] || { echo "spruce-core: spruce does not know core $CORE" >&2; exit 1; }
+	folder=$(get_core_folder "${CORE}_libretro.so" 2>/dev/null || true)
+	[ -n "$folder" ] || folder=$(get_core_folder "$CORE" 2>/dev/null || true)
 	if [ ! -d "$SAVED" ]; then
 		mkdir -p "$SAVED" && cp "$CFG" "$SAVED/config.json" || exit 1
 		printf '%s\n' "$ROM" > "$SAVED/rom"
@@ -52,8 +52,11 @@ set)
 	case "$KEY" in Emulator|Emulator_[A-Za-z0-9]*) ;; *) KEY=Emulator ;; esac
 	"$JQ" --arg key "$KEY" --arg game "$ROM" --arg core "$CORE" '.menuOptions[$key].overrides[$game] = $core' \
 		"$SAVED/config.json" > "$CFG.tmp" && mv "$CFG.tmp" "$CFG" || exit 1
-	mkdir -p "$(dirname "$CACHE")" && printf '%s\n' "$folder" > "$CACHE" && sync || exit 1
-	echo "spruce-core: $EMU/$ROM -> $CORE ($folder, $KEY)"
+	if [ -n "$folder" ]; then
+		mkdir -p "$(dirname "$CACHE")" && printf '%s\n' "$folder" > "$CACHE" || exit 1
+	fi
+	sync || exit 1
+	echo "spruce-core: $EMU/$ROM -> $CORE (${folder:-standalone}, $KEY)"
 	;;
 restore)
 	[ -d "$SAVED" ] || { echo "spruce-core: nothing saved for $EMU"; exit 0; }

@@ -43,6 +43,6 @@ down() {
 		mounted "$target" && umount "$target"
 		mounted "$stash/$bin" && umount "$stash/$bin"
 	done
-	rm -f "$stash/drastic" "$stash/drastic64" "$stash/dsperate"
+	rm -f "$stash/drastic" "$stash/drastic64" "$stash/dsperate" /tmp/netplay/active-pak
 }
 case "$1" in up) up ;; down) down ;; *) exit 2 ;; esac

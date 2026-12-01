@@ -49,7 +49,7 @@ static void repeat_policy(void) {
  assert(recv(pair[1],got,sizeof(got),MSG_WAITALL)==sizeof(got));
  uint32_t frame; memcpy(&frame,got+5,4);
  assert(got[0]==CMD_INPUT_REQUEST && ntohl(frame)==123);
- store_peer_input(123,7);
+ store_peer_input(123,7,0);
  assert(worker_poll_wait()==200);
  send_calls=0; assert(repeat_input_request()); assert(send_calls==0);
  close(pair[1]); drop_connection("repeat policy complete");

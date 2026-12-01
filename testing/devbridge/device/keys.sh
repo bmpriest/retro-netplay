@@ -11,6 +11,10 @@
 #   keys.sh [--bg] STEP...
 #     STEP = BUTTONS:HOLD:GAP   BUTTONS joined with +, seconds (fractions ok)
 #          | sleep:SECS
+#          | stick-right|stick-left|stick-up|stick-down:HOLD:GAP
+#            left stick at full tilt, then centred (event written straight
+#            into KEYS_STICK_DEV, /dev/input/event3 by default: the pad
+#            RetroArch reads on the Brick)
 #     --bg   detach and return at once, so both devices can be driven together
 #
 #   keys.sh a+b+start+select:0.4:4 right:0.2:0.4 start:0.3:2
@@ -68,10 +72,38 @@ case $IN in /mnt/SDCARD/App/DevBridge/*)
 	fi ;;
 esac
 
+STICK_DEV=${KEYS_STICK_DEV:-/dev/input/event3}
+# One struct input_event (aarch64: 16 bytes of time, type, code, value) for
+# the left stick, then a SYN_REPORT. Values are +-32767 or 0.
+stick_event() { # <code 0=X 1=Y> <value: max|min|0>
+	t='\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000'
+	case $2 in
+	max) v='\377\177\000\000' ;;
+	min) v='\001\200\377\377' ;;
+	*)   v='\000\000\000\000' ;;
+	esac
+	printf "$t\\003\\000\\00$1\\000$v$t\\000\\000\\000\\000\\000\\000\\000\\000" > "$STICK_DEV"
+}
+
 for step in "$@"; do
 	in_menu && { echo "keys.sh: a menu is in front, not pressing" >&2; exit 1; }
 	case $step in
 	sleep:*) sleep "${step#sleep:}"; continue ;;
+	stick-*)
+		dir=${step%%:*}; rest=${step#*:}; hold=${rest%%:*}; gap=${rest#*:}
+		case $dir in
+		stick-right) code=0 v=max ;;
+		stick-left)  code=0 v=min ;;
+		stick-down)  code=1 v=max ;;
+		stick-up)    code=1 v=min ;;
+		*) echo "keys.sh: unknown step $dir" >&2; exit 1 ;;
+		esac
+		# The kernel keeps the value (EVIOCGABS on the Brick). Whether a core
+		# sees it depends on RetroArch's remap: spruce's ParaLLEl N64 remap
+		# unbinds the stick axes and puts the D-pad on the left stick, so
+		# there press up/down/left/right instead (armN64 has no remap).
+		stick_event "$code" "$v"; sleep "$hold"; stick_event "$code" 0; sleep "$gap"
+		continue ;;
 	esac
 	buttons=${step%%:*}; rest=${step#*:}; hold=${rest%%:*}; gap=${rest#*:}
 	# One button: tap holds and releases inside one call. On spruce each call

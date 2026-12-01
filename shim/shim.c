@@ -359,6 +359,14 @@ static uint32_t* rb_fp = &netplay_frame;
 #define RB_NOW (*rb_fp)
 static uint32_t frame_buttons[2];      // [0] = host's, [1] = client's
 static uint32_t local_inputs[256];     // our own, kept for the delay window
+/* The analog sticks, beside the buttons, when both sides have NPF_ANALOG:
+ * one byte per axis - left X, left Y, right X, right Y - each the frontend's
+ * value >> 8. That is the N64 and DualShock sticks' own resolution, and both
+ * devices expand the same byte the same way (analog_axis). Lockstep only:
+ * rollback and the linked-console modes keep neutral sticks, as before. */
+static uint32_t frame_analog[2];
+static uint32_t local_analog[256];
+static int analog_on;
 static uint32_t last_scheduled;        // highest frame we have already sent
 static int      input_scheduled;
 
@@ -801,6 +809,24 @@ static const char* const host_decided_options[] = {
 	"gearsystem_system", "gearsystem_region", "gearsystem_mapper",
 	"gearsystem_timing", "gearsystem_ym2413", "gearsystem_glasses",
 	"gearsystem_up_down_allowed",
+	/* armN64 1.5. Emulation: memory size, CPU/RSP timing and the graphics
+	 * microcode. Expansion Pak alone changed the state size (5.8 against 14.3
+	 * MB on two spruce Bricks, 2026-11-30). */
+	"armn64_accuracy", "armn64_expansion", "armn64_hle_timing", "armn64_overclock",
+	"armn64_gfx_rsp", "armn64_rsp_thread", "armn64_frameskip",
+	/* Its renderers draw into RDRAM, which the game reads back (screen
+	 * copies, blurs), so what they draw is emulation here, not just video.
+	 * GL is "not exact" by the core's own description. Renderer Threads stay
+	 * each device's own: 1.5 keeps them exact. */
+	"armn64_renderer", "armn64_gl_fb_effects", "armn64_resolution",
+	"armn64_gl_scaling", "armn64_gl_seal", "armn64_gl_shaders", "armn64_widescreen",
+	/* Each device runs both players' synced buttons through the core's own
+	 * mapping, so the mapping has to be the same on both. */
+	"armn64_control_swap", "armn64_face_c", "armn64_dual_controller",
+	"armn64_stick_deadzone", "armn64_stick_gate", "armn64_stick_sensitivity",
+	"armn64_cheat_button", "armn64_cheat_game",
+	"armn64_pak1", "armn64_pak2", "armn64_pak3", "armn64_pak4",
+	"armn64_pak1_card", "armn64_pak2_card", "armn64_pak3_card", "armn64_pak4_card",
 };
 
 static bool option_is_host_decided(const char* key) {
@@ -843,11 +869,21 @@ static bool set_option_override(const char* key, const char* value) {
 	return true;
 }
 
+/* Options a Netplay session sets for speed rather than agreement. armN64 on
+ * the GL renderer runs a 2P Mario Kart 64 race at ~33 fps on a Brick and on
+ * Vulkan at ~55-59 (2026-12-01), and spruce's .opt ships GL. A core without
+ * the key never asks for it, so the override is harmless elsewhere. */
+static const struct { const char* key; const char* value; } builtin_session_options[] = {
+	{ "armn64_renderer", "vulkan" },
+};
+
 static void force_builtin_firmware(void) {
 	for (size_t i = 0; i < sizeof(builtin_firmware_options) / sizeof(builtin_firmware_options[0]); i++)
 		set_option_override(builtin_firmware_options[i].key, builtin_firmware_options[i].value);
+	for (size_t i = 0; i < sizeof(builtin_session_options) / sizeof(builtin_session_options[0]); i++)
+		set_option_override(builtin_session_options[i].key, builtin_session_options[i].value);
 	shim_log("session runs built-in firmware: gpSP BIOS, armGBA BIOS, mGBA BIOS, Gambatte boot ROM, "
-	         "PCSX HLE BIOS, no Game Genie\n");
+	         "PCSX HLE BIOS, no Game Genie; armN64 on Vulkan\n");
 }
 
 // The core's netpacket interface, if it registered one. This is the whole point
@@ -2468,7 +2504,23 @@ static bool core_unserialize_aligned(Core* target, const void* src, size_t n) {
 	return ok;
 }
 
+/* Some cores cannot save a state until they have run a frame: the Mupen64Plus
+ * family (Mupen64Plus-Next, ParaLLEl N64, LudicrousN64) starts its emulator
+ * inside the first retro_run, and retro_serialize returns false before that.
+ * The shim runs no frame before the first sync, so the host's capture failed
+ * every time ("Host could not capture synchronization state", spruce Bricks,
+ * 2026-11-30). When the core itself refuses - not a size limit - before the
+ * session has ever synced, each side instead runs the core a frame at a time
+ * on neutral input, without its sound, until it can save. Cores that save from
+ * the start never come here, so they run no extra frame and no extra save. */
+#define PRIME_FRAMES_MAX 120
+static int serialize_refused;   /* the last capture failed in retro_serialize itself */
+static int prime_pending;       /* run one priming frame on the next retro_run */
+static int core_priming;        /* inside a priming frame */
+static unsigned prime_frames;
+
 static bool capture_core_state(Core* target, void** out, size_t* out_len, uint32_t* out_hash) {
+	serialize_refused = 0;
 	size_t state_size = target->serialize_size();
 	uint32_t sram_size, rtc_size;
 	if (!state_size || state_size > UINT32_MAX ||
@@ -2494,7 +2546,11 @@ static bool capture_core_state(Core* target, void** out, size_t* out_len, uint32
 	memcpy(buf, &wire, sizeof(wire));
 	uint8_t* state = buf + sizeof(wire);
 	memset(state, 0, state_size);
-	if (!core_serialize_aligned(target, state, state_size)) { free(buf); return false; }
+	if (!core_serialize_aligned(target, state, state_size)) {
+		free(buf);
+		serialize_refused = 1;
+		return false;
+	}
 	scrub_core_state(state, state_size);
 	if (sram_size) memcpy(state + state_size, sram, sram_size);
 	if (rtc_size) memcpy(state + state_size + sram_size, rtc, rtc_size);
@@ -2777,6 +2833,24 @@ static void offer_state_basis(void) {
 	free(buf);
 }
 
+/* After a failed capture: true when the core refused to save only because it
+ * has not run yet, so the caller should run a priming frame and try again on
+ * the next retro_run (see PRIME_FRAMES_MAX). */
+static bool want_priming_frame(void) {
+	if (!serialize_refused || netplay_ever_synced || prime_frames >= PRIME_FRAMES_MAX)
+		return false;
+	prime_pending = 1;
+	return true;
+}
+
+static void note_priming_done(void) {
+	static int noted;
+	if (prime_frames && !noted) {
+		noted = 1;
+		shim_log("core saved its state after %u priming frame(s)\n", prime_frames);
+	}
+}
+
 /* Every TCP generation is a new synchronization barrier. This covers both a
  * guest relaunch (the live host donates its current state) and a host relaunch
  * (the new host first loads its last peer-confirmed checkpoint). */
@@ -2993,7 +3067,13 @@ static void netplay_handshake(void) {
 		 * whatever it is running, so capturing its own state here cannot leak a
 		 * serialize side effect into play. Sent before the identity, on the same
 		 * stream, so the host already holds our hashes when it decides to send. */
-		if (NetLink_getRole() == NETLINK_ROLE_CLIENT) offer_state_basis();
+		if (NetLink_getRole() == NETLINK_ROLE_CLIENT) {
+			offer_state_basis();
+			/* A guest that cannot save yet could not load the host's state
+			 * either: run the core first, and send the identity once it can. */
+			if (want_priming_frame()) return;
+			note_priming_done();
+		}
 		connection_identity_sent = NetLink_sendSessionIdentity(&mine);
 	}
 
@@ -3006,6 +3086,11 @@ static void netplay_handshake(void) {
 		}
 		connection_identity_checked = 1;
 		recovery_clock_start();
+		/* Both sides know both feature sets by now, so both decide alike. */
+		analog_on = NetLink_featureAgreed(NPF_ANALOG);
+		shim_log("analog sticks %s\n", analog_on
+		         ? "synced with the inputs"
+		         : "neutral (the peer's build does not carry them)");
 		shim_log("ROM and core identity match peer; agreed input delay %d\n",
 		         input_delay);
 	}
@@ -3021,9 +3106,11 @@ static void netplay_handshake(void) {
 		restored = load_checkpoint(&buf, &sz, &source_frame);
 	if (!restored) {
 		if (!capture_authoritative_state(&buf, &sz, NULL)) {
+			if (want_priming_frame()) return;
 			recovery_fail("Host could not capture synchronization state.");
 			return;
 		}
+		note_priming_done();
 		source_frame = netplay_ever_synced ? netplay_frame : 0;
 	}
 	if (restored && !apply_authoritative_state(buf, sz)) {
@@ -3037,6 +3124,7 @@ static void netplay_handshake(void) {
 		unlink(checkpoint_path);
 		shim_log("discarded unusable host checkpoint; syncing live state\n");
 		if (!capture_authoritative_state(&buf, &sz, NULL)) {
+			if (want_priming_frame()) return;
 			recovery_fail("Host could not capture synchronization state.");
 			return;
 		}
@@ -3053,8 +3141,12 @@ static void netplay_handshake(void) {
 	recovery_resume_frame = (restored || netplay_ever_synced)
 	                      ? source_frame + RECOVERY_FRAME_JUMP : 0;
 	recovery_kind = NETLINK_RECOVERY_SYNC;
-	if (!NetLink_beginResync(recovery_epoch, recovery_resume_frame, recovery_kind, 0) ||
-	    !NetLink_sendState(NETLINK_STATE_AUTHORITATIVE, buf, sz)) {
+	if (!NetLink_beginResync(recovery_epoch, recovery_resume_frame, recovery_kind, 0)) {
+		shim_log("could not begin resync %u; retrying\n", recovery_epoch);
+		free(buf); return;
+	}
+	if (!NetLink_sendState(NETLINK_STATE_AUTHORITATIVE, buf, sz)) {
+		shim_log("could not send the %zu-byte state; retrying\n", sz);
 		free(buf); return;
 	}
 	set_checkpoint_candidate(buf, sz, recovery_resume_frame, hash_bytes(buf, sz));
@@ -3072,6 +3164,8 @@ static void reset_netplay_timeline(uint32_t frame) {
 	hash_quiet_until = frame ? frame + HASH_INTERVAL : 0;
 	memset(local_inputs, 0, sizeof(local_inputs));
 	memset(frame_buttons, 0, sizeof(frame_buttons));
+	memset(local_analog, 0, sizeof(local_analog));
+	memset(frame_analog, 0, sizeof(frame_analog));
 	last_scheduled = 0;
 	input_scheduled = 0;
 	stall_run = 0;
@@ -4206,12 +4300,12 @@ static void present_paused_audio(void) {
 }
 
 static void shim_audio_sample(int16_t left, int16_t right) {
-	if (ra_suppress_av) return;
+	if (ra_suppress_av || core_priming) return;
 	if (fe_audio_sample) fe_audio_sample(left, right);
 }
 
 static size_t shim_audio_sample_batch(const int16_t* data, size_t frames) {
-	if (ra_suppress_av) return frames;
+	if (ra_suppress_av || core_priming) return frames;
 	if (!fe_audio_sample_batch) return 0;
 	uint64_t t = rb_active ? rb_now_us() : 0;
 	size_t done = fe_audio_sample_batch(data, frames);
@@ -4226,7 +4320,30 @@ static void shim_input_poll(void) {
 	if (fe_input_poll) fe_input_poll();
 }
 
+static uint32_t sample_local_analog(void) {
+	if (!analog_on || !fe_input_state) return 0;
+	uint32_t packed = 0;
+	for (unsigned i = 0; i < 4; i++) {
+		int16_t v = fe_input_state(0, RETRO_DEVICE_ANALOG, i / 2, i % 2);
+		packed |= (uint32_t)(uint8_t)(int8_t)(v >> 8) << (8 * i);
+	}
+	static int told;
+	if (packed && !told) {
+		told = 1;
+		shim_log("this device's stick moved (%08x)\n", packed);
+	}
+	return packed;
+}
+
+static int16_t analog_axis(uint32_t packed, unsigned index, unsigned id) {
+	int v = (int8_t)(uint8_t)(packed >> (8 * (index * 2 + id))) * 258;
+	return (int16_t)(v < -32768 ? -32768 : v > 32767 ? 32767 : v);
+}
+
 static int16_t shim_input_state(unsigned port, unsigned device, unsigned index, unsigned id) {
+	/* Priming frames run before the first sync on each device alone: neutral
+	 * input, so neither side's buttons reach a frame the other did not run. */
+	if (core_priming) return 0;
 	if (dual_link_mode && (dual_bootstrapped || solo_mode) &&
 	    device == RETRO_DEVICE_JOYPAD && index == 0 && port < 2) {
 		uint32_t buttons = port == dual_local_console
@@ -4250,6 +4367,19 @@ static int16_t shim_input_state(unsigned port, unsigned device, unsigned index, 
 	 * each side, and CTR between a NextUI and a spruce Brick desynced at every
 	 * check from identical cores and options (2026-11-14). Neutral on both
 	 * sides is the same on both sides. */
+	/* The sticks themselves, when the session carries them (NPF_ANALOG):
+	 * each player's from the synced input, the same on both devices. */
+	if (netplay_mode && netplay_synced && !dual_link_mode && port < 2 &&
+	    (device & RETRO_DEVICE_MASK) == RETRO_DEVICE_ANALOG &&
+	    index <= RETRO_DEVICE_INDEX_ANALOG_RIGHT && id <= RETRO_DEVICE_ID_ANALOG_Y) {
+		int16_t v = analog_axis(frame_analog[port], index, id);
+		static int told[2];
+		if (v && !told[port]) {
+			told[port] = 1;
+			shim_log("core read player %u's stick moved\n", port + 1);
+		}
+		return v;
+	}
 	if (netplay_mode && netplay_synced && !dual_link_mode) return 0;
 	return fe_input_state ? fe_input_state(port, device, index, id) : 0;
 }
@@ -6025,6 +6155,7 @@ static bool ra_step(bool present) {
 	}
 
 	frame_buttons[0] = frame_buttons[1] = 0;
+	frame_analog[0] = frame_analog[1] = 0;
 	if (ra_local_port < 2) frame_buttons[ra_local_port] = mine;
 	if (ra_remote_port < 2) frame_buttons[ra_remote_port] = theirs;
 	netplay_synced = 1;
@@ -6778,6 +6909,7 @@ static void rb_run(uint32_t frame, uint32_t theirs, bool replay) {
 	int host = NetLink_getRole() == NETLINK_ROLE_HOST;
 	frame_buttons[0] = host ? mine : theirs;
 	frame_buttons[1] = host ? theirs : mine;
+	frame_analog[0] = frame_analog[1] = 0;
 	rb_used[frame % 256] = theirs;
 	ra_suppress_av = replay;
 	rb_replaying = replay;
@@ -7214,6 +7346,21 @@ void retro_run(void) {
 		}
 		netplay_handshake();
 
+		if (prime_pending) {
+			/* One core frame per frontend frame, so a hardware-rendered core
+			 * still presents exactly once per retro_run. */
+			prime_pending = 0;
+			core_priming = 1;
+			if (prime_frames) shim_log("priming frame %u starting\n", prime_frames + 1);
+			core.run();
+			core_priming = 0;
+			if (!prime_frames++)
+				shim_log("core cannot save a state before it runs; running it before the first sync\n");
+			else
+				shim_log("priming frame %u done\n", prime_frames);
+			return;
+		}
+
 		if (netplay_recovery_tick()) {
 			if (fe_input_poll) fe_input_poll();
 			if (recovery_failed) failure_input_tick();
@@ -7265,7 +7412,8 @@ void retro_run(void) {
 			if (armgba_together)
 				local &= ~((1u << RETRO_DEVICE_ID_JOYPAD_L2) | (1u << RETRO_DEVICE_ID_JOYPAD_R2));
 			local_inputs[target % 256] = local;
-			NetLink_sendInput(target, local);
+			local_analog[target % 256] = sample_local_analog();
+			NetLink_sendInputAnalog(target, local, local_analog[target % 256]);
 			last_scheduled = target;
 			input_scheduled = 1;
 			rb_note_lockstep_lateness(netplay_frame);
@@ -7275,12 +7423,13 @@ void retro_run(void) {
 		// ago; the first few frames are primed neutral.
 		// Frames a delay rise left unscheduled play neutral on both sides.
 		bool gap = netplay_frame >= dual_gap_lo && netplay_frame <= dual_gap_hi;
-		uint32_t mine = (gap || netplay_frame - timeline_start_frame < (uint32_t)input_delay)
-		              ? 0 : local_inputs[netplay_frame % 256];
+		bool primed = gap || netplay_frame - timeline_start_frame < (uint32_t)input_delay;
+		uint32_t mine = primed ? 0 : local_inputs[netplay_frame % 256];
+		uint32_t mine_analog = primed ? 0 : local_analog[netplay_frame % 256];
 
-		uint32_t theirs = 0;
+		uint32_t theirs = 0, theirs_analog = 0;
 		if (!gap && netplay_frame - timeline_start_frame >= (uint32_t)input_delay &&
-		    !NetLink_getRemoteInput(netplay_frame, &theirs)) {
+		    !NetLink_getRemoteInputAnalog(netplay_frame, &theirs, &theirs_analog)) {
 			// Peer input for this frame has not arrived. Stall rather than run
 			// ahead: advancing without it would desync immediately.
 			if (fe_input_poll) fe_input_poll();
@@ -7330,6 +7479,10 @@ void retro_run(void) {
 		int host = (NetLink_getRole() == NETLINK_ROLE_HOST);
 		frame_buttons[0] = host ? mine : theirs;
 		frame_buttons[1] = host ? theirs : mine;
+		/* An older peer's input has none: analog_on is off then on both. */
+		if (!analog_on) mine_analog = theirs_analog = 0;
+		frame_analog[0] = host ? mine_analog : theirs_analog;
+		frame_analog[1] = host ? theirs_analog : mine_analog;
 
 		trace_frame();
 		if (netplay_checkDivergence()) {

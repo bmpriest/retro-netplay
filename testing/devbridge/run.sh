@@ -36,7 +36,12 @@
 set -eu
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH= cd -- "$HERE/../.." && pwd)
-DEVBRIDGE=${DEVBRIDGE:-$ROOT/../DevBridge.pak}
+if [ -z "${DEVBRIDGE:-}" ]; then
+	if [ -d "$ROOT/../DevBridge.pak" ]; then DEVBRIDGE=$ROOT/../DevBridge.pak
+	elif [ -d "$ROOT/../../DevBridge.pak" ]; then DEVBRIDGE=$ROOT/../../DevBridge.pak
+	else DEVBRIDGE=$ROOT/../DevBridge.pak
+	fi
+fi
 HELPERS=/tmp/netplay-devbridge
 OUT=$ROOT/testing/results/devbridge
 

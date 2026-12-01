@@ -3719,16 +3719,19 @@ bool NS_arm(NS_Role role, const char* peer_ip, char* err, int errlen) {
 	return true;
 }
 
-void NS_disarm(void) {
+static bool is_beta_pak(void) {
+	const char* base = strrchr(ns_pak, '/');
+	base = base ? base + 1 : ns_pak;
+	return !strcmp(base, "Netplay-Beta") || !strcmp(base, "Netplay-Beta.pak");
+}
+
+static void teardown_hooks(void) {
 	char cmd[1200];
-	notify_guests_session_end();
-	NS_brokerStop();
-	NS_announceStop();
-	NS_compatServeStop();
 #ifdef NETPLAY_SPRUCE
 	snprintf(cmd, sizeof(cmd), "sh '%s/launcher/ra-hook.sh' down >/dev/null 2>&1", ns_pak);
 	system(cmd);
 	snprintf(cmd, sizeof(cmd), "sh '%s/launcher/nds-hook.sh' down >/dev/null 2>&1", ns_pak);
+	system(cmd);
 #else
 	/* Takes both routes down - mounts, the boot hook, and any legacy stubs -
 	 * so "off" means off regardless of how this device was covered. */
@@ -3737,8 +3740,18 @@ void NS_disarm(void) {
 	         "USERDATA_PATH='%s/.userdata/%s' "
 	         "sh '%s/launcher/bind-mount.sh' down >/dev/null 2>&1",
 	         ns_sd, ns_platform, ns_sd, ns_platform, ns_sd, ns_platform, ns_pak);
-#endif
 	system(cmd);
+#endif
+	unlink("/tmp/netplay/active-pak");
+}
+
+void NS_disarm(void) {
+	char cmd[1200];
+	notify_guests_session_end();
+	NS_brokerStop();
+	NS_announceStop();
+	NS_compatServeStop();
+	teardown_hooks();
 
 	snprintf(cmd, sizeof(cmd), "rm -f '%s/session' '%s/force-shim'",
 	         ns_state, ns_state);
@@ -3762,7 +3775,11 @@ static void wifi_client_leave_adhoc(void);
  * With no session file the shim loads as a pure passthrough, so games launch
  * exactly as they would without us - the difference from NS_disarm is only
  * that the stubs stay in place, so the next session is one button press away
- * instead of a full reinstall across every Emus pak. */
+ * instead of a full reinstall across every Emus pak.
+ *
+ * Side-by-side Netplay-Beta installs always tear down their hooks on session
+ * end so they never leave mounts or /tmp/netplay/active-pak behind that could
+ * interfere with a release Netplay install that doesn't know about Beta. */
 void NS_endSession(void) {
 	char cmd[1200];
 	NS_SessionInfo session;
@@ -3771,6 +3788,7 @@ void NS_endSession(void) {
 	NS_brokerStop();
 	NS_announceStop();
 	NS_compatServeStop();
+	if (is_beta_pak()) teardown_hooks();
 	snprintf(cmd, sizeof(cmd), "rm -f '%s/session'", ns_state);
 	system(cmd);
 	snprintf(cmd, sizeof(cmd),

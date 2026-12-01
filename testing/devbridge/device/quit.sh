@@ -29,12 +29,31 @@ mode=$1
 # binary from /tmp under the same name. Plain BusyBox regex, no alternation.
 ra_pids() { pgrep 'ra[36][24]\.' 2>/dev/null; }
 [ "$mode" = minarch ] && ! pidof minarch.elf >/dev/null 2>&1 && ra_pids >/dev/null && mode=retroarch
+if [ "$mode" = any ]; then
+	if ra_pids >/dev/null; then mode=retroarch
+	elif pidof minarch.elf >/dev/null 2>&1; then mode=minarch
+	elif pidof dsperate >/dev/null 2>&1; then mode=dsp
+	elif pidof drastic >/dev/null 2>&1; then mode=nds
+	else
+		for p in mupen64plus flycast PPSSPPSDL_TrimUI PPSSPPSDL_Flip PPSSPPSDL_h700 PPSSPPSDL_A30; do
+			if pidof "$p" >/dev/null 2>&1; then
+				killall "$p" 2>/dev/null
+				sleep 2
+				pidof "$p" >/dev/null 2>&1 && killall -9 "$p" 2>/dev/null
+				echo "quit: term ($p)"
+				exit 0
+			fi
+		done
+		echo "quit: nothing running"
+		exit 0
+	fi
+fi
 case $mode in
 dsp) proc=dsperate; keys="menu:0.12:0.8 up:0.12:0.4 a:0.12:0" ;;
 nds) proc=drastic;  keys="menu:0.2:2 up:0.2:0.7 up:0.2:0.7 a:0.2:0" ;;
 minarch) proc=minarch.elf; keys="menu:0.12:1.5 up:0.1:0.6 a:0.12:0" ;;
 retroarch) proc=retroarch ;;
-*) echo "usage: quit.sh dsp|nds|minarch|retroarch" >&2; exit 2 ;;
+*) echo "usage: quit.sh dsp|nds|minarch|retroarch|any" >&2; exit 2 ;;
 esac
 
 alive() {

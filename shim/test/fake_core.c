@@ -215,8 +215,19 @@ static unsigned load_residue;
 static unsigned save_armed_at;
 static unsigned state_frame(void) { return state_blob[12] | (unsigned)state_blob[13] << 8; }
 
+/* FAKE_SAVE_NEEDS_RUNS=N: refuse to save or load a state until N frames have
+ * run, the way the Mupen64Plus cores start their emulator inside retro_run. */
+static unsigned runs_done;
+static bool save_not_ready(void) {
+	const char* need = getenv("FAKE_SAVE_NEEDS_RUNS");
+	if (!need || runs_done >= (unsigned)atoi(need)) return false;
+	fprintf(stderr, "core:save_not_ready after %u runs\n", runs_done);
+	return true;
+}
+
 void retro_run(void) {
 	HIT("run");
+	runs_done++;
 	{
 		bool updated = false;
 		if (cb_environment(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated)
@@ -370,6 +381,24 @@ void retro_run(void) {
 		                              RETRO_DEVICE_ID_ANALOG_X) |
 		               cb_input_state(2, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_MASK);
 		if (shown < 400) printf("core:ports p0=%d p1=%d unsynced=%d\n", p0, p1, unsynced);
+		/* FAKE_STATE_ANALOG: both players' left sticks, printed and folded
+		 * into the state's input hash (bytes 4..7), so a stick that differs
+		 * between the peers shows up as a desync. */
+		if (getenv("FAKE_STATE_ANALOG")) {
+			int16_t a[4] = {
+				cb_input_state(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X),
+				cb_input_state(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y),
+				cb_input_state(1, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X),
+				cb_input_state(1, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y),
+			};
+			static int analog_shown;
+			if (analog_shown++ < 400)
+				printf("core:analog p0=%d,%d p1=%d,%d\n", a[0], a[1], a[2], a[3]);
+			uint32_t h = (uint32_t)state_blob[4] | ((uint32_t)state_blob[5] << 8) |
+			             ((uint32_t)state_blob[6] << 16) | ((uint32_t)state_blob[7] << 24);
+			for (int k = 0; k < 4; k++) { h ^= (uint16_t)a[k]; h *= 16777619u; }
+			for (int k = 0; k < 4; k++) state_blob[4 + k] = (unsigned char)(h >> (8 * k));
+		}
 		/* FNV over the input stream: identical only if both peers ran the same
 		 * frames with the same inputs, in the same order. */
 		input_sum ^= (unsigned)p0; input_sum *= 16777619u;
@@ -450,6 +479,7 @@ static bool save_fails_now(void) {
 
 bool retro_serialize(void* data, size_t size) {
 	HIT("serialize");
+	if (save_not_ready()) return false;
 	if (save_fails_now()) return false;
 	size_t pad = state_pad();
 	if (size < sizeof(state_blob) + pad) return false;
@@ -472,6 +502,7 @@ bool retro_serialize(void* data, size_t size) {
 
 bool retro_unserialize(const void* data, size_t size) {
 	HIT("unserialize");
+	if (save_not_ready()) return false;
 	size_t pad = state_pad();
 	if (size < sizeof(state_blob) + pad) return false;
 	if (noise_pad(pad)) memcpy(noise, (const unsigned char*)data + sizeof(state_blob), pad);

@@ -51,6 +51,7 @@ peer's first frame, at most a heartbeat later even from v1.1.0).
 | v1.0.0 | 18 | none (legacy) |
 | v1.1.0 | 18 | none (legacy) |
 | v1.2.0 | 18 | `NPF_DELAY_SWITCH`, `NPF_UDP_REDUNDANCY8`, `NPF_RTT_DATAGRAM`, `NPF_ROLLBACK` |
+| next (unreleased) | 18 | v1.2.0's, and `NPF_ANALOG` |
 
 | Bit | Feature | What a legacy peer would do without the gate |
 |---|---|---|
@@ -58,6 +59,7 @@ peer's first frame, at most a heartbeat later even from v1.1.0).
 | 1 | `NPF_UDP_REDUNDANCY8`: input and hash datagrams carry up to 8 entries | drop every datagram with more than 3, so every input is asked for again over TCP |
 | 2 | `NPF_RTT_DATAGRAM`: round-trip probes also go as datagrams, so a state transfer on the stream does not inflate them | drop them (harmless; nothing is sent) |
 | 3 | `NPF_ROLLBACK`: the session identity may carry rollback's offer bits; the host decides rollback in the core exchange | refuse the session ("mode differs") |
+| 4 | `NPF_ANALOG`: input entries are `{frame, buttons, analog}` (12 bytes) on the stream and in datagrams, the analog word one byte per stick axis; lockstep feeds both players' sticks to the core (rollback and the linked-console modes keep them neutral) | drop every 12-byte input, then stop for want of the peer's input; without the bit both sides run neutral sticks, as before |
 
 Rollback's own later additions (re-entry, `RB_MODE_REENTER`) are agreed inside
 rollback's identity bits, between builds that both have `NPF_ROLLBACK`.
@@ -97,6 +99,9 @@ the same way.
   redundancy gate makes it fail (the old build asked for ~80 inputs again).
 - `NETLINK_TEST_FEATURES=legacy` makes a shim send no features, and hex bits
   make it announce fewer (`shim/test/adapt.sh` uses it for a legacy guest).
+- `shim/test/analog.sh`: with `NPF_ANALOG` on both sides each core sees both
+  players' sticks on the right ports, by datagram and over the stream, in
+  sync; against `NETLINK_TEST_FEATURES=legacy` both run neutral sticks.
 - `testing/test-rollback-agree.sh` covers the app's side: rollback only for a
   peer with `NPF_ROLLBACK`.
 - `testing/test-announce-features.sh`: a legacy host's two announcements give
