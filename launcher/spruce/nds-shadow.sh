@@ -67,11 +67,27 @@ if [ "$bin" = drastic ] || [ "$bin" = drastic64 ]; then
 	real=/tmp/netplay/nds/drastic
 	LD_PRELOAD="$radio${LD_PRELOAD:+:$LD_PRELOAD}" np_nds_run "$real" "$@"
 fi
+# Test hook (docs/experimental-cores.md): /tmp/netplay/override-dsperate names
+# another DSperate build to run instead, such as handheld-link-cores' patched
+# v3.0.3, which takes the LAN timeout as DSPERATE_MP_TIMEOUT_MS. Lines of
+# /tmp/netplay/override-dsperate.env (NAME=VALUE) are exported for it.
+if [ "$bin" = dsperate ] && [ -r /tmp/netplay/override-dsperate ]; then
+	_over=$(head -n 1 /tmp/netplay/override-dsperate)
+	if [ -x "$_over" ]; then
+		real=$_over
+		echo "netplay: test override, DSperate $real" >&2
+		if [ -r /tmp/netplay/override-dsperate.env ]; then
+			while IFS= read -r _kv; do
+				case "$_kv" in [A-Z_]*=*) export "$_kv" ;; esac
+			done < /tmp/netplay/override-dsperate.env
+		fi
+	fi
+fi
 # spruce's own DSperate. Netplay's LAN fixes are upstream from v3.5.0, which
 # spruce ships, so Netplay carries no DSperate of its own. One older than
 # that (no DS_LAN_TIMEOUT_MS; Netplay's Cores screen shows it as present, not
 # ready) plays this game offline rather than a session it cannot hold.
-if ! grep -q DS_LAN_TIMEOUT_MS "$real" 2>/dev/null; then
+if ! grep -q -e DS_LAN_TIMEOUT_MS -e DSPERATE_MP_TIMEOUT_MS "$real" 2>/dev/null; then
 	echo "netplay: spruce's DSperate predates v3.5.0; playing offline" >&2
 	exec "$real" "$@"
 fi
@@ -79,5 +95,8 @@ if [ "$role" = host ]; then set -- "$@" --lan-host Netplay; else set -- "$@" --l
 DS_LAN_TIMEOUT_MS=100
 grep -q '^adhoc_ssid=' "$NETPLAY_SESSION" && DS_LAN_TIMEOUT_MS=50
 export DS_LAN_TIMEOUT_MS
+# The same budget for a build that reads it under the other name, unless the
+# override's env set its own.
+[ -n "${DSPERATE_MP_TIMEOUT_MS:-}" ] || export DSPERATE_MP_TIMEOUT_MS=$DS_LAN_TIMEOUT_MS
 set -- "$@" --no-autoload
 np_nds_run "$real" "$@"

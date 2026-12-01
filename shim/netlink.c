@@ -186,9 +186,10 @@ typedef struct __attribute__((packed)) {
 	uint32_t protocol;
 } NetLinkHello;
 
+/* Allocated to size: most link packets are a few bytes, a few are 16 KB. */
 typedef struct {
-	uint8_t data[NETLINK_MAX_PACKET];
-	size_t  len;
+	uint8_t* data;
+	size_t   len;
 } QueuedPacket;
 
 typedef struct {
@@ -1137,9 +1138,22 @@ static void queue_push(const uint8_t* data, size_t len) {
 		nl.dropped++;
 		return;
 	}
-	memcpy(nl.queue[nl.q_tail].data, data, len);
+	uint8_t* copy = malloc(len);
+	if (!copy) { nl.dropped++; return; }
+	memcpy(copy, data, len);
+	nl.queue[nl.q_tail].data = copy;
 	nl.queue[nl.q_tail].len = len;
 	nl.q_tail = next;
+}
+
+/* Caller holds nl.lock. */
+static void queue_clear(void) {
+	while (nl.q_head != nl.q_tail) {
+		free(nl.queue[nl.q_head].data);
+		nl.queue[nl.q_head].data = NULL;
+		nl.q_head = (nl.q_head + 1) % QUEUE_SIZE;
+	}
+	nl.q_head = nl.q_tail = 0;
 }
 
 /* Hand a finished transfer to the emulator thread. Takes ownership of buf on
@@ -1203,7 +1217,7 @@ static void drop_connection(const char* reason) {
 	if (nl.connected) {
 		nl.connected = false;
 		nl.disconnect_event = true;
-		nl.q_head = nl.q_tail = 0;
+		queue_clear();
 		nl.backpressure = false;
 		nl.req_pending = false;
 		/* Whatever the peer's last state was, it is gone now. Leaving this set
@@ -1511,13 +1525,16 @@ static void* worker(void* arg) {
 		}
 
 		uint16_t size = ntohs(hdr.size);
-		if (size > NETLINK_MAX_PACKET) {
+		/* Only a core's link packet may be larger, and only up to
+		 * NETLINK_MAX_DATA (NPF_BIG_PACKETS; a peer without it never sends
+		 * one). */
+		if (size > (hdr.cmd == CMD_DATA ? NETLINK_MAX_DATA : NETLINK_MAX_PACKET)) {
 			nl_log("oversized packet (%u bytes)\n", size);
 			drop_connection("framing lost");
 			continue;
 		}
 
-		uint8_t buf[NETLINK_MAX_PACKET];
+		uint8_t buf[NETLINK_MAX_DATA];
 		if (size && !read_all(nl.fd, buf, size, TIMEOUT_MS)) { drop_connection("payload read failed"); continue; }
 
 		nl_now(&nl.last_rx);
@@ -2587,8 +2604,10 @@ bool NetLink_send(int flags, const void* buf, size_t len, uint16_t client_id) {
 	(void)client_id; /* Two players: the only destination is the peer. */
 
 	if (!buf || !len) return true; /* flush-only request */
-	if (len > NETLINK_MAX_PACKET) {
-		nl_log("refusing to send %zu bytes (max %d)\n", len, NETLINK_MAX_PACKET);
+	size_t max = NetLink_featureAgreed(NPF_BIG_PACKETS) ? NETLINK_MAX_DATA : NETLINK_MAX_PACKET;
+	if (len > max) {
+		nl_log("refusing to send %zu bytes (max %zu%s)\n", len, max,
+		       max == NETLINK_MAX_PACKET ? ", the peer's build takes no more" : "");
 		return false;
 	}
 
@@ -2606,6 +2625,8 @@ bool NetLink_popPacket(void* out, size_t out_cap, size_t* out_len) {
 	size_t n = p->len < out_cap ? p->len : out_cap;
 	memcpy(out, p->data, n);
 	*out_len = n;
+	free(p->data);
+	p->data = NULL;
 	nl.q_head = (nl.q_head + 1) % QUEUE_SIZE;
 	pthread_mutex_unlock(&nl.lock);
 	return true;

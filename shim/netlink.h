@@ -26,6 +26,10 @@
 
 #define NETLINK_DEFAULT_PORT 55437
 #define NETLINK_MAX_PACKET   2048
+/* A core's link packet (CMD_DATA) when both sides have NPF_BIG_PACKETS:
+ * gpSP Plus's dual cable sends 16 KB chunks plus a header. The frame size
+ * field is 16 bits, so this can grow to 65535. */
+#define NETLINK_MAX_DATA     20480
 
 /* Upper bound on a peer-declared state size. Generous - picodrive's is 678KB -
  * but finite, so a malformed or hostile header cannot ask for a 4GB malloc. */

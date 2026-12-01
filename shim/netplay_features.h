@@ -53,10 +53,15 @@ enum {
 	 * datagrams. A legacy build drops a datagram or stream input of any other
 	 * size, and would run every frame without the peer's input. */
 	NPF_ANALOG          = 1u << 4,
+	/* Accepts core link packets (CMD_DATA) up to NETLINK_MAX_DATA bytes
+	 * instead of NETLINK_MAX_PACKET. A legacy build reads a larger frame as
+	 * lost framing and drops the connection. gpSP Plus's dual cable sends
+	 * its GBA's state in 16 KB chunks. */
+	NPF_BIG_PACKETS     = 1u << 5,
 };
 
 /* Everything this build has. */
 #define NPF_LOCAL (NPF_DELAY_SWITCH | NPF_UDP_REDUNDANCY8 | NPF_RTT_DATAGRAM | NPF_ROLLBACK | \
-                   NPF_ANALOG)
+                   NPF_ANALOG | NPF_BIG_PACKETS)
 
 #endif

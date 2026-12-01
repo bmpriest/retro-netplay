@@ -61,6 +61,13 @@ static void np_start(uint16_t client_id, retro_netpacket_send_t send_fn,
 static void np_receive(const void* buf, size_t len, uint16_t client_id) {
 	np_rx_count++;
 	if (len && ((const char*)buf)[0] == 'B') np_rx_burst++;
+	if (len > 1 && ((const char*)buf)[0] == 'G') { /* the peer's FAKE_CORE_BIG packet */
+		const unsigned char* b = buf;
+		size_t bad = 0;
+		for (size_t i = 1; i < len; i++) if (b[i] != (unsigned char)(i * 7)) bad++;
+		printf("core:big_rx from=%u len=%zu %s\n", client_id, len, bad ? "corrupt" : "intact");
+		return;
+	}
 	printf("core:np_recv from=%u len=%zu data=%.*s\n",
 	       client_id, len, (int)len, (const char*)buf);
 	/* A core is allowed to poll from inside its own receive handler. The shim
@@ -317,6 +324,24 @@ void retro_run(void) {
 		char msg[32];
 		int n = snprintf(msg, sizeof(msg), "P%u-%u", np_local_id, np_seq++);
 		np_send(RETRO_NETPACKET_RELIABLE, msg, (size_t)n, RETRO_NETPACKET_BROADCAST);
+	}
+
+	/* FAKE_CORE_BIG=N: on the first linked frame, send one N-byte packet
+	 * ('G', then i * 7) - gpSP Plus's dual cable sends its state in 16 KB
+	 * chunks. Logs whether the shim took it. */
+	{
+		static int big_done = 0;
+		const char* big = getenv("FAKE_CORE_BIG");
+		if (np_started && np_send && big && !big_done) {
+			big_done = 1;
+			size_t n = (size_t)atoi(big);
+			unsigned char* b = malloc(n);
+			b[0] = 'G';
+			for (size_t i = 1; i < n; i++) b[i] = (unsigned char)(i * 7);
+			np_send(RETRO_NETPACKET_RELIABLE, b, n, RETRO_NETPACKET_BROADCAST);
+			free(b);
+			printf("core:big_sent len=%zu\n", n);
+		}
 	}
 
 	/* FAKE_CORE_BURST=N: on the first linked frame, put N packets on the

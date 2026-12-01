@@ -1,0 +1,291 @@
+gpSP Plus (Ninoh-FOX/gpsp c240340) + RFU fixes from handheld-link-cores' gpSP RFU v3 (Squirbie)
+
+Base: https://github.com/Ninoh-FOX/gpsp at c240340 (gpSP Plus v1.2.1-cable_link).
+gpSP Plus already has its own RFU fixes (32-slot queue, stale empty-answer
+skipping, one host packet per frame on the client, the host waiting for a
+steady client's late answer, poll every 4096 cycles, length checks). This adds
+what Squirbie's v3 has and gpSP Plus does not:
+
+- cpu_threaded.c: arm64 Linux platform_cache_sync does the full
+  dc cvau / dsb ish / ic ivau / dsb ish; isb sequence (Squirbie 0001, as is).
+  Only needed with a toolchain whose __clear_cache lacks the DSB (zig);
+  harmless with gcc.
+- rfu.c, peer checks: NET_RFU_DISCONNECT, HOST_SEND and CLIENT_SEND/ACK are
+  accepted only from the current peer's libretro client id; HOST_SEND's
+  length is checked against the 128-byte slot.
+- rfu.c, deferred goodbye: a DISCONNECT message is applied once the packets
+  queued before it have been read, so the game gets the last greeting
+  (rfu_net_disconnect, the network losing a peer, stays immediate).
+- rfu.c, queue depth: a client's ACK carries its host-packet queue length in
+  the fourth word, tagged 'Q' (0x51000000; stock and older gpSP Plus send 0
+  there and never read it). The host's game holds an exchange while a client
+  that has not answered yet reports more than 10 queued (bounded by the
+  game's own timeout; reports are cleared when it fires).
+
+Not taken from v3: its 128-entry ring queue and 2.8 ms response cap (gpSP
+Plus's queue + stale skipping and its wait for late clients cover the same
+ground differently). Wire format unchanged apart from the ACK's spare word.
+
+diff --git a/cpu_threaded.c b/cpu_threaded.c
+index 0978f79..d78455f 100644
+--- a/cpu_threaded.c
++++ b/cpu_threaded.c
+@@ -244,6 +244,23 @@ typedef struct
+   void platform_cache_sync(void *baseaddr, void *endptr) {
+     ctr_flush_invalidate_cache();
+   }
++#elif defined(ARM64_ARCH) && defined(__linux__)
++  /* hanbang: zig's compiler-rt __clear_cache has no DSB ISH after the IC IVAU loop,
++     so a Cortex-A53 could fetch stale (zero = UDF) words from freshly emitted
++     blocks and die with SIGILL. Do the full architectural sequence here. */
++  void platform_cache_sync(void *baseaddr, void *endptr) {
++    uintptr_t start = (uintptr_t)baseaddr, end = (uintptr_t)endptr;
++    uintptr_t ctr, a, dline, iline;
++    __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
++    dline = (uintptr_t)4 << ((ctr >> 16) & 15);
++    iline = (uintptr_t)4 << (ctr & 15);
++    for (a = start & ~(dline - 1); a < end; a += dline)
++      __asm__ volatile("dc cvau, %0" :: "r"(a) : "memory");
++    __asm__ volatile("dsb ish" ::: "memory");
++    for (a = start & ~(iline - 1); a < end; a += iline)
++      __asm__ volatile("ic ivau, %0" :: "r"(a) : "memory");
++    __asm__ volatile("dsb ish\n\tisb" ::: "memory");
++  }
+ #elif defined(ARM_ARCH) || defined(ARM64_ARCH)
+   void platform_cache_sync(void *baseaddr, void *endptr) {
+     __clear_cache(baseaddr, endptr);
+diff --git a/rfu.c b/rfu.c
+index 693e1e5..561bb06 100644
+--- a/rfu.c
++++ b/rfu.c
+@@ -72,6 +72,16 @@
+ // read is a system call, and there are hundreds of events per frame.
+ #define RFU_POLL_CYCLES    4096
+ 
++// From handheld-link-cores' gpSP RFU v3 (Squirbie): a client puts the length
++// of its host-packet queue in the fourth word of its ACK, tagged 'Q' (stock
++// builds and older gpSP Plus send 0 there and never read it). While a
++// client that has not answered yet reports more than RFU_PEER_Q_MAX queued
++// packets, the host's game does not get its next exchange (bounded by the
++// game's own timeout): the host stops piling packets onto a client that is
++// already behind, instead of the client draining them two a frame later.
++#define RFU_QINFO_TAG   0x51000000
++#define RFU_PEER_Q_MAX  10
++
+ // Debug print logic:
+ #ifdef RFU_DEBUG
+   #define RFU_DEBUG_LOG(...) printf(__VA_ARGS__)
+@@ -195,6 +205,8 @@ static struct {
+     u8 qowed;        // Empty packets that may still be skipped
+     u16 recent;      // A bit per read (newest lowest): an answer was there
+     u8 slack;        // Late answers let queue up (RFU_HOST_SLACK)
++    u8 disc_pending; // Said goodbye: freed once its queued packets are read
++    u16 peer_q;      // Its queue of host packets, from its last ACK (RFU_QINFO_TAG)
+     struct {
+       u32 datalen;   // Byte count of data waiting to be polled.
+       u8  data[16];  // Data received from client.
+@@ -207,6 +219,7 @@ static struct {
+   u16 clnum;         // Client number (0 to 3)
+   u16 host_id;       // Client ID for the host device.
+   u8 frame_reads;    // Host packets the game read this frame.
++  u8 disc_pending;   // The host said goodbye: disconnect once the queue is read
+   // Store host received packets
+   struct {
+     u16 hblen;       // Bytes received from the host.
+@@ -241,16 +254,20 @@ static t_client_broadcast rfu_peer_bcst[MAX_RFU_PEERS];
+ void netpacket_send(uint16_t client_id, const void *buf, size_t len);
+ void netpacket_poll_receive();
+ 
+-static void rfu_net_send_cmd(int client_id, u32 ptype, u32 h) {
++static void rfu_net_send_cmd_x(int client_id, u32 ptype, u32 h, u32 extra) {
+   u32 pkt[4] = {
+     netorder32(NET_RFU_HEADER),  // RFU1 header
+     netorder32(ptype),           // Message type
+     netorder32(h),               // Header word
+-    0
++    netorder32(extra)            // 0, or a client ACK's queue length (RFU_QINFO_TAG)
+   };
+   netpacket_send(client_id, pkt, 16);
+ }
+ 
++static void rfu_net_send_cmd(int client_id, u32 ptype, u32 h) {
++  rfu_net_send_cmd_x(client_id, ptype, h, 0);
++}
++
+ static void rfu_net_send_bcast(u32 ptype, u32 h, const u32 *pload) {
+   u32 i;
+   u32 pkt[9] = {
+@@ -615,6 +632,9 @@ static s32 rfu_process_command() {
+                   (RFU_PKT_QUEUE_SIZE - 1) * sizeof(rfu_host.clients[i].pkts[0]));
+           rfu_host.clients[i].pkts[RFU_PKT_QUEUE_SIZE - 1].datalen = 0;
+         }
++        // A client that said goodbye leaves once the game read what it sent first
++        if (rfu_host.clients[i].disc_pending && !rfu_host.clients[i].pkts[0].datalen)
++          memset(&rfu_host.clients[i], 0, sizeof(rfu_host.clients[i]));
+       }
+       // Copy data into words into the RFU buffer.
+       for (i = 0; i < (bufbytes + 3) / 4; i++)
+@@ -635,6 +655,11 @@ static s32 rfu_process_command() {
+       memmove(&rfu_client.pkts[0], &rfu_client.pkts[1],
+               sizeof(rfu_client.pkts[0]) * (RFU_PKT_QUEUE_SIZE - 1));
+       rfu_client.pkts[RFU_PKT_QUEUE_SIZE - 1].hblen = 0;
++      // The host said goodbye: the game has now read everything sent before it
++      if (rfu_client.disc_pending && !rfu_client.pkts[0].hblen) {
++        memset(&rfu_client, 0, sizeof(rfu_client));
++        rfu_state = RFU_STATE_IDLE;
++      }
+       return cnt;
+     }
+     break;
+@@ -690,6 +715,20 @@ static bool rfu_host_late() {
+   return false;
+ }
+ 
++// True while a client that has not answered this exchange yet says its queue
++// of our packets is longer than RFU_PEER_Q_MAX (RFU_QINFO_TAG): the host's
++// game waits instead of sending it more. Only a client that reported its
++// queue counts; older builds never do.
++static bool rfu_host_wait_peer() {
++  u32 i;
++  for (i = 0; i < 4; i++)
++    if (rfu_host.clients[i].devid && !rfu_host.clients[i].disc_pending &&
++        !rfu_host.clients[i].pkts[0].datalen &&
++        rfu_host.clients[i].peer_q > RFU_PEER_Q_MAX)
++      return true;
++  return false;
++}
++
+ // Returns true if a Wait event can finish due to new data being available.
+ static bool rfu_data_avail() {
+   if (rfu_state == RFU_STATE_CLIENT) {
+@@ -965,35 +1004,51 @@ void rfu_net_receive(const void* buf, size_t len, uint16_t client_id) {
+         // Clear the client from the list
+         u32 clnum = (hdata >> 16) & 0x3;
+         u16 cldid = hdata & 0xffff;
+-        if (rfu_host.clients[clnum].devid == cldid)
+-          memset(&rfu_host.clients[clnum], 0, sizeof(rfu_host.clients[clnum]));
++        if (rfu_host.clients[clnum].devid == cldid &&
++            rfu_host.clients[clnum].client_id == client_id) {
++          // What it sent before saying goodbye is still read by the game
++          if (rfu_host.clients[clnum].pkts[0].datalen)
++            rfu_host.clients[clnum].disc_pending = 1;
++          else
++            memset(&rfu_host.clients[clnum], 0, sizeof(rfu_host.clients[clnum]));
++        }
+       }
+-      else if (rfu_state == RFU_STATE_CLIENT) {
+-        // Go back to idle state!
+-        memset(&rfu_client, 0, sizeof(rfu_client));
+-        rfu_state = RFU_STATE_IDLE;
++      else if (rfu_state == RFU_STATE_CLIENT && client_id == rfu_client.host_id) {
++        // Go back to idle state, once the game has the host's last packets
++        if (rfu_client.pkts[0].hblen)
++          rfu_client.disc_pending = 1;
++        else {
++          memset(&rfu_client, 0, sizeof(rfu_client));
++          rfu_state = RFU_STATE_IDLE;
++        }
+       }
+       break;
+ 
+     case NET_RFU_HOST_SEND:
+       // Only possible if we are a client
+-      if (rfu_state == RFU_STATE_CLIENT) {
++      if (rfu_state == RFU_STATE_CLIENT && client_id == rfu_client.host_id &&
++          !rfu_client.disc_pending) {
+         u32 blen = hdata & 0x7f;
+-        if (len >= blen + 12) {
+-          u32 i;
+-          // ACK the reception (so they know we are alive!)
+-          rfu_net_send_cmd(client_id, NET_RFU_CLIENT_ACK,
+-                           rfu_client.devid | (rfu_client.clnum << 16));
+-          // Receive data from the host. Queue que packet if possible
++        if (len >= blen + 12 && blen <= sizeof(rfu_client.pkts[0].hdata)) {
++          u32 i, n = 0;
++          // Receive data from the host. Queue the packet if possible
+           for (i = 0; i < RFU_PKT_QUEUE_SIZE; i++) {
+             if (!rfu_client.pkts[i].hblen) {
+               memcpy(&rfu_client.pkts[i].hdata, payl, blen);
+               rfu_client.pkts[i].hblen = blen;
+               RFU_DEBUG_LOG("Recv host packet (%d bytes) Q[#%d]\n", blen, i);
+-              return;
++              break;
+             }
+           }
+-          RFU_DEBUG_LOG("Client dropped a host packet\n");
++          if (i == RFU_PKT_QUEUE_SIZE) {
++            RFU_DEBUG_LOG("Client dropped a host packet\n");
++          }
++          while (n < RFU_PKT_QUEUE_SIZE && rfu_client.pkts[n].hblen)
++            n++;
++          // ACK the reception (so they know we are alive!), with our queue
++          rfu_net_send_cmd_x(client_id, NET_RFU_CLIENT_ACK,
++                             rfu_client.devid | (rfu_client.clnum << 16),
++                             RFU_QINFO_TAG | n);
+         }
+       }
+       break;
+@@ -1009,6 +1064,8 @@ void rfu_net_receive(const void* buf, size_t len, uint16_t client_id) {
+         // Validate the slot with device ID (and the size: the packet says
+         // it, and a client never sends more than 16 bytes)
+         if (rfu_host.clients[clid].devid == cdevid &&
++            rfu_host.clients[clid].client_id == client_id &&
++            !rfu_host.clients[clid].disc_pending &&
+             blen <= sizeof(rfu_host.clients[clid].pkts[0].data) &&
+             len >= blen + 12) {
+           rfu_host.clients[clid].clttl = 0;   // Account for packet reception
+@@ -1030,8 +1087,15 @@ void rfu_net_receive(const void* buf, size_t len, uint16_t client_id) {
+         u32 devid = hdata & 0xffff;
+         u32 clid = (hdata >> 16) & 0x3;
+ 
+-        if (rfu_host.clients[clid].devid == devid)
++        if (rfu_host.clients[clid].devid == devid &&
++            rfu_host.clients[clid].client_id == client_id) {
+           rfu_host.clients[clid].clttl = 0;   // Account for packet reception
++          if (ptype == NET_RFU_CLIENT_ACK && len >= 16) {
++            u32 extra = upack32(&((const u8*)buf)[12]);
++            if ((extra & 0xff000000) == RFU_QINFO_TAG)
++              rfu_host.clients[clid].peer_q = extra & 0xffff;
++          }
++        }
+       }
+     };
+   } else {
+@@ -1076,15 +1140,23 @@ bool rfu_update(unsigned cycles) {
+         rfu_comstate = RFU_COMSTATE_WAITRESP;
+         RFU_DEBUG_LOG("Wait command resp: disconnect\n");
+       }
+-      else if (rfu_data_avail()) {
++      else if ((rfu_state != RFU_STATE_HOST || !rfu_host_wait_peer() ||
++                !rfu_timeout_cycles) && rfu_data_avail()) {
+         // Some event is available!
++        if (rfu_state == RFU_STATE_HOST && !rfu_timeout_cycles) {
++          // Waited the game's whole timeout: forget the queue reports
++          u32 i;
++          for (i = 0; i < 4; i++)
++            rfu_host.clients[i].peer_q = 0;
++        }
+         rfu_buf[0] = 0x99660000 | RFU_CMD_RESP_DATA;
+         rfu_buf[1] = 0x80000000;
+         rfu_cnt = 0;
+         rfu_plen = 2;
+         rfu_comstate = RFU_COMSTATE_WAITRESP;
+       }
+-      else if (rfu_state == RFU_STATE_HOST && !rfu_resp_timeout && !rfu_host_late()) {
++      else if (rfu_state == RFU_STATE_HOST && !rfu_resp_timeout && !rfu_host_late() &&
++               !rfu_host_wait_peer()) {
+         // We "retransmitted" the message N times (not really, but the equivalent
+         // time has elapsed) and we simulate a lack of client response.
+         rfu_buf[0] = 0x99660000 | RFU_CMD_RESP_DATA | (1 << 8);
+@@ -1109,6 +1181,11 @@ bool rfu_update(unsigned cycles) {
+         rfu_plen = 2;
+         rfu_comstate = RFU_COMSTATE_WAITRESP;
+         RFU_DEBUG_LOG("Wait command resp: timeout\n");
++        {
++          u32 i;
++          for (i = 0; i < 4; i++)
++            rfu_host.clients[i].peer_q = 0;
++        }
+       }
+     }
+   }

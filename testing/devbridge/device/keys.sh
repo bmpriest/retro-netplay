@@ -46,7 +46,10 @@ in_menu() {
 	# MainUI (mainui.py) alive under the game, so its command line alone
 	# proves nothing. Only a menu with no game under it refuses.
 	# Brackets keep grep from finding its own command line.
+	# DS games run outside RetroArch: spruce's DSperate (or a test build of
+	# it) and DraStic.
 	grep -qs -e 'RetroArch/ra' -e 'netplay/ra/' -e 'minarch[.]elf' \
+		-e '/[d]sperate' -e '/[d]rastic' \
 		${KEYS_PROC_ROOT:-/proc}/[0-9]*/cmdline && return 1
 	grep -qs -e 'nextui[.]elf' -e 'DevBridge[.]pak/launch[.]sh' -e 'mainui[.]py' \
 		${KEYS_PROC_ROOT:-/proc}/[0-9]*/cmdline

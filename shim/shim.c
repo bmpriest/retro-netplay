@@ -1839,7 +1839,7 @@ static int netpacket_budget;
 static void link_note_delivery(void);
 
 static void deliver_packets(void) {
-	uint8_t buf[NETLINK_MAX_PACKET];
+	uint8_t buf[NETLINK_MAX_DATA];
 	size_t len;
 	while (netpacket_budget > 0 && NetLink_popPacket(buf, sizeof(buf), &len)) {
 		netpacket_budget--;

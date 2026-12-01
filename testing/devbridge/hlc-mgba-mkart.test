@@ -1,0 +1,109 @@
+# Mario Kart: Super Circuit - Squirbie's mGBA Dual (handheld-link-cores
+# 2026.11.24.2), VS race. Same flow and references as mkart.test (paired
+# mGBA). Their core takes the shared-screen lockstep (mode=netplay in the
+# session) and shows 1P or 2P from /tmp/hb_dual_screen; the runner sets both
+# and loads the core through /tmp/netplay/override-core.
+# Mario Kart: Super Circuit - instanced GBA link (paired mGBA), VS race.
+#
+# MULTI-PLAYER -> Multi-Pak link (host P1, guest P2) -> VS -> 100cc -> host
+# Mario, guest Yoshi -> Peach Circuit -> two minutes of random driving -> both
+# logs must show the instanced link agreed and no divergence.
+#
+# Each device shows its own console, so references differ by platform and by
+# role. Run with run.sh, which fills in {host_refs}, {guest_refs} and {helpers}.
+
+all:WAIT_FOR devbridge 30000
+# spruce has no MGBA system: GBA, with spruce's per-game core set to mgba so
+# Netplay's routing picks the paired mGBA (put back after the quit).
+host:OPEN_GAME MGBA "Game Boy Advance (MGBA)/Mario Kart - Super Circuit (USA).zip" # not-spruce
+#spruce host:OPEN_GAME GBA "Game Boy Advance (GBA)/Mario Kart - Super Circuit (USA).zip"
+WAIT 3000
+guest:OPEN_GAME MGBA "Game Boy Advance (MGBA)/Mario Kart - Super Circuit (USA).zip" # not-spruce
+#spruce guest:OPEN_GAME GBA "Game Boy Advance (GBA)/Mario Kart - Super Circuit (USA).zip"
+all:WAIT_FOR game 30000
+WAIT 8000
+
+# Polled (DevBridge ee0079b): over WiFi the lockstep stalls slow the intro
+# and the title settled after the 18 s a fixed check allowed.
+host:VERIFY_WAIT {host_refs}/mk-title.png 25000
+guest:VERIFY_WAIT {guest_refs}/mk-title.png 20000
+
+# MULTI-PLAYER, on both.
+host:TRM sh {helpers}/keys.sh --bg down:0.25:0.8 a:0.25:0
+guest:TRM sh {helpers}/keys.sh --bg down:0.25:0.8 a:0.25:0
+WAIT 4000
+
+# MULTI-PAK LINK. No check on the highlighted entry above: it differs from the
+# plain title by less than the animated background does. A lost press shows
+# up here instead, as single-player starting. Linked, the game finds its
+# partner and numbers the players.
+host:TRM sh {helpers}/keys.sh --bg a:0.25:0
+guest:TRM sh {helpers}/keys.sh --bg a:0.25:0
+WAIT 6000
+host:VERIFY_WAIT {host_refs}/mk-link-host.png 20000 threshold=15
+guest:VERIFY_WAIT {guest_refs}/mk-link-guest.png 20000 threshold=15
+
+# The link screen shows before the partner is found (P1 alone; within the
+# threshold of the P1+P2 reference) and ignores OK until it is. Checks poll
+# since DevBridge ee0079b and pass as soon as the screen shows, so give the
+# link time to come up before pressing.
+WAIT 4000
+host:TRM sh {helpers}/keys.sh --bg a:0.25:0
+guest:TRM sh {helpers}/keys.sh --bg a:0.25:0
+WAIT 4000
+host:VERIFY_WAIT {host_refs}/mk-choose-host.png 20000
+guest:VERIFY_WAIT {guest_refs}/mk-choose-guest.png 20000
+
+# Thresholds: these menus scroll an animated background, so a matching screen
+# scores up to ~9. CHOOSE A GAME and the cc screen sit only 11-14 apart and
+# keep the default 10; the link, character and track screens are 37+ from
+# anything else and get 15.
+# Player 1 picks VS, then 100cc; the guest's console follows over the link.
+host:TRM sh {helpers}/keys.sh down:0.25:1 a:0.25:4
+host:VERIFY_WAIT {host_refs}/mk-cc-host.png 20000
+guest:VERIFY_WAIT {guest_refs}/mk-cc-guest.png 20000
+host:TRM sh {helpers}/keys.sh down:0.25:0.8 a:0.25:4
+host:VERIFY_WAIT {host_refs}/mk-character-host.png 20000 threshold=15
+guest:VERIFY_WAIT {guest_refs}/mk-character-guest.png 20000 threshold=15
+
+# Host Mario (up-left of the start square), guest Yoshi (right of it).
+host:TRM sh {helpers}/keys.sh --bg up:0.25:0.6 left:0.25:0.6 a:0.25:0
+guest:TRM sh {helpers}/keys.sh --bg right:0.25:0.6 a:0.25:0
+WAIT 3000
+# Confirming a character takes a press from each player, and the paired
+# link can hold one side on CHOOSE A CHARACTER well past a fixed wait
+# (a run sat there for a whole 20 s verify after its single confirm was
+# lost). Confirm together three times, spaced out: A does nothing once
+# a side is confirmed, and a press that lands on the track screen only
+# picks the highlighted Mushroom Cup a moment before the step below.
+host:TRM sh {helpers}/keys.sh --bg a:0.25:0
+guest:TRM sh {helpers}/keys.sh --bg a:0.25:0
+WAIT 3000
+host:TRM sh {helpers}/keys.sh --bg a:0.25:0
+guest:TRM sh {helpers}/keys.sh --bg a:0.25:0
+WAIT 3000
+host:TRM sh {helpers}/keys.sh --bg a:0.25:0
+guest:TRM sh {helpers}/keys.sh --bg a:0.25:0
+WAIT 2000
+host:VERIFY_WAIT {host_refs}/mk-track-host.png 30000 threshold=30
+# The guest's track list only settles once the host has confirmed the cup
+# (before that it sits in the slide-in at ~15 against the settled
+# reference, right on the threshold). Confirm Mushroom Cup first, then
+# check the guest, then Peach Circuit -> confirm. Never B here: it
+# backs out.
+host:TRM sh {helpers}/keys.sh a:0.25:2
+guest:VERIFY_WAIT {guest_refs}/mk-track-guest.png 30000 threshold=30
+host:TRM sh {helpers}/keys.sh a:0.25:3 a:0.25:8
+
+host:TRM sh {helpers}/gameplay.sh --bg 120 a a a a+left a+right a+left a+right a+r a+l a+up
+guest:TRM sh {helpers}/gameplay.sh --bg 120 a a a a+left a+right a+left a+right a+r a+l a+up
+WAIT 123000
+all:SCREEN mk-after-race
+
+host:TRM sh {helpers}/check.sh shared Mario_Kart 50
+guest:TRM sh {helpers}/check.sh shared Mario_Kart 50
+
+# quit.sh: MinArch's own menu, then SIGTERM, then SIGKILL (QUIT_GAME's remote
+# presses stretched through a tunnel and left a Brick in the game).
+all:TRM sh {helpers}/quit.sh minarch
+all:WAIT_FOR devbridge 30000

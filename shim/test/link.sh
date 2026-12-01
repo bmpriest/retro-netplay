@@ -1365,6 +1365,39 @@ gc_check '! ls -d /tmp/netplay-guest-"$SID40"-* >/dev/null 2>&1' "the guest remo
 rm -rf "/tmp/netplay-guest-$OTHER-$$" "/tmp/netplay-host-$SID40.state"
 
 echo
+echo "== a 16 KB link packet (NPF_BIG_PACKETS)"
+# gpSP Plus's dual cable sends its GBA's state in 16 KB chunks. Between
+# current builds one crosses whole; to a build without the feature it is
+# refused at the sender (that build would drop the connection on it) and the
+# link carries on.
+big_pair() { # <label> <client env>
+	P=$((PORT + 60 + $3))
+	printf 'role=host\nport=%s\nmode=link\n'                  "$P" > "$OUT/$1-h.session"
+	printf 'role=client\nport=%s\npeer=127.0.0.1\nmode=link\n' "$P" > "$OUT/$1-c.session"
+	FAKE_CORE_BIG=16648 NETPLAY_REAL_CORE="$OUT/fake_libretro.so" NETPLAY_SESSION="$OUT/$1-h.session" \
+		"$OUT/harness" "$SHIM" 200 10 > "$OUT/$1-h.log" 2>&1 &
+	BH=$!
+	sleep 0.5
+	env $2 NETPLAY_REAL_CORE="$OUT/fake_libretro.so" NETPLAY_SESSION="$OUT/$1-c.session" \
+		"$OUT/harness" "$SHIM" 200 10 > "$OUT/$1-c.log" 2>&1 &
+	BC=$!
+	wait $BH 2>/dev/null || true
+	wait $BC 2>/dev/null || true
+}
+big_pair big "FAKE_CORE_BIG=16648" 0
+expect "$OUT/big-c.log" "core:big_rx from=0 len=16648 intact" "client got the host's 16 KB packet whole"
+expect "$OUT/big-h.log" "core:big_rx from=1 len=16648 intact" "host got the client's 16 KB packet whole"
+big_pair bigleg "NETLINK_TEST_FEATURES=legacy" 2
+expect "$OUT/bigleg-h.log" "refusing to send 16648 bytes (max 2048, the peer's build takes no more)" \
+	"to a legacy build the host refuses it"
+expect "$OUT/bigleg-c.log" "core:np_recv from=0 .*data=P0-" "and the legacy link carries on"
+if grep -q "framing lost" "$OUT/bigleg-h.log" "$OUT/bigleg-c.log"; then
+	echo "  MISS the legacy link dropped"; fail=1
+else
+	echo "  ok   no dropped connection"
+fi
+
+echo
 if [ "$fail" -eq 0 ]; then
 	echo "PASS"
 else

@@ -92,8 +92,10 @@ guest:VERIFY_WAIT {guest_refs}/dsp-mk-select-game.png 15000
 # VS, then host Mario, guest Luigi.
 host:TRM sh {helpers}/keys.sh a:0.2:0
 WAIT 3000
-host:VERIFY_WAIT {host_refs}/dsp-mk-character.png 8000
-guest:VERIFY_WAIT {guest_refs}/dsp-mk-character.png 8000
+# Per role: each console highlights its own name (host the first, guest the
+# second).
+host:VERIFY_WAIT {host_refs}/dsp-mk-character-host.png 8000
+guest:VERIFY_WAIT {guest_refs}/dsp-mk-character-guest.png 8000
 guest:TRM sh {helpers}/keys.sh right:0.2:0.6
 all:TRM sh {helpers}/keys.sh --bg a:0.2:0
 WAIT 3000

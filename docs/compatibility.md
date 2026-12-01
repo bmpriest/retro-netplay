@@ -51,7 +51,7 @@ peer's first frame, at most a heartbeat later even from v1.1.0).
 | v1.0.0 | 18 | none (legacy) |
 | v1.1.0 | 18 | none (legacy) |
 | v1.2.0 | 18 | `NPF_DELAY_SWITCH`, `NPF_UDP_REDUNDANCY8`, `NPF_RTT_DATAGRAM`, `NPF_ROLLBACK` |
-| next (unreleased) | 18 | v1.2.0's, and `NPF_ANALOG` |
+| next (unreleased) | 18 | v1.2.0's, and `NPF_ANALOG`, `NPF_BIG_PACKETS` |
 
 | Bit | Feature | What a legacy peer would do without the gate |
 |---|---|---|
@@ -60,6 +60,7 @@ peer's first frame, at most a heartbeat later even from v1.1.0).
 | 2 | `NPF_RTT_DATAGRAM`: round-trip probes also go as datagrams, so a state transfer on the stream does not inflate them | drop them (harmless; nothing is sent) |
 | 3 | `NPF_ROLLBACK`: the session identity may carry rollback's offer bits; the host decides rollback in the core exchange | refuse the session ("mode differs") |
 | 4 | `NPF_ANALOG`: input entries are `{frame, buttons, analog}` (12 bytes) on the stream and in datagrams, the analog word one byte per stick axis; lockstep feeds both players' sticks to the core (rollback and the linked-console modes keep them neutral) | drop every 12-byte input, then stop for want of the peer's input; without the bit both sides run neutral sticks, as before |
+| 5 | `NPF_BIG_PACKETS`: a core's link packet (`CMD_DATA`) may be up to `NETLINK_MAX_DATA` (20 KB) instead of 2 KB; gpSP Plus's dual cable sends 16 KB chunks | read the frame as lost framing and drop the connection |
 
 Rollback's own later additions (re-entry, `RB_MODE_REENTER`) are agreed inside
 rollback's identity bits, between builds that both have `NPF_ROLLBACK`.
@@ -102,6 +103,9 @@ the same way.
 - `shim/test/analog.sh`: with `NPF_ANALOG` on both sides each core sees both
   players' sticks on the right ports, by datagram and over the stream, in
   sync; against `NETLINK_TEST_FEATURES=legacy` both run neutral sticks.
+- `shim/test/link.sh` (last section): a 16 KB link packet crosses whole
+  between current builds; to `NETLINK_TEST_FEATURES=legacy` the sender
+  refuses it and the link carries on (`NPF_BIG_PACKETS`).
 - `testing/test-rollback-agree.sh` covers the app's side: rollback only for a
   peer with `NPF_ROLLBACK`.
 - `testing/test-announce-features.sh`: a legacy host's two announcements give
