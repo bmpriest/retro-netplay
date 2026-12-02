@@ -1263,10 +1263,11 @@ def session_screen() -> bool:
                 purpose = big if i == 0 else small
                 Display.render_text(line, margin, y, Theme.text_color(purpose), purpose, crop_w=split - 2 * margin)
                 y += int(Display.get_text_dimensions(purpose, "Ag")[1]) + 6
-            left_bottom = y
             rx, rw = split + margin // 2, width - split - margin - margin // 2
             step = int(Display.get_text_dimensions(small, "Ag")[1]) + 4
             y = top
+            waiting_code = (host and status.get("inet_room")
+                            and status.get("link") not in ("connected", "lost", "left"))
             for i, (line, bright) in enumerate(right):
                 x = rx
                 if i == 1 and wifi_icon and status.get("network", "wifi") == "wifi" and not status.get("inet_room"):
@@ -1276,12 +1277,21 @@ def session_screen() -> bool:
                     color = Theme.text_color(big if bright else small)
                     Display.render_text(line, x, y, color, small, crop_w=rw - (x - rx))
                 y += step
-            if host and status.get("inet_room") and status.get("link") not in ("connected", "lost", "left"):
-                y = write_lines("On the other device: Join over Internet", max(y, left_bottom) + 6, small)
-                code = list(status.get("inet_room", "").ljust(ROOM_LEN)[:ROOM_LEN] +
-                            status.get("inet_passkey", "").ljust(8)[:8])
-                prepare_code_badges()
-                draw_code([c.strip() for c in code], -1, y + 6)
+                # An internet room's password, under its number, until the
+                # guest is in: two rows of four button badges.
+                if i == 0 and waiting_code:
+                    from . import glyphs
+                    Display.render_text("Password", rx, y + 4, Theme.text_color(small), small)
+                    y += step + 4
+                    b = min(code_badge_size(), max(16, (rw - 3 * 6) // 4))
+                    passkey = status.get("inet_passkey", "").ljust(8)[:8]
+                    for row in range(2):
+                        for col in range(4):
+                            sym = passkey[row * 4 + col].strip()
+                            badge = glyphs.code_symbol(sym, b) if sym else None
+                            if badge:
+                                Display.render_image(str(badge), rx + col * (b + 6), y)
+                        y += b + 6
             # Configuration, selected, at the bottom of the left column: the
             # theme's selected row, as the lists draw it.
             label_h = int(Display.get_text_dimensions(big, "Ag")[1])

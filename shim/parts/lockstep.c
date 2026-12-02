@@ -487,10 +487,12 @@ static void failure_overlay_message(char* out, size_t len) {
 		snprintf(out, len, "Exiting game...");
 		return;
 	}
-	const char* choice = failure_choice == FAILURE_WAIT ? "Wait and retry"
-	                   : failure_choice == FAILURE_EXIT ? "Exit game"
-	                   : "Continue solo";
-	snprintf(out, len, "%s Choice: %s. Left Right, A select. B waits.",
+	/* Two lines: what happened, then the choice between < > (left/right
+	 * change it, A takes it, B waits). */
+	const char* choice = failure_choice == FAILURE_WAIT ? "Wait and Retry"
+	                   : failure_choice == FAILURE_EXIT ? "Exit Game"
+	                   : "Continue Solo";
+	snprintf(out, len, "%s (B waits)\n< %s >",
 	         recovery_error[0] ? recovery_error : "Synchronization failed.", choice);
 }
 
@@ -552,12 +554,11 @@ static bool peer_pause_tick(unsigned frame) {
 	if (exit_requested) {
 		snprintf(message, sizeof(message), "Exiting game...");
 	} else {
-		const char* label = failure_choice == FAILURE_WAIT ? "Keep waiting"
-		                  : failure_choice == FAILURE_EXIT ? "Exit game"
-		                  : "Continue solo";
+		const char* label = failure_choice == FAILURE_WAIT ? "Keep Waiting"
+		                  : failure_choice == FAILURE_EXIT ? "Exit Game"
+		                  : "Continue Solo";
 		snprintf(message, sizeof(message),
-		         "Connected device may be stalled. Choice: %s. "
-		         "Left Right, A select. B waits.", label);
+		         "Connected device may be stalled. (B waits)\n< %s >", label);
 	}
 	present_paused_frame(frame, message);
 	present_paused_audio();

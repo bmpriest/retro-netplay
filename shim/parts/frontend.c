@@ -396,8 +396,12 @@ static void force_same_controllers(void) {
 	unsigned players = NetLink_maxPlayers();
 	if (players < 2) players = 2;
 	if (players > NETLINK_MAX_PLAYERS) players = NETLINK_MAX_PLAYERS;
+	const CoreProfile* p = core_profile();
+	unsigned device_3p = p && p->device_3p ? p->device_3p : RETRO_DEVICE_JOYPAD;
 	for (unsigned port = 0; port < players; port++)
-		core.set_controller_port_device(port, RETRO_DEVICE_JOYPAD);
+		core.set_controller_port_device(port, port >= 2 ? device_3p : RETRO_DEVICE_JOYPAD);
+	if (players > 2 && device_3p != RETRO_DEVICE_JOYPAD)
+		shim_log("%s: ports 3-%u take device %u (its four-player adapter)\n", p->label, players, device_3p);
 	controllers_fixed = true;
 	shim_log("all %u players use the standard pad on ports 1-%u (shared screen)\n", players, players);
 }

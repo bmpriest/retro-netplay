@@ -136,6 +136,8 @@ typedef struct {
 	ProfileForced forced[3];
 	const char*   players;
 	ProfileForced multi[2];   /* options for 3-4 players only (a multitap) */
+	unsigned      device_3p;  /* 3-4 players: the device for ports 3-4 (0: the
+	                           * standard pad), as a four-player adapter wants */
 	const char*   note;       /* appended to the view's log line */
 } CoreProfile;
 
@@ -154,6 +156,15 @@ static const CoreProfile CORE_PROFILES[] = {
 	 * Whole name only: "race" is inside too many words. A stock RACE has no
 	 * netpacket interface and so plays alone on this path. */
 	{ .label = "RACE", .exact = "RACE", .link = 1 },
+	/* FCEUmm (NES): its plain pad on ports 3-4 turns the Four Score on only
+	 * for the games in its own list; its "gamepad" subclass turns it on for
+	 * any game. Harmless for a two-player game (it reads 8 bits per port). */
+	{ .label = "FCEUmm", .contains = "fceumm", .device_3p = (2u << 8) | 1u /* RETRO_DEVICE_SUBCLASS(JOYPAD, 1) */ },
+	/* PCSX ReARMed (PS): a multitap in port 2 - player 1 on port 1, 2-4 on
+	 * its slots. A game without multitap support never switches it to
+	 * multitap mode, and slot A then answers as an ordinary controller 2. */
+	{ .label = "PCSX ReARMed", .contains = "pcsx",
+	  .multi = { { "pcsx_rearmed_multitap", "port 2" } } },
 	/* Supafaust (SNES): players 3-4 come through a Super Multitap in port 2,
 	 * which also opens libretro ports 3-5 (read at load). */
 	{ .label = "Supafaust", .contains = "supafaust",

@@ -11,16 +11,17 @@
  * the 32-bit and 64-bit builds compute the same game.
  *
  * players, the last column: how many players the engine seats as Netplay sets
- * it up (Supafaust's multitap, armGBA's and gpSP's player counts; the shared-
- * screen cores whose four-player adapter Netplay does not yet turn on seat
- * two, as do the two-console link cores). A session of more devices prefers
+ * it up for 3-4 players (FCEUmm's Four Score, Supafaust's and PCSX ReARMed's
+ * multitaps, armGBA's and gpSP's player counts). PicoDrive seats two: its
+ * Team Player answers only in the adapter's protocol, which a game without
+ * support reads as garbage for player 1. The two-console link cores seat two. A session of more devices prefers
  * an engine that seats them all; with none, the best one still runs and the
  * players past its seats only watch. A 64-bit spruce device
  * paired with a 32-bit one drops to its 32-bit RetroArch and cores, so the
  * column only bites where that cannot happen (a 64-bit NextUI device). */
 static const NS_Engine ENGINES[] = {
-	{ "FC",     "fceumm",          "fceumm",             NULL,       1, true,  ENG_GATE_NONE, 2 },
-	{ "FDS",    "fceumm",          "fceumm",             NULL,       1, true,  ENG_GATE_NONE, 2 },
+	{ "FC",     "fceumm",          "fceumm",             NULL,       1, true,  ENG_GATE_NONE, 4 },
+	{ "FDS",    "fceumm",          "fceumm",             NULL,       1, true,  ENG_GATE_NONE, 4 },
 	{ "SFC",    "supafaust",       "mednafen_supafaust", NULL,       1, true,  ENG_GATE_NONE, 4 },
 	{ "SFC",    "snes9x",          "snes9x",             NULL,       1, true,  ENG_GATE_NONE, 2 },
 	{ "MD",     "picodrive",       "picodrive",          NULL,       1, true,  ENG_GATE_NONE, 2 },
@@ -40,13 +41,15 @@ static const NS_Engine ENGINES[] = {
 	{ "GB",     "gambatte-dual",   "gambatte",           "paired",   1, true,  ENG_GATE_NONE, 2 },
 	{ "GB",     "gambatte-link",   "gambatte",           "link",     1, true,  ENG_GATE_NONE, 2 },
 	/* armGBA plays GB and GBC too. Below Gambatte, which every device has,
-	 * so the table never reaches it: here so a pin can choose it. */
-	{ "GB",     "armgba-together", "armgba",             "together", 2, true,  ENG_GATE_NONE, 4 },
-	{ "GB",     "armgba-separate", "armgba",             "separate", 1, true,  ENG_GATE_NONE, 4 },
+	 * so the table never reaches it: here so a pin can choose it. It seats
+	 * two here: Game Boy stays on Gambatte Dual past two players too (few
+	 * games use the four-player adapter). */
+	{ "GB",     "armgba-together", "armgba",             "together", 2, true,  ENG_GATE_NONE, 2 },
+	{ "GB",     "armgba-separate", "armgba",             "separate", 1, true,  ENG_GATE_NONE, 2 },
 	{ "GBC",    "gambatte-dual",   "gambatte",           "paired",   1, true,  ENG_GATE_NONE, 2 },
 	{ "GBC",    "gambatte-link",   "gambatte",           "link",     1, true,  ENG_GATE_NONE, 2 },
-	{ "GBC",    "armgba-together", "armgba",             "together", 2, true,  ENG_GATE_NONE, 4 },
-	{ "GBC",    "armgba-separate", "armgba",             "separate", 1, true,  ENG_GATE_NONE, 4 },
+	{ "GBC",    "armgba-together", "armgba",             "together", 2, true,  ENG_GATE_NONE, 2 },
+	{ "GBC",    "armgba-separate", "armgba",             "separate", 1, true,  ENG_GATE_NONE, 2 },
 	{ "GBA",    "armgba-together", "armgba",             "together", 2, true,  ENG_GATE_NONE, 4 },
 	{ "GBA",    "armgba-separate", "armgba",             "separate", 1, true,  ENG_GATE_NONE, 4 },
 	{ "GBA",    "mgba-dual",       "mgba",               "paired",   3, true,  ENG_GATE_NONE, 2 },
@@ -62,7 +65,7 @@ static const NS_Engine ENGINES[] = {
 	 * ~6.6 ms a frame on a Brick, so 64-bit devices only. */
 	{ "WS",     "wswan-dual",      "mednafen_wswan",     "together", 3, false, ENG_GATE_NONE, 2 },
 	{ "WSC",    "wswan-dual",      "mednafen_wswan",     "together", 3, false, ENG_GATE_NONE, 2 },
-	{ "PS",     "pcsx_rearmed",    "pcsx_rearmed",       NULL,       1, false, ENG_GATE_NONE, 2 },
+	{ "PS",     "pcsx_rearmed",    "pcsx_rearmed",       NULL,       1, false, ENG_GATE_NONE, 4 },
 };
 #define ROWS ((int)(sizeof(ENGINES) / sizeof(ENGINES[0])))
 

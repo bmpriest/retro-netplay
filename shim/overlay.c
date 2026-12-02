@@ -25,6 +25,8 @@ static const uint8_t GLYPHS[LAST_CH - FIRST_CH + 1][OVL_GLYPH_H] = {
 	[0x38 - FIRST_CH] = {0x0E,0x11,0x11,0x0E,0x11,0x11,0x0E},       /* 8 */
 	[0x39 - FIRST_CH] = {0x0E,0x11,0x11,0x0F,0x01,0x02,0x0C},       /* 9 */
 	[0x3A - FIRST_CH] = {0,0x0C,0x0C,0,0x0C,0x0C,0},                /* : */
+	[0x3C - FIRST_CH] = {0x02,0x04,0x08,0x10,0x08,0x04,0x02},       /* < */
+	[0x3E - FIRST_CH] = {0x08,0x04,0x02,0x01,0x02,0x04,0x08},       /* > */
 
 	[0x41 - FIRST_CH] = {0x0E,0x11,0x11,0x1F,0x11,0x11,0x11},       /* A */
 	[0x42 - FIRST_CH] = {0x1E,0x11,0x11,0x1E,0x11,0x11,0x1E},
@@ -151,10 +153,15 @@ int OVL_wrap(const char* text, int scale, int max_w,
 	const char* p = text;
 
 	while (*p && n < max_lines) {
+		/* A line break ends a line where it stands. */
+		if (*p == '\n') { p++; continue; }
 		/* Longest run of whole words that still fits. */
 		int best = 0;
+		int depth = 0;   /* no break inside "( )": "(B waits)" stays whole */
 		for (const char* q = p;; q++) {
-			if (*q && *q != ' ') continue;
+			if (*q == '(') depth++;
+			else if (*q == ')' && depth) depth--;
+			if (*q && ((*q != ' ' || depth) && *q != '\n')) continue;
 
 			int len = (int)(q - p);
 			if (len > OVL_MAX_LINE - 1) break;
@@ -165,12 +172,12 @@ int OVL_wrap(const char* text, int scale, int max_w,
 			if (OVL_textWidth(probe, scale) <= max_w) best = len;
 			else break;
 
-			if (!*q) break;
+			if (!*q || *q == '\n') break;
 		}
 
 		/* A single word longer than the line: emit what fits rather than loop. */
 		if (best == 0) {
-			best = (int)strlen(p);
+			best = (int)strcspn(p, "\n");
 			if (best > OVL_MAX_LINE - 1) best = OVL_MAX_LINE - 1;
 			while (best > 1 && OVL_textWidth_n(p, best, scale) > max_w) best--;
 		}

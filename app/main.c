@@ -34,6 +34,9 @@
 #include "netsetup.h"
 #include "onboarding.h"
 #include "qoi.h"
+#include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <netinet/in.h>
 
 typedef enum {
 	SCREEN_MENU,
@@ -60,6 +63,7 @@ typedef enum {
 	SCREEN_INET_JOIN,       /* Join over Internet: room and password entry */
 	SCREEN_INET_HOST,       /* Host over Internet: the room and password, waiting for the guest */
 	SCREEN_SESSION_CORES,   /* SELECT in a session: the cores it runs, the GBA link */
+	SCREEN_OVERLAY,         /* NextUI: Quick Menu, Netplay Icon, Game Switcher entry */
 } Screen;
 
 /* Join over Internet: the 4-digit room, then the 8 button presses of the
@@ -177,6 +181,7 @@ static int hw_group_w;
 static void draw_title(SDL_Surface* screen_s, const char* title) {
 	int x = SCALE1(PADDING + BUTTON_PADDING);
 	int room = screen_s->w - SCALE1(PADDING) - hw_group_w - SCALE1(BUTTON_PADDING) - x;
+	int right = x + room;
 	/* A title too long for the large font beside the status group takes the
 	 * medium one; still too long, it is cut with an ellipsis. */
 	TTF_Font* f = font.large;
@@ -192,6 +197,10 @@ static void draw_title(SDL_Surface* screen_s, const char* title) {
 	}
 	SDL_Surface* t = TTF_RenderUTF8_Blended(f, cut, COLOR_WHITE);
 	if (t) {
+		/* In the middle of the top bar, clear of the status group. */
+		int cx = (screen_s->w - t->w) / 2;
+		if (cx + t->w > right) cx = right - t->w;
+		if (cx > x) x = cx;
 		int y = SCALE1(PADDING) + (SCALE1(PILL_SIZE) - t->h) / 2;
 		SDL_BlitSurface(t, NULL, screen_s, &(SDL_Rect){x, y, 0, 0});
 		SDL_FreeSurface(t);
@@ -568,8 +577,24 @@ static int draw_rows(SDL_Surface* s, int sel, int* top, int y, int footer_h) {
 	int used = 0;
 	for (int i = *top; i <= sel; i++) used += row_height(&rows[i]);
 	while (used > bottom - y && *top < sel) used -= row_height(&rows[(*top)++]);
-	for (int i = *top; i < row_count && (i == *top || y + row_height(&rows[i]) <= bottom); i++)
+	int first_y = y, last = *top - 1;
+	for (int i = *top; i < row_count && (i == *top || y + row_height(&rows[i]) <= bottom); i++) {
 		y = draw_two_col(s, &rows[i], y, i == sel);
+		last = i;
+	}
+	/* More above or below: a chevron at the right edge, top or bottom of the
+	 * list, so the player knows to scroll. */
+	int c = SCALE1(5), t = SCALE1(2), cx = s->w - SCALE1(PADDING) - c - SCALE1(1);
+	if (*top > 0) {
+		int cy = first_y + c / 2;
+		segment(s, cx - c, cy + c / 2, cx, cy - c / 2, t, COLOR_GRAY);
+		segment(s, cx, cy - c / 2, cx + c, cy + c / 2, t, COLOR_GRAY);
+	}
+	if (last < row_count - 1) {
+		int cy = y - c / 2 - SCALE1(2);
+		segment(s, cx - c, cy - c / 2, cx, cy + c / 2, t, COLOR_GRAY);
+		segment(s, cx, cy + c / 2, cx + c, cy - c / 2, t, COLOR_GRAY);
+	}
 	return y;
 }
 
@@ -589,7 +614,7 @@ static int draw_footer(SDL_Surface* s, int sel, int y);
 enum { MENU_HOST, MENU_JOIN, MENU_CONFIG, MENU_COUNT };
 enum { HOST_ADHOC, HOST_WIFI, HOST_CABLE, HOST_INTERNET, HOST_COUNT };
 enum { JOIN_FIND, JOIN_CABLE, JOIN_INTERNET, JOIN_COUNT };
-enum { CONF_NICKNAME, CONF_CORES, CONF_SETTINGS, CONF_DEBUG, CONF_OFF };
+enum { CONF_NICKNAME, CONF_CORES, CONF_SETTINGS, CONF_OVERLAY, CONF_DEBUG, CONF_OFF };
 /* "Use simple client" (NS_Settings.simple_client) stays hidden: it was planned
  * but never implemented. The setting is still read and written. */
 enum { SET_QUICK_MENU, SET_STATUS_ICON, SET_COMPAT, SET_GAMESWITCHER, SET_POWERSAVE, SET_ADHOC_SWITCH,
@@ -759,6 +784,7 @@ static int kb_input(char* text, size_t cap, int* dirty) {
 static int list_sel = 0, list_top = 0;
 static int settings_sel = 0, settings_top = 0;
 static int debug_sel = 0, debug_top = 0;
+static int overlay_sel = 0, overlay_top = 0;
 static int opt_sel = 0, opt_top = 0;
 static int remove_sel = 0, remove_top = 0;
 static int prompt_sel = 0;
@@ -960,6 +986,10 @@ static void build_config_rows(void) {
 	snprintf(nick->value, sizeof(nick->value), "%s", shown);
 	add_row(ROW_SUBMENU, CONF_CORES, "Cores", HINT_get("config.cores"));
 	add_row(ROW_SUBMENU, CONF_SETTINGS, "Settings", HINT_get("config.settings"));
+#ifndef NETPLAY_SPRUCE
+	/* NextUI's own: what Varnish draws, and NextUI's Game Switcher. */
+	add_row(ROW_SUBMENU, CONF_OVERLAY, "Overlay", "Quick Menu, the Netplay icon and the Game Switcher entry.");
+#endif
 	add_row(ROW_SUBMENU, CONF_DEBUG, "Debug", HINT_get("config.debug"));
 	add_row(ROW_ACTION, CONF_OFF, "Turn Off Netplay", HINT_get("config.off"));
 }
@@ -973,25 +1003,7 @@ static void build_settings_rows(void) {
 	row_count = 0;
 	Row* r;
 
-#ifndef NETPLAY_SPRUCE
-	/* Varnish draws both, and Game Switcher is NextUI's own. */
-	r = add_row(ROW_VALUE, SET_QUICK_MENU, "Quick Menu",
-	                 HINT_getf("settings.quick_menu.%s",
-	                           c->quick_menu ? (c->quick_keys[0] ? "custom" : "on")
-	                           : varnish ? "off" : need));
-	if (c->quick_menu) {
-		snprintf(r->value, sizeof(r->value), "%s", c->quick_label[0] ? c->quick_label : "START");
-		r->more = true;
-	} else snprintf(r->value, sizeof(r->value), "Off");
-
-	static const char* const ICON_HINT[] = { "disabled", "session", "always" };
-	r = add_row(ROW_VALUE, SET_STATUS_ICON, "Netplay Icon in NextUI",
-	            HINT_getf("settings.icon.%s",
-	                      c->status_icon == NS_ICON_OFF && !varnish ? need : ICON_HINT[c->status_icon]));
-	snprintf(r->value, sizeof(r->value), "%s", ICON_NAMES[c->status_icon]);
-#else
 	(void)varnish; (void)need;
-#endif
 
 	r = add_row(ROW_VALUE, SET_HOST_PROTOCOL, "Host protocol",
 	            HINT_getf("settings.host_protocol.%s",
@@ -1011,11 +1023,6 @@ static void build_settings_rows(void) {
 	            HINT_getf("settings.compat.%s", c->compatibility_cores ? "on" : "off"));
 	snprintf(r->value, sizeof(r->value), "%s", on_off(c->compatibility_cores));
 
-#ifndef NETPLAY_SPRUCE
-	r = add_row(ROW_VALUE, SET_GAMESWITCHER, "Add Netplay to GameSwitcher",
-	            HINT_getf("settings.gameswitcher.%s", c->add_gameswitcher ? "on" : "off"));
-	snprintf(r->value, sizeof(r->value), "%s", on_off(c->add_gameswitcher));
-#endif
 
 	r = add_row(ROW_VALUE, SET_POWERSAVE, "Disable Wi-Fi Power Saving",
 	            HINT_getf("settings.powersave.%s", c->disable_powersave ? "on" : "off"));
@@ -1029,6 +1036,35 @@ static void build_settings_rows(void) {
 		            HINT_getf("settings.adhoc_switch.%s", c->adhoc_switch ? "on" : "off"));
 		snprintf(r->value, sizeof(r->value), "%s", on_off(c->adhoc_switch));
 	}
+#endif
+}
+
+static void build_overlay_rows(void) {
+	row_count = 0;
+#ifndef NETPLAY_SPRUCE
+	/* Varnish draws the first two; the Game Switcher is NextUI's own. */
+	NS_Settings* c = NS_settings();
+	bool varnish = NS_varnishInstalled();
+	const char* need = NS_varnishBundled() ? "needs_varnish" : "unavailable";
+	Row* r;
+	r = add_row(ROW_VALUE, SET_QUICK_MENU, "Quick Menu",
+	                 HINT_getf("settings.quick_menu.%s",
+	                           c->quick_menu ? (c->quick_keys[0] ? "custom" : "on")
+	                           : varnish ? "off" : need));
+	if (c->quick_menu) {
+		snprintf(r->value, sizeof(r->value), "%s", c->quick_label[0] ? c->quick_label : "START");
+		r->more = true;
+	} else snprintf(r->value, sizeof(r->value), "Off");
+
+	static const char* const ICON_HINT[] = { "disabled", "session", "always" };
+	r = add_row(ROW_VALUE, SET_STATUS_ICON, "Netplay Icon in NextUI",
+	            HINT_getf("settings.icon.%s",
+	                      c->status_icon == NS_ICON_OFF && !varnish ? need : ICON_HINT[c->status_icon]));
+	snprintf(r->value, sizeof(r->value), "%s", ICON_NAMES[c->status_icon]);
+
+	r = add_row(ROW_VALUE, SET_GAMESWITCHER, "Add Netplay to GameSwitcher",
+	            HINT_getf("settings.gameswitcher.%s", c->add_gameswitcher ? "on" : "off"));
+	snprintf(r->value, sizeof(r->value), "%s", on_off(c->add_gameswitcher));
 #endif
 }
 
@@ -1195,6 +1231,7 @@ static void build_rows(void) {
 	case SCREEN_CORE_OPTIONS: build_option_rows(); break;
 	case SCREEN_SETTINGS:     build_settings_rows(); break;
 	case SCREEN_DEBUG:        build_debug_rows(); break;
+	case SCREEN_OVERLAY:      build_overlay_rows(); break;
 	case SCREEN_SESSION_CORES: build_session_core_rows(); break;
 	case SCREEN_PAK_REMOVE:   build_remove_rows(); break;
 	default: break;
@@ -1258,7 +1295,7 @@ static void open_chord(void) {
 
 static void close_chord(void) {
 	CHORD_close();
-	screen = SCREEN_SETTINGS;
+	screen = SCREEN_OVERLAY;
 }
 
 /* What the combination held is, or why it cannot be one (NULL if fine). */
@@ -1610,66 +1647,81 @@ static int status_line(SDL_Surface* s, const char* text, int x, int w, int y, SD
 	return y + h + SCALE1(2);
 }
 
-/* The armed session: what this device is doing on the left (Hosting or
- * Joined, then Configuration at the bottom), the status on the right: the
- * network, this device's address and every player, p1 the host. */
-static void draw_session(SDL_Surface* s, const NS_SessionInfo* session, int bottom) {
+/* This device's address on the ad hoc network (10.0.0.x), "" when it has
+ * none: the H700 has one radio, so its house WiFi name and address are gone
+ * while it is on the ad hoc network, and a two-radio device's are beside the
+ * point. */
+static void adhoc_address(char* out, size_t cap) {
+	out[0] = '\0';
+	struct ifaddrs* list = NULL;
+	if (getifaddrs(&list) != 0) return;
+	for (struct ifaddrs* a = list; a; a = a->ifa_next) {
+		if (!a->ifa_addr || a->ifa_addr->sa_family != AF_INET) continue;
+		char ip[INET_ADDRSTRLEN];
+		inet_ntop(AF_INET, &((struct sockaddr_in*)a->ifa_addr)->sin_addr, ip, sizeof(ip));
+		if (!strncmp(ip, "10.0.0.", 7)) { snprintf(out, cap, "%s", ip); break; }
+	}
+	freeifaddrs(list);
+}
+
+/* The status column, on the right of the main screen with or without a
+ * session: the network (WiFi with the platform's signal icon, the ad hoc
+ * network, or the internet room), this device's address, then in a session
+ * every player, p1 the host - and an internet room's password while its
+ * guest has yet to come. Returns the y below. */
+static int draw_status_column(SDL_Surface* s, const NS_SessionInfo* session, int rx, int rw, int y) {
 	char line[160];
-	int x = SCALE1(PADDING + BUTTON_PADDING);
-	int split = s->w * 11 / 20;
-	int lw = split - x - SCALE1(BUTTON_PADDING);
-	int rx = split + SCALE1(BUTTON_PADDING);
-	int rw = s->w - SCALE1(PADDING + BUTTON_PADDING) - rx;
-	bool host = session->role == NS_ROLE_HOST;
 	char inet_room[8], inet_pass[16];
-	bool inet = session_inet_code(inet_room, inet_pass);
-	bool adhoc = session->network[0] != '\0';
-	bool linked = !strcmp(session->link, "connected");
-	bool joined = linked || !strcmp(session->link, "left") || !strcmp(session->link, "lost");
-	bool waiting_code = inet && host && !joined;
+	bool inet = session && session_inet_code(inet_room, inet_pass);
+	bool adhoc = session && session->network[0];
+	bool host = session && session->role == NS_ROLE_HOST;
+	bool linked = session && !strcmp(session->link, "connected");
+	bool joined = linked || (session && (!strcmp(session->link, "left") || !strcmp(session->link, "lost")));
 
-	/* Left: the role, large; over the internet the carrier under it. */
-	int y = CONTENT_Y;
-	y = wrap_in(s, font.large, host ? "Hosting" : "Joined", x, lw, y, COLOR_WHITE, 1, NULL);
-	if (inet) y = wrap_in(s, font.small, "over the Internet", x, lw, y, COLOR_GRAY, 1, NULL);
-	if (!host && !linked && !inet && !joined)
-		y = wrap_in(s, font.small, "Connecting to the host...", x, lw, y, COLOR_GRAY, 2, NULL);
-	if (!session->broker_running && host)
-		y = wrap_in(s, font.small, "Host broker is not running.", x, lw, y, COLOR_GRAY, 2, NULL);
-	int left_y = y;
-
-	/* Right: the network, then this device's address with the signal. */
-	int ry = CONTENT_Y;
 	if (inet) snprintf(line, sizeof(line), "Internet room %s", inet_room);
 	else if (adhoc) snprintf(line, sizeof(line), "Ad hoc: %s", session->network);
 	else snprintf(line, sizeof(line), "%s", wifi_up ? wifi_ssid : "WiFi: not connected");
-	ry = status_line(s, line, rx, rw, ry, COLOR_WHITE);
-	int ix = rx;
-	if (!inet && !adhoc && wifi_up) {
+	y = status_line(s, line, rx, rw, y, COLOR_WHITE);
+
+	if (adhoc) {
+		char ip[INET_ADDRSTRLEN];
+		adhoc_address(ip, sizeof(ip));
+		if (ip[0]) y = status_line(s, ip, rx, rw, y, COLOR_GRAY);
+	} else if (inet && linked && !host) {
+		snprintf(line, sizeof(line), "%s, %d ms", !strcmp(session->link_route, "relay") ? "Relayed" : "Direct",
+		         session->link_rtt_ms);
+		y = status_line(s, line, rx, rw, y, COLOR_GRAY);
+	} else if (wifi_up) {
 		int asset = wifi_asset();
 		SDL_Rect r;
 		GFX_assetRect(asset, &r);
 		int h = TTF_FontHeight(font.small);
-		GFX_blitAssetColor(asset, NULL, s, &(SDL_Rect){rx, ry + (h - r.h) / 2, 0, 0}, THEME_COLOR6);
-		ix += r.w + SCALE1(4);
-	}
-	if (inet && linked && !host) {
-		snprintf(line, sizeof(line), "%s, %d ms", !strcmp(session->link_route, "relay") ? "Relayed" : "Direct",
-		         session->link_rtt_ms);
-		ry = status_line(s, line, ix, rw - (ix - rx), ry, COLOR_GRAY);
-	} else if (local_ip[0]) {
-		ry = status_line(s, local_ip, ix, rw - (ix - rx), ry, COLOR_GRAY);
+		GFX_blitAssetColor(asset, NULL, s, &(SDL_Rect){rx, y + (h - r.h) / 2, 0, 0}, THEME_COLOR6);
+		int ix = rx + r.w + SCALE1(4);
+		y = status_line(s, local_ip, ix, rw - (ix - rx), y, COLOR_GRAY);
 	}
 	if (can_cable) {
 		char detail[96];
 		const char* state = NS_cableState(detail, sizeof(detail));
-		if (!strcmp(state, "linked")) ry = status_line(s, "USB cable: linked", rx, rw, ry, COLOR_GRAY);
-		else if (!strcmp(state, "failed")) ry = status_line(s, "USB cable failed", rx, rw, ry, COLOR_GRAY);
-		else if (strcmp(state, "off")) ry = status_line(s, "USB cable: waiting", rx, rw, ry, COLOR_GRAY);
+		if (!strcmp(state, "linked")) y = status_line(s, "USB cable: linked", rx, rw, y, COLOR_GRAY);
+		else if (!strcmp(state, "failed")) y = status_line(s, "USB cable failed", rx, rw, y, COLOR_GRAY);
+		else if (strcmp(state, "off")) y = status_line(s, "USB cable: waiting", rx, rw, y, COLOR_GRAY);
+	}
+	if (!session) return y;
+
+	/* An internet room's password, read out to the guest: two rows of four
+	 * button symbols, until the guest is in. */
+	if (inet && host && !joined) {
+		y = status_line(s, "Password", rx, rw, y + SCALE1(4), COLOR_GRAY);
+		int b = SCALE1(BUTTON_SIZE), gap = SCALE1(4);
+		for (int row = 0; row < 2; row++) {
+			for (int i = 0; i < 4; i++)
+				if (inet_pass[row * 4 + i]) draw_symbol(s, inet_pass[row * 4 + i], rx + i * (b + gap), y);
+			y += b + gap;
+		}
 	}
 
-	/* Then every player, p1 the host. */
-	ry += SCALE1(6);
+	y += SCALE1(6);
 	if (session->player_count > 0) {
 		for (int seat = 1; seat <= 4; seat++) {
 			const char* nick = session->player[seat - 1].nick;
@@ -1678,27 +1730,31 @@ static void draw_session(SDL_Surface* s, const NS_SessionInfo* session, int bott
 			bool here = !strcmp(state, "host") || !strcmp(state, "connected");
 			snprintf(line, sizeof(line), "P%d  %s%s%s", seat, nick, seat == session->you ? " (you)" : "",
 			         !strcmp(state, "lost") ? " - reconnecting" : !strcmp(state, "left") ? " - left" : "");
-			ry = status_line(s, line, rx, rw, ry, here ? COLOR_WHITE : COLOR_GRAY);
+			y = status_line(s, line, rx, rw, y, here ? COLOR_WHITE : COLOR_GRAY);
 		}
 	} else if (!host && session->peer_nick[0]) {
 		/* A host from before the player list: it and this device. */
 		snprintf(line, sizeof(line), "P1  %s", session->peer_nick);
-		ry = status_line(s, line, rx, rw, ry, COLOR_WHITE);
-		ry = status_line(s, "P2  (you)", rx, rw, ry, COLOR_WHITE);
+		y = status_line(s, line, rx, rw, y, COLOR_WHITE);
+		y = status_line(s, "P2  (you)", rx, rw, y, COLOR_WHITE);
 	}
 	if (host && session->player_count <= 1)
-		ry = status_line(s, waiting_code ? "Waiting for a guest" : "Waiting for players...", rx, rw, ry, COLOR_GRAY);
+		y = status_line(s, inet && !joined ? "Waiting for a guest" : "Waiting for players...", rx, rw, y, COLOR_GRAY);
+	return y;
+}
 
-	/* An internet room waiting for its guest: the code, across both columns. */
-	if (waiting_code) {
-		int cy = (left_y > ry ? left_y : ry) + SCALE1(4);
-		cy = draw_wrapped(s, "On the other device: Join over Internet", cy, COLOR_GRAY, 2);
-		char code[IJ_LEN];
-		for (int i = 0; i < IJ_LEN; i++) code[i] = i < IJ_ROOM ? inet_room[i] : inet_pass[i - IJ_ROOM];
-		left_y = draw_code(s, code, -1, cy + SCALE1(4));
-	}
+/* The two columns of the main screen. */
+static void column_geometry(SDL_Surface* s, int* x, int* lw, int* rx, int* rw) {
+	*x = SCALE1(PADDING + BUTTON_PADDING);
+	int split = s->w * 11 / 20;
+	*lw = split - *x - SCALE1(BUTTON_PADDING);
+	*rx = split + SCALE1(BUTTON_PADDING);
+	*rw = s->w - SCALE1(PADDING + BUTTON_PADDING) - *rx;
+}
 
-	/* Configuration at the bottom of the left column, the status line over it. */
+/* Configuration at the bottom of the left column, the status line over it
+ * (no lower than `above`). */
+static void draw_config_bottom(SDL_Surface* s, int bottom, int x, int lw, int above, bool selected) {
 	Row conf = { .kind = ROW_ACTION };
 	snprintf(conf.label, sizeof(conf.label), "Configuration");
 	int conf_y = bottom - SCALE1(PILL_SIZE);
@@ -1706,9 +1762,31 @@ static void draw_session(SDL_Surface* s, const NS_SessionInfo* session, int bott
 		int lines = 0;
 		wrap_in(s, font.small, status, x, lw, 0, COLOR_GRAY, 2, &lines);
 		int sy = conf_y - SCALE1(4) - lines * (TTF_FontHeight(font.small) + SCALE1(2));
-		if (sy >= left_y) wrap_in(s, font.small, status, x, lw, sy, COLOR_GRAY, 2, NULL);
+		if (sy >= above) wrap_in(s, font.small, status, x, lw, sy, COLOR_GRAY, 2, NULL);
 	}
-	draw_two_col(s, &conf, conf_y, true);
+	draw_two_col(s, &conf, conf_y, selected);
+}
+
+/* The armed session: what this device is doing on the left (Hosting or
+ * Joined, then Configuration at the bottom), the status on the right. */
+static void draw_session(SDL_Surface* s, const NS_SessionInfo* session, int bottom) {
+	int x, lw, rx, rw;
+	column_geometry(s, &x, &lw, &rx, &rw);
+	bool host = session->role == NS_ROLE_HOST;
+	char inet_room[8], inet_pass[16];
+	bool inet = session_inet_code(inet_room, inet_pass);
+	bool linked = !strcmp(session->link, "connected");
+	bool joined = linked || !strcmp(session->link, "left") || !strcmp(session->link, "lost");
+
+	int y = CONTENT_Y;
+	y = wrap_in(s, font.large, host ? "Hosting" : "Joined", x, lw, y, COLOR_WHITE, 1, NULL);
+	if (inet) y = wrap_in(s, font.small, "over the Internet", x, lw, y, COLOR_GRAY, 1, NULL);
+	if (!host && !linked && !inet && !joined)
+		y = wrap_in(s, font.small, "Connecting to the host...", x, lw, y, COLOR_GRAY, 2, NULL);
+	if (!session->broker_running && host)
+		y = wrap_in(s, font.small, "Host broker is not running.", x, lw, y, COLOR_GRAY, 2, NULL);
+	draw_status_column(s, session, rx, rw, CONTENT_Y);
+	draw_config_bottom(s, bottom, x, lw, y, true);
 }
 
 static void render(SDL_Surface* s) {
@@ -1774,22 +1852,23 @@ static void render(SDL_Surface* s) {
 		/* The lowest a row or line may reach: the top of the button bar. */
 		int bottom = s->h - SCALE1(PADDING + PILL_SIZE) - SCALE1(4);
 		int small_h = TTF_FontHeight(font.small) + SCALE1(2);
-		draw_title(s, quick_mode
-		           ? (armed ? "Netplay Quick - armed" : "Netplay Quick")
-		           : (armed ? "Netplay - armed" : "Netplay"));
+		draw_title(s, quick_mode ? "Netplay Quick" : "Netplay");
 		int y = CONTENT_Y;
 		if (armed) {
 			draw_session(s, &session, bottom);
 		} else {
-			/* Host, Join and Configuration are one list; the hint (or the
-			 * status) and the WiFi line follow it. */
+			/* Host and Join on the left with the hint under them,
+			 * Configuration at the bottom; the network on the right. */
+			int x, lw, rx, rw;
+			column_geometry(s, &x, &lw, &rx, &rw);
 			y = draw_two_col(s, &rows[MENU_HOST], y, menu_sel == MENU_HOST);
 			y = draw_two_col(s, &rows[MENU_JOIN], y, menu_sel == MENU_JOIN);
-			y = draw_two_col(s, &rows[MENU_CONFIG], y, menu_sel == MENU_CONFIG);
 			y += SCALE1(4);
-			if (status[0]) y = draw_wrapped(s, status, y, COLOR_GRAY, 2);
-			else if (rows[menu_sel].hint[0]) y = draw_hint(s, rows[menu_sel].hint, y, 2);
-			if (y + small_h <= bottom) draw_wifi_line(s, y + SCALE1(2));
+			if (!status[0] && menu_sel != MENU_CONFIG && rows[menu_sel].hint[0])
+				y = wrap_in(s, font.tiny, rows[menu_sel].hint, x, lw, y, COLOR_GRAY, 4, NULL);
+			draw_status_column(s, NULL, rx, rw, CONTENT_Y);
+			draw_config_bottom(s, bottom, x, lw, y, menu_sel == MENU_CONFIG);
+			(void)small_h;
 		}
 		/* A guest leaves; only the host ends the session for everyone. Four
 		 * pairs do not fit a 640-wide screen: in a session A goes without a
@@ -1848,6 +1927,7 @@ static void render(SDL_Surface* s) {
 	case SCREEN_SETTINGS:
 	case SCREEN_DEBUG:
 	case SCREEN_SESSION_CORES:
+	case SCREEN_OVERLAY:
 	case SCREEN_PAK_REMOVE: {
 		int* sel; int* top; const char* title; char buf[48];
 		bool values = false;
@@ -1864,6 +1944,7 @@ static void render(SDL_Surface* s) {
 		case SCREEN_SETTINGS: sel = &settings_sel; top = &settings_top; title = "Settings"; values = true; break;
 		case SCREEN_DEBUG:    sel = &debug_sel; top = &debug_top; title = "Debug"; values = true; break;
 		case SCREEN_SESSION_CORES: sel = &sc_sel; top = &sc_top; title = "Session Cores"; values = true; break;
+		case SCREEN_OVERLAY:  sel = &overlay_sel; top = &overlay_top; title = "Overlay"; values = true; break;
 		default:
 			snprintf(buf, sizeof(buf), "Remove %s?", PAK_UI[pak_kind].name);
 			sel = &remove_sel; top = &remove_top; title = buf;
@@ -2284,7 +2365,8 @@ static void open_join(SDL_Surface* s, bool cable) {
 	NS_discoverTick(NULL, 0);
 	NS_discoverStart();
 	screen = SCREEN_JOINING;
-	join_auto = true;
+	/* The player picks a network or host themselves (no joining on its own). */
+	join_auto = false;
 	join_opened_at = SDL_GetTicks();
 	join_single_since = 0;
 	if (!cable) {
@@ -2519,9 +2601,8 @@ int main(int argc, char* argv[]) {
 				snprintf(status, sizeof(status), "Host broker restarted.");
 			else
 				snprintf(status, sizeof(status), "%s", broker_err);
-		} else {
-			snprintf(status, sizeof(status), "A session is already set up.");
 		}
+		/* (No "already set up" note: the session screen says so itself.) */
 		NS_statusIconSync();   /* restart the icon if its watcher died */
 	}
 	/* Where only a driver reload turns power save off, a reboot turns it back
@@ -2889,6 +2970,7 @@ int main(int argc, char* argv[]) {
 					break;
 				case CONF_CORES:    open_core_list(); break;
 				case CONF_SETTINGS: settings_sel = 0; screen = SCREEN_SETTINGS; break;
+				case CONF_OVERLAY:  overlay_sel = 0; screen = SCREEN_OVERLAY; break;
 				case CONF_DEBUG:    debug_sel = 0; screen = SCREEN_DEBUG; break;
 				case CONF_OFF:      turn_off_from(NS_PAK_MGBA); break;
 				}
@@ -3048,10 +3130,13 @@ int main(int argc, char* argv[]) {
 			break;
 		}
 
+		case SCREEN_OVERLAY:
 		case SCREEN_SETTINGS: {
-			if (step_sel(&settings_sel, row_count)) dirty = 1;
+			int* sel = screen == SCREEN_OVERLAY ? &overlay_sel : &settings_sel;
+			if (step_sel(sel, row_count)) dirty = 1;
 			if (PAD_justPressed(BTN_B)) { status[0] = '\0'; screen = SCREEN_CONFIG; dirty = 1; }
-			int id = rows[settings_sel].id;
+			if (!row_count) break;
+			int id = rows[*sel].id;
 			int dir = lr_step();
 			if (dir) {
 				change_setting(id, dir);
@@ -3185,13 +3270,13 @@ int main(int argc, char* argv[]) {
 			break;
 
 		case SCREEN_VARNISH_CONFIRM:
-			if (PAD_justPressed(BTN_B)) { screen = SCREEN_SETTINGS; dirty = 1; }
+			if (PAD_justPressed(BTN_B)) { screen = SCREEN_OVERLAY; dirty = 1; }
 			if (PAD_justPressed(BTN_A)) {
 				set_progress(varnish_state == NS_VARNISH_OUTDATED ? "Updating Varnish" : "Installing Varnish",
 				             "Copying Varnish.pak to Tools.");
 				draw_progress("Installing", 1, 1);
 				status[0] = '\0';
-				screen = SCREEN_SETTINGS;
+				screen = SCREEN_OVERLAY;
 				if (NS_varnishInstall(status, sizeof(status))) {
 					NS_Settings* c = NS_settings();
 					if (varnish_for == SET_STATUS_ICON) c->status_icon = NS_ICON_PERSISTENT;
@@ -3206,7 +3291,7 @@ int main(int argc, char* argv[]) {
 		case SCREEN_VARNISH_REBOOT:
 			if (PAD_justPressed(BTN_B)) {
 				snprintf(status, sizeof(status), "Varnish starts after the next reboot.");
-				screen = SCREEN_SETTINGS;
+				screen = SCREEN_OVERLAY;
 				dirty = 1;
 			}
 			if (PAD_justPressed(BTN_A)) {
@@ -3215,7 +3300,7 @@ int main(int argc, char* argv[]) {
 				if (f) { fclose(f); sync(); quit = 1; }
 				else {
 					snprintf(status, sizeof(status), "Could not reboot - restart the device.");
-					screen = SCREEN_SETTINGS;
+					screen = SCREEN_OVERLAY;
 				}
 				dirty = 1;
 			}
