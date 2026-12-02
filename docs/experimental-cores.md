@@ -186,4 +186,4 @@ Same rig, gpSP Plus (v1.2.1-cable_link-c240340 release, through the override-cor
 - gpSP Plus waited "Cable Link: waiting for players (2/3)" until the RG's game opened, then "3 GBAs connected (3 frames of delay)".
 - MKSC: Multi-Pak link P1/P2/P3, VS 100cc, Mario/Toad/Yoshi, Peach Circuit, 60 s of driving; positions agree across the three screens.
 - RetroArch at 60 calls/s on the Bricks (63 on the RG), of which the core held 20-57 per 600 on the Bricks and 45-76 on the RG waiting for buttons (~54-58 game fps); ~1,100 link packets per 10 s each, 0 dropped; no out-of-sync from its own RAM checks.
-- Against armGBA Together's run (52.8-58.7 fps, 2-12% stalls) about the same speed, with far less CPU per device (gpSP's dynarec) and 3 frames of delay instead of 5.
+- Against armGBA Together's run (52.8-58.7 fps, 2-12% stalls) about the same speed and 3 frames of delay instead of 5. Both run all three GBAs on every device (gpSP Plus's "dual cable": its own GBA and hidden copies of the others', same ROM everywhere). CPU per frame was not measured for either; gpSP's dynarec suggests gpSP Plus is lighter, unconfirmed.
