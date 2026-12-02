@@ -116,7 +116,9 @@ static const char* armgba_link_mode(const char* session_path) {
  *            at load and again once the host has assigned this device its
  *            slot (3-4 players).
  *   forced   options every device of a session runs alike.
- *   players  an option told the player count when there are more than two.
+ *   players  an option told the player count when there are more than two,
+ *            on either path (gpSP Plus's dual cable takes it on the link
+ *            path; armGBA Together on shared screen).
  * ------------------------------------------------------------------------- */
 
 typedef struct { const char* key; const char* slot[NETLINK_MAX_PLAYERS]; } ProfileView;
@@ -136,44 +138,47 @@ typedef struct {
 
 static const CoreProfile CORE_PROFILES[] = {
 	/* Game Boy Link over netpacket (our Gambatte, and gambatte-dual). */
-	{ "Gambatte", NULL, "gambatte", 1 },
-	/* GBA link cable and RFU (gpSP, and Ninoh-FOX gpSP Plus's dual cable). */
-	{ "gpSP", NULL, "gpsp", 1 },
+	{ .label = "Gambatte", .contains = "gambatte", .link = 1 },
+	/* GBA link cable and RFU (gpSP, and Ninoh-FOX gpSP Plus's dual cable,
+	 * which runs every player's GBA on each device and takes its player
+	 * count from the host's gpsp_cable_players). */
+	{ .label = "gpSP", .contains = "gpsp", .link = 1, .players = "gpsp_cable_players" },
 	/* Our paired mGBA (its dual ABI). handheld-link-cores' "mGBA Dual" is a
 	 * shared-screen core and needs mode=netplay in the session. */
-	{ "mGBA Dual", NULL, "mgba dual", 1 },
+	{ .label = "mGBA Dual", .contains = "mgba dual", .link = 1 },
 	/* RACE (Neo Geo Pocket): Ninoh-FOX's dual-link build runs both consoles
 	 * on each device and sends only buttons over netpacket, like gpSP Plus.
 	 * Whole name only: "race" is inside too many words. A stock RACE has no
 	 * netpacket interface and so plays alone on this path. */
-	{ "RACE", "RACE", NULL, 1 },
+	{ .label = "RACE", .exact = "RACE", .link = 1 },
 	/* Gearsystem 3.9.20+: two Game Gears and the cable in one core, pad 1 on
 	 * console 1 and pad 2 on console 2. The link switch is the same on all
 	 * (the core links only native Game Gear games). Older Gearsystems have
 	 * none of these options and never ask. */
-	{ "Gearsystem Gear-to-Gear", NULL, "gearsystem", 0, 2,
-	  { { "gearsystem_link_screen", { "Screen 1", "Screen 2" } },
-	    { "gearsystem_link_audio",  { "Screen 1", "Screen 2" } } },
-	  { { "gearsystem_link_enable", "Enabled" }, { "gearsystem_link_switch", "Disabled" } } },
+	{ .label = "Gearsystem Gear-to-Gear", .contains = "gearsystem", .consoles = 2,
+	  .view = { { "gearsystem_link_screen", { "Screen 1", "Screen 2" } },
+	            { "gearsystem_link_audio",  { "Screen 1", "Screen 2" } } },
+	  .forced = { { "gearsystem_link_enable", "Enabled" }, { "gearsystem_link_switch", "Disabled" } } },
 	/* handheld-link-cores (Squirbie): two consoles and the cable in one core,
 	 * pad 1 on 1P and pad 2 on 2P. The link is forced on: a device with it
 	 * off runs one console, a different game. */
-	{ "Beetle WonderSwan Dual", "Beetle WonderSwan Dual", NULL, 0, 2,
-	  { { "wswan_dual_screen", { "1P", "2P" } } },
-	  { { "wswan_dual_link", "on" } } },
-	{ "Beetle NeoPop Dual", "Beetle NeoPop Dual", NULL, 0, 2,
-	  { { "ngp_dual_screen", { "1P", "2P" } } },
-	  { { "ngp_dual_link", "on" } } },
+	{ .label = "Beetle WonderSwan Dual", .exact = "Beetle WonderSwan Dual", .consoles = 2,
+	  .view = { { "wswan_dual_screen", { "1P", "2P" } } },
+	  .forced = { { "wswan_dual_link", "on" } } },
+	{ .label = "Beetle NeoPop Dual", .exact = "Beetle NeoPop Dual", .consoles = 2,
+	  .view = { { "ngp_dual_screen", { "1P", "2P" } } },
+	  .forced = { { "ngp_dual_link", "on" } } },
 	/* armGBA Together (the view applies only when the session runs it shared
 	 * screen): every console on every device; GET_NETPLAY_CLIENT_INDEX tells
 	 * it which is this device's. R2 and L2 change the layout mid-game, so they
 	 * never leave this device (armgba_together masks them; GBA and Game Boy
 	 * have no such buttons), and the controller-switch combo, which moves
 	 * inputs between consoles, is off on all. */
-	{ "armGBA Together", NULL, "armgba", 0, 4,
-	  { { "armgba_link_screens", { "player 1", "player 2", "player 3", "player 4" } } },
-	  { { "armgba_r2_follows", "auto" }, { "armgba_switch_controller", "off" } },
-	  "armgba_link_players", " only; L2/R2 layout changes and controller switching are off" },
+	{ .label = "armGBA Together", .contains = "armgba", .consoles = 4,
+	  .view = { { "armgba_link_screens", { "player 1", "player 2", "player 3", "player 4" } } },
+	  .forced = { { "armgba_r2_follows", "auto" }, { "armgba_switch_controller", "off" } },
+	  .players = "armgba_link_players",
+	  .note = " only; L2/R2 layout changes and controller switching are off" },
 };
 
 static const CoreProfile* core_profile(void) {
@@ -204,6 +209,17 @@ static int core_wants_link(void) {
 static int armgba_session;
 static int armgba_together;
 
+/* The player count for a core that needs telling (more than two only),
+ * on any path. */
+static void profile_players(void) {
+	const CoreProfile* p = core_profile();
+	unsigned players = NetLink_maxPlayers();
+	if (!p || !p->players || players <= 2) return;
+	static const char* const counts[NETLINK_MAX_PLAYERS + 1] = { "2", "2", "2", "3", "4" };
+	set_option_override(p->players, counts[players <= NETLINK_MAX_PLAYERS ? players : 2]);
+	shim_log("%s: %u players\n", p->label, players);
+}
+
 /* Shared screen with a core that runs every console: show, hear and play
  * this device's own. Screens are this device's business - nothing here is
  * host-decided - but the forced options are the same on every device. */
@@ -222,13 +238,7 @@ static void profile_local_view(void) {
 		set_option_override(p->view[i].key, p->view[i].slot[slot]);
 	for (size_t i = 0; i < sizeof(p->forced) / sizeof(p->forced[0]) && p->forced[i].key; i++)
 		set_option_override(p->forced[i].key, p->forced[i].value);
-	/* The count as the session has it (the roster takes it again at the
-	 * handshake, which comes after load). */
-	unsigned players = NetLink_maxPlayers();
-	if (p->players && players > 2) {
-		static const char* const counts[NETLINK_MAX_PLAYERS + 1] = { "2", "2", "2", "3", "4" };
-		set_option_override(p->players, counts[players <= NETLINK_MAX_PLAYERS ? players : 2]);
-	}
+	profile_players();
 	shim_log("%s: this device shows and plays %s%s\n", p->label, p->view[0].slot[slot],
 	         p->note ? p->note : "");
 }
