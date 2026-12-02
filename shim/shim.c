@@ -357,14 +357,15 @@ static uint32_t timeline_start_frame = 0;
 static int rb_dual;
 static uint32_t* rb_fp = &netplay_frame;
 #define RB_NOW (*rb_fp)
-static uint32_t frame_buttons[2];      // [0] = host's, [1] = client's
+static uint32_t frame_buttons[NETLINK_MAX_PLAYERS]; // [0] = host, [1..3] = guests
+static unsigned active_players = 2;    // cached max_players for hot-path shim_input_state
 static uint32_t local_inputs[256];     // our own, kept for the delay window
 /* The analog sticks, beside the buttons, when both sides have NPF_ANALOG:
  * one byte per axis - left X, left Y, right X, right Y - each the frontend's
  * value >> 8. That is the N64 and DualShock sticks' own resolution, and both
  * devices expand the same byte the same way (analog_axis). Lockstep only:
  * rollback and the linked-console modes keep neutral sticks, as before. */
-static uint32_t frame_analog[2];
+static uint32_t frame_analog[NETLINK_MAX_PLAYERS];
 static uint32_t local_analog[256];
 static int analog_on;
 static uint32_t last_scheduled;        // highest frame we have already sent
@@ -474,6 +475,7 @@ static struct timeval recovery_started;
 static uint32_t connection_generation;
 static int connection_identity_sent;
 static int connection_identity_checked;
+static unsigned identity_checked_mask;
 static int connection_sync_pending;
 static int netplay_ever_synced;
 static int solo_mode;
@@ -503,6 +505,7 @@ static void* checkpoint_candidate;
 static size_t checkpoint_candidate_len;
 static uint32_t checkpoint_candidate_frame;
 static uint32_t checkpoint_candidate_hash;
+static unsigned checkpoint_ack_mask;
 
 #define HASH_HISTORY 8
 typedef struct {
@@ -1211,8 +1214,17 @@ static int armgba_session;
 static int armgba_together;
 static void armgba_together_local_view(void) {
 	armgba_together = 1;
-	const char* screen = NetLink_getRole() == NETLINK_ROLE_CLIENT ? "player 2" : "player 1";
+	static const char* const screens[NETLINK_MAX_PLAYERS] = {
+		"player 1", "player 2", "player 3", "player 4"
+	};
+	unsigned slot = NetLink_localClientId();
+	if (slot >= NETLINK_MAX_PLAYERS) slot = 0;
+	const char* screen = screens[slot];
 	set_option_override("armgba_link_screens", screen);
+	if (NetLink_maxPlayers() > 2) {
+		static const char* const counts[NETLINK_MAX_PLAYERS + 1] = { "2", "2", "2", "3", "4" };
+		set_option_override("armgba_link_players", counts[NetLink_maxPlayers()]);
+	}
 	set_option_override("armgba_r2_follows", "auto");
 	set_option_override("armgba_switch_controller", "off");
 	shim_log("armGBA Together: this device shows and plays %s only; L2/R2 layout "
@@ -1875,10 +1887,11 @@ static void link_note_delivery(void);
 static void deliver_packets(void) {
 	uint8_t buf[NETLINK_MAX_DATA];
 	size_t len;
-	while (netpacket_budget > 0 && NetLink_popPacket(buf, sizeof(buf), &len)) {
+	uint16_t from_id = 0;
+	while (netpacket_budget > 0 && NetLink_popPacketFrom(buf, sizeof(buf), &len, &from_id)) {
 		netpacket_budget--;
 		link_note_delivery();
-		core_netpacket.receive(buf, len, NetLink_remoteClientId());
+		core_netpacket.receive(buf, len, from_id);
 	}
 }
 
@@ -2066,7 +2079,7 @@ static bool shim_environment_answer(unsigned cmd, void* data) {
 	 * We are the netplay, so answer it ourselves while a session is
 	 * armed; unarmed, forward so the core sees the stock answer. */
 	if (cmd == RETRO_ENVIRONMENT_GET_NETPLAY_CLIENT_INDEX && session_active && data) {
-		*(unsigned*)data = NetLink_getRole() == NETLINK_ROLE_CLIENT ? 1u : 0u;
+		*(unsigned*)data = NetLink_localClientId();
 		return true;
 	}
 
@@ -2666,6 +2679,7 @@ static void set_checkpoint_candidate(void* data, size_t len, uint32_t frame, uin
 	checkpoint_candidate_len = len;
 	checkpoint_candidate_frame = frame;
 	checkpoint_candidate_hash = hash;
+	checkpoint_ack_mask = 0;
 }
 
 /* A confirmed checkpoint is written off the emulation thread. Hashing and
@@ -3007,8 +3021,11 @@ static int guest_options_service(void) {
 static void guest_options_before_load(void) {
 	struct timeval since;
 	gettimeofday(&since, NULL);
+	bool got_opts = false;
 	while (elapsed_ms(&since) < HOST_OPTIONS_WAIT_MS) {
-		if (guest_options_service() >= 0) {
+		if (!got_opts && guest_options_service() >= 0) got_opts = true;
+		if (got_opts && NetLink_idAssigned()) {
+			if (armgba_together) armgba_together_local_view();
 			shim_log("loading the game with the host's core options (%ldms wait)\n",
 			         elapsed_ms(&since));
 			return;
@@ -3049,11 +3066,14 @@ static void pace_session_frames(void) {
 }
 
 static void netplay_handshake(void) {
-	if (!NetLink_isConnected() || !rom_hash_ready) return;
+	if (!NetLink_allPeersConnected() || !rom_hash_ready) return;
+	if (!NetLink_idAssigned()) return;
 	uint32_t generation = NetLink_connectionGeneration();
 	if (generation != connection_generation) {
 		connection_generation = generation;
 		connection_identity_sent = connection_identity_checked = 0;
+		identity_checked_mask = 0;
+		active_players = NetLink_maxPlayers();
 		connection_sync_pending = 1;
 		netplay_synced = 0;
 		recovery_failed = 0;
@@ -3065,27 +3085,24 @@ static void netplay_handshake(void) {
 		recovery_phase = NetLink_getRole() == NETLINK_ROLE_CLIENT
 		               ? RECOVERY_CLIENT_WAIT_BEGIN : RECOVERY_IDLE;
 		NetLink_resetSync();
-		shim_log("connection %u requires an authoritative sync\n", generation);
+		shim_log("connection %u requires an authoritative sync (%u players)\n",
+		         generation, active_players);
 	}
 	/* A failed barrier stays failed until the next connection; retrying it
 	 * every frame only repeats the same failure. */
 	if (recovery_failed) return;
 
-	if (!connection_identity_sent) {
-		/* What the identity may say depends on what the peer's build can
-		 * read (NPF_ROLLBACK); its first frame tells us, a heartbeat at most
-		 * later even from a v1.1.0 peer. */
+	bool is_host = (NetLink_getRole() == NETLINK_ROLE_HOST);
+	unsigned max_p = NetLink_maxPlayers();
+	/* For 3-4 players, host checks all guests' identities first so it can
+	 * adopt the worst-case input_delay and broadcast the final agreed delay
+	 * to every guest. For 2 players, both sides send immediately (unchanged). */
+	bool host_waits_identities = is_host && max_p > 2;
+
+	if (!connection_identity_sent && (!host_waits_identities || connection_identity_checked)) {
 		if (!NetLink_peerFeaturesKnown()) return;
-		/* Same settle-then-propose as the instanced path; recovery_started is
-		 * set at the generation change, so it dates the connection. */
-		if (!input_delay_pinned) {
+		if (!input_delay_pinned && !host_waits_identities) {
 			if (!rtt_settled(&recovery_started)) return;
-			/* Every connection starts from the floor: a delay sized on an
-			 * earlier connection's spike stayed at 20 after a reconnect
-			 * measured 112 ms (Streets of Rage 2, internet, 2026-11-17),
-			 * because a handshake only ever raises it. Both sides still adopt
-			 * the higher proposal, so a peer that keeps its old delay (v1.1.0)
-			 * is met at it. */
 			input_delay = input_delay_floor;
 			delay_changed_at.tv_sec = delay_changed_at.tv_usec = 0;
 			adopt_measured_delay(rtt_proposed_delay());
@@ -3094,11 +3111,13 @@ static void netplay_handshake(void) {
 		memset(&mine, 0, sizeof(mine));
 		memcpy(mine.rom_sha256, rom_sha256, 32);
 		mine.mode = 1;
-		rb_consider_offer();
-		rb_delay_from_link();
-		if (rb_offer && !rb_final && rb_peer_reads_offer())
-			mine.mode |= RB_MODE_OFFER | RB_MODE_REENTER | (rb_canon ? RB_MODE_CANON : 0) |
-			             ((uint32_t)rb_delay << 16);
+		if (max_p == 2) {
+			rb_consider_offer();
+			rb_delay_from_link();
+			if (rb_offer && !rb_final && rb_peer_reads_offer())
+				mine.mode |= RB_MODE_OFFER | RB_MODE_REENTER | (rb_canon ? RB_MODE_CANON : 0) |
+				             ((uint32_t)rb_delay << 16);
+		}
 		mine.input_delay = (uint32_t)input_delay;
 		mine.core_identity = core_identity();
 		mine.state_size = (uint32_t)core.serialize_size();
@@ -3107,14 +3126,8 @@ static void netplay_handshake(void) {
 			recovery_fail("Could not inspect local save memory. Exit the game.");
 			return;
 		}
-		/* The guest is paused until the host's state arrives, which replaces
-		 * whatever it is running, so capturing its own state here cannot leak a
-		 * serialize side effect into play. Sent before the identity, on the same
-		 * stream, so the host already holds our hashes when it decides to send. */
-		if (NetLink_getRole() == NETLINK_ROLE_CLIENT) {
+		if (!is_host) {
 			offer_state_basis();
-			/* A guest that cannot save yet could not load the host's state
-			 * either: run the core first, and send the identity once it can. */
 			if (want_priming_frame()) return;
 			note_priming_done();
 		}
@@ -3122,21 +3135,50 @@ static void netplay_handshake(void) {
 	}
 
 	if (!connection_identity_checked) {
-		NetLinkSessionIdentity peer;
-		if (!NetLink_takeSessionIdentity(&peer)) return;
-		if (!identity_matches(&peer)) {
-			recovery_fail("Peer game or core is incompatible. Exit the game.");
-			return;
+		if (host_waits_identities && !input_delay_pinned && !identity_checked_mask) {
+			if (!NetLink_peerFeaturesKnown() || !rtt_settled(&recovery_started)) return;
+			input_delay = input_delay_floor;
+			delay_changed_at.tv_sec = delay_changed_at.tv_usec = 0;
+			adopt_measured_delay(rtt_proposed_delay());
 		}
+		uint16_t from_id = 0;
+		NetLinkSessionIdentity peer;
+		while (NetLink_takeSessionIdentityFrom(&from_id, &peer)) {
+			if (!identity_matches(&peer)) {
+				recovery_fail("Peer game or core is incompatible. Exit the game.");
+				return;
+			}
+			identity_checked_mask |= (1u << from_id);
+		}
+		unsigned need_mask = is_host ? (((1u << max_p) - 1u) & ~1u) : 1u;
+		if ((identity_checked_mask & need_mask) != need_mask) return;
 		connection_identity_checked = 1;
+		active_players = max_p;
 		recovery_clock_start();
-		/* Both sides know both feature sets by now, so both decide alike. */
 		analog_on = NetLink_featureAgreed(NPF_ANALOG);
 		shim_log("analog sticks %s\n", analog_on
 		         ? "synced with the inputs"
 		         : "neutral (the peer's build does not carry them)");
-		shim_log("ROM and core identity match peer; agreed input delay %d\n",
+		shim_log("ROM and core identity match peer(s); agreed input delay %d\n",
 		         input_delay);
+		/* If host waited for all guests' identities, send host's agreed
+		 * identity now before proceeding to state sync. */
+		if (host_waits_identities && !connection_identity_sent) {
+			NetLinkSessionIdentity mine;
+			memset(&mine, 0, sizeof(mine));
+			memcpy(mine.rom_sha256, rom_sha256, 32);
+			mine.mode = 1;
+			mine.input_delay = (uint32_t)input_delay;
+			mine.core_identity = core_identity();
+			mine.state_size = (uint32_t)core.serialize_size();
+			mine.wall_clock_utc = (uint64_t)time(NULL);
+			if (!persistent_memory_sizes(&mine.sram_size, &mine.rtc_size)) {
+				recovery_fail("Could not inspect local save memory. Exit the game.");
+				return;
+			}
+			connection_identity_sent = NetLink_sendSessionIdentity(&mine);
+			if (!connection_identity_sent) return;
+		}
 	}
 
 	if (!connection_sync_pending || NetLink_getRole() != NETLINK_ROLE_HOST ||
@@ -3560,9 +3602,9 @@ static bool netplay_recovery_tick(void) {
 
 		if (recovery_phase == RECOVERY_HOST_WAIT_ACK) {
 			NetLink_serviceStateResend();
-			uint32_t epoch;
-			bool loaded;
-			if (NetLink_takeResyncAck(&epoch, &loaded) && epoch == recovery_epoch) {
+			bool loaded = false;
+			if (NetLink_allResyncAcked(recovery_epoch, &loaded)) {
+				uint32_t epoch = recovery_epoch;
 				if (!loaded || !NetLink_commitResync(epoch)) {
 					recovery_fail("Guest could not commit authoritative recovery.");
 					return true;
@@ -4013,14 +4055,19 @@ static bool divergence_client_compare(void);
 
 static void divergence_host_acks(void) {
 	if (NetLink_getRole() != NETLINK_ROLE_HOST) return;
+	uint16_t from_id;
 	uint32_t frame, hash;
 	bool matched;
-	while (NetLink_takeCheckpointAck(&frame, &hash, &matched)) {
+	unsigned need_mask = ((1u << NetLink_maxPlayers()) - 1u) & ~1u;
+	while (NetLink_takeCheckpointAckFrom(&from_id, &frame, &hash, &matched)) {
 		if (matched && checkpoint_candidate &&
-		    frame == checkpoint_candidate_frame && hash == checkpoint_candidate_hash)
-			promote_checkpoint();
-		else if (!matched)
-			shim_log("guest rejected checkpoint at frame %u\n", frame);
+		    frame == checkpoint_candidate_frame && hash == checkpoint_candidate_hash) {
+			checkpoint_ack_mask |= (1u << from_id);
+			if ((checkpoint_ack_mask & need_mask) == need_mask)
+				promote_checkpoint();
+		} else if (!matched) {
+			shim_log("guest %u rejected checkpoint at frame %u\n", from_id, frame);
+		}
 	}
 }
 
@@ -4125,33 +4172,36 @@ static bool divergence_client_compare(void) {
 static void pump_netpacket(void) {
 	if (!have_netpacket || !session_active) return;
 
-	/* A disconnect and reconnect can both happen while MinArch is in its menu.
-	 * Retire the old core session before starting the new one; doing this in the
-	 * opposite order leaves the newly connected core immediately stopped. */
-	if (NetLink_consumeDisconnectEvent() && netpacket_started) {
-		if (core_netpacket.disconnected)
-			core_netpacket.disconnected(NetLink_remoteClientId());
-		if (core_netpacket.stop) core_netpacket.stop();
-		netpacket_started = 0;
-		shim_log("netpacket session stopped\n");
-	}
+	/* On a client, wait until host assigns our client_id (instant for legacy
+	 * or right after CMD_FEATURES) before starting the core's netpacket API. */
+	if (NetLink_getRole() == NETLINK_ROLE_CLIENT && NetLink_isConnected() && !NetLink_idAssigned())
+		return;
 
-	if (NetLink_consumeConnectEvent()) {
-		if (netpacket_started) {
-			if (core_netpacket.disconnected)
-				core_netpacket.disconnected(NetLink_remoteClientId());
-			if (core_netpacket.stop) core_netpacket.stop();
+	bool joined;
+	uint16_t peer_id;
+	while (NetLink_consumePeerEvent(&joined, &peer_id)) {
+		if (!joined) {
+			if (netpacket_started) {
+				if (core_netpacket.disconnected)
+					core_netpacket.disconnected(peer_id);
+				if (NetLink_connectedCount() == 0) {
+					if (core_netpacket.stop) core_netpacket.stop();
+					netpacket_started = 0;
+					shim_log("netpacket session stopped\n");
+				}
+			}
+			continue;
 		}
-		core_netpacket.start(NetLink_localClientId(),
-		                     shim_netpacket_send,
-		                     shim_netpacket_poll_receive);
-		netpacket_started = 1;
-
-		// Two players, and the peer is present the moment we are connected.
+		if (!netpacket_started) {
+			core_netpacket.start(NetLink_localClientId(),
+			                     shim_netpacket_send,
+			                     shim_netpacket_poll_receive);
+			netpacket_started = 1;
+			shim_log("netpacket session started (local_id=%u)\n", NetLink_localClientId());
+		}
 		if (core_netpacket.connected) {
-			core_netpacket.connected(NetLink_remoteClientId());
+			core_netpacket.connected(peer_id);
 		}
-		shim_log("netpacket session started\n");
 	}
 
 	if (!netpacket_started) return;
@@ -4401,10 +4451,8 @@ static int16_t shim_input_state(unsigned port, unsigned device, unsigned index, 
 		if (id == RETRO_DEVICE_ID_JOYPAD_MASK) return (int16_t)buttons;
 		return (buttons >> id) & 1;
 	}
-	// Shared-screen netplay drives both ports from the synced buffers. Stock
-	// minarch returns 0 for every port above 0, which is exactly why the patched
-	// build had to add this - the second player has to come from somewhere.
-	if (netplay_mode && netplay_synced && device == RETRO_DEVICE_JOYPAD && index == 0 && port < 2) {
+	// Shared-screen netplay drives all active player ports from the synced buffers.
+	if (netplay_mode && netplay_synced && device == RETRO_DEVICE_JOYPAD && index == 0 && port < active_players) {
 		uint32_t b = frame_buttons[port];
 		if (id == RETRO_DEVICE_ID_JOYPAD_MASK) return (int16_t)b;
 		return (b >> id) & 1;
@@ -4418,12 +4466,12 @@ static int16_t shim_input_state(unsigned port, unsigned device, unsigned index, 
 	 * check from identical cores and options (2026-11-14). Neutral on both
 	 * sides is the same on both sides. */
 	/* The sticks themselves, when the session carries them (NPF_ANALOG):
-	 * each player's from the synced input, the same on both devices. */
-	if (netplay_mode && netplay_synced && !dual_link_mode && port < 2 &&
+	 * each player's from the synced input, the same on all devices. */
+	if (netplay_mode && netplay_synced && !dual_link_mode && port < active_players &&
 	    (device & RETRO_DEVICE_MASK) == RETRO_DEVICE_ANALOG &&
 	    index <= RETRO_DEVICE_INDEX_ANALOG_RIGHT && id <= RETRO_DEVICE_ID_ANALOG_Y) {
 		int16_t v = analog_axis(frame_analog[port], index, id);
-		static int told[2];
+		static int told[NETLINK_MAX_PLAYERS];
 		if (v && !told[port]) {
 			told[port] = 1;
 			shim_log("core read player %u's stick moved\n", port + 1);
@@ -5342,10 +5390,10 @@ static bool delay_switch_tick(uint32_t frame) {
 		         leave ? ", leaving rollback" : "");
 	}
 	if (NetLink_getRole() == NETLINK_ROLE_HOST && dual_switch_state == 1 &&
-	    NetLink_takeDelaySwitchAck(&f, &ok) && f == dual_switch_frame) {
+	    NetLink_allDelaySwitchAcked(dual_switch_frame, &ok)) {
 		dual_switch_state = ok ? 2 : 0;
 		if (!ok) {
-			shim_log("the guest was past frame %u; delay stays %d\n", f, input_delay);
+			shim_log("a guest was past frame %u; delay stays %d\n", dual_switch_frame, input_delay);
 			gettimeofday(&delay_changed_at, NULL);
 			if (dual_switch_leave) { dual_switch_leave = 0; rb_leave_requested = 0; }
 		}
@@ -7387,7 +7435,7 @@ void retro_run(void) {
 
 	if (session_active && netplay_mode && !solo_mode) {
 		NetLink_markFrame();
-		if (NetLink_isConnected()) {
+		if (NetLink_allPeersConnected()) {
 			peer_missing_since.tv_sec = peer_missing_since.tv_usec = 0;
 		} else {
 			if (!peer_missing_since.tv_sec) gettimeofday(&peer_missing_since, NULL);
@@ -7477,9 +7525,11 @@ void retro_run(void) {
 		uint32_t mine = primed ? 0 : local_inputs[netplay_frame % 256];
 		uint32_t mine_analog = primed ? 0 : local_analog[netplay_frame % 256];
 
-		uint32_t theirs = 0, theirs_analog = 0;
+		uint32_t remote_buttons[NETLINK_MAX_PLAYERS] = { 0 };
+		uint32_t remote_analog[NETLINK_MAX_PLAYERS] = { 0 };
+		unsigned missing_mask = 0;
 		if (!gap && netplay_frame - timeline_start_frame >= (uint32_t)input_delay &&
-		    !NetLink_getRemoteInputAnalog(netplay_frame, &theirs, &theirs_analog)) {
+		    !NetLink_getAllFrameInputs(netplay_frame, remote_buttons, remote_analog, &missing_mask)) {
 			// Peer input for this frame has not arrived. Stall rather than run
 			// ahead: advancing without it would desync immediately.
 			if (fe_input_poll) fe_input_poll();
@@ -7495,11 +7545,11 @@ void retro_run(void) {
 			// (2026-11-17: 100-200 a session, almost all answered in vain).
 			if (input_requested_frame != netplay_frame &&
 			    elapsed_ms(&input_stall_since) >= (NetLink_isInternet() ? INPUT_REQUEST_LATE_MS : 0)) {
-				NetLink_requestInput(netplay_frame);
+				NetLink_requestInputMask(netplay_frame, missing_mask);
 				input_requested_frame = netplay_frame;
 			}
 			if (elapsed_ms(&input_stall_since) > peer_wait_timeout_ms()) {
-				recovery_fail(NetLink_isConnected()
+				recovery_fail(NetLink_allPeersConnected()
 				              ? "Peer stopped sending input."
 				              : "Peer disconnected.");
 				failure_input_tick();
@@ -7526,13 +7576,11 @@ void retro_run(void) {
 			rb_note_lockstep_ran(netplay_frame, stall_run);
 		stall_run = 0;
 
-		int host = (NetLink_getRole() == NETLINK_ROLE_HOST);
-		frame_buttons[0] = host ? mine : theirs;
-		frame_buttons[1] = host ? theirs : mine;
-		/* An older peer's input has none: analog_on is off then on both. */
-		if (!analog_on) mine_analog = theirs_analog = 0;
-		frame_analog[0] = host ? mine_analog : theirs_analog;
-		frame_analog[1] = host ? theirs_analog : mine_analog;
+		unsigned me = NetLink_localClientId();
+		for (unsigned p = 0; p < active_players && p < NETLINK_MAX_PLAYERS; p++) {
+			frame_buttons[p] = (p == me) ? mine : remote_buttons[p];
+			frame_analog[p]  = analog_on ? ((p == me) ? mine_analog : remote_analog[p]) : 0;
+		}
 
 		trace_frame();
 		if (netplay_checkDivergence()) {

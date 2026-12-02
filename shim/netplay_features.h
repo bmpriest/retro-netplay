@@ -58,10 +58,15 @@ enum {
 	 * lost framing and drops the connection. gpSP Plus's dual cable sends
 	 * its GBA's state in 16 KB chunks. */
 	NPF_BIG_PACKETS     = 1u << 5,
+	/* Multi-peer hub (3 or 4 players): host assigns client IDs via
+	 * CMD_ASSIGN_ID, relays guest inputs/packets with originating client_id,
+	 * and enforces host-assigned sender IDs. A peer without this bit is
+	 * strictly 2-player and never receives CMD_ASSIGN_ID. */
+	NPF_MULTIPEER       = 1u << 6,
 };
 
 /* Everything this build has. */
 #define NPF_LOCAL (NPF_DELAY_SWITCH | NPF_UDP_REDUNDANCY8 | NPF_RTT_DATAGRAM | NPF_ROLLBACK | \
-                   NPF_ANALOG | NPF_BIG_PACKETS)
+                   NPF_ANALOG | NPF_BIG_PACKETS | NPF_MULTIPEER)
 
 #endif

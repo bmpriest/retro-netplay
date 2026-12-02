@@ -1388,7 +1388,7 @@ big_pair big "FAKE_CORE_BIG=16648" 0
 expect "$OUT/big-c.log" "core:big_rx from=0 len=16648 intact" "client got the host's 16 KB packet whole"
 expect "$OUT/big-h.log" "core:big_rx from=1 len=16648 intact" "host got the client's 16 KB packet whole"
 big_pair bigleg "NETLINK_TEST_FEATURES=legacy" 2
-expect "$OUT/bigleg-h.log" "refusing to send 16648 bytes (max 2048, the peer's build takes no more)" \
+expect "$OUT/bigleg-h.log" "refusing to send 16648 bytes (max 2048, a peer's build takes no more)" \
 	"to a legacy build the host refuses it"
 expect "$OUT/bigleg-c.log" "core:np_recv from=0 .*data=P0-" "and the legacy link carries on"
 if grep -q "framing lost" "$OUT/bigleg-h.log" "$OUT/bigleg-c.log"; then

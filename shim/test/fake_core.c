@@ -323,7 +323,9 @@ void retro_run(void) {
 	if (np_started && np_send && !quiet) {
 		char msg[32];
 		int n = snprintf(msg, sizeof(msg), "P%u-%u", np_local_id, np_seq++);
-		np_send(RETRO_NETPACKET_RELIABLE, msg, (size_t)n, RETRO_NETPACKET_BROADCAST);
+		const char* dir = getenv("FAKE_CORE_DIRECTED_TO");
+		uint16_t dest = dir && dir[0] ? (uint16_t)atoi(dir) : RETRO_NETPACKET_BROADCAST;
+		np_send(RETRO_NETPACKET_RELIABLE, msg, (size_t)n, dest);
 	}
 
 	/* FAKE_CORE_BIG=N: on the first linked frame, send one N-byte packet
@@ -406,6 +408,29 @@ void retro_run(void) {
 		                              RETRO_DEVICE_ID_ANALOG_X) |
 		               cb_input_state(2, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_MASK);
 		if (shown < 400) printf("core:ports p0=%d p1=%d unsynced=%d\n", p0, p1, unsynced);
+		/* FAKE_MULTI_PORTS=N: read ports 0..N-1 (buttons + left stick X) and
+		 * fold all N ports into state_blob[4..7] for multi-peer sync tests. */
+		const char* mp = getenv("FAKE_MULTI_PORTS");
+		if (mp && atoi(mp) > 2) {
+			int np = atoi(mp);
+			if (np > 4) np = 4;
+			int pb[4] = { 0 }, pa[4] = { 0 };
+			for (int k = 0; k < np; k++) {
+				pb[k] = cb_input_state((unsigned)k, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_MASK);
+				pa[k] = cb_input_state((unsigned)k, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
+				                       RETRO_DEVICE_ID_ANALOG_X);
+			}
+			if (shown < 400)
+				printf("core:mports p0=%d p1=%d p2=%d p3=%d a=%d,%d,%d,%d\n",
+				       pb[0], pb[1], pb[2], pb[3], pa[0], pa[1], pa[2], pa[3]);
+			uint32_t mh = (uint32_t)state_blob[4] | ((uint32_t)state_blob[5] << 8) |
+			              ((uint32_t)state_blob[6] << 16) | ((uint32_t)state_blob[7] << 24);
+			for (int k = 0; k < np; k++) {
+				mh ^= (uint32_t)(uint16_t)pb[k]; mh *= 16777619u;
+				mh ^= (uint32_t)(uint16_t)pa[k]; mh *= 16777619u;
+			}
+			for (int k = 0; k < 4; k++) state_blob[4 + k] = (unsigned char)(mh >> (8 * k));
+		}
 		/* FAKE_STATE_ANALOG: both players' left sticks, printed and folded
 		 * into the state's input hash (bytes 4..7), so a stick that differs
 		 * between the peers shows up as a desync. */

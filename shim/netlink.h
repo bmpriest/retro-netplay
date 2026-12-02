@@ -30,6 +30,8 @@
  * gpSP Plus's dual cable sends 16 KB chunks plus a header. The frame size
  * field is 16 bits, so this can grow to 65535. */
 #define NETLINK_MAX_DATA     20480
+#define NETLINK_MAX_PLAYERS  4
+#define NETLINK_MAX_PEERS    (NETLINK_MAX_PLAYERS - 1)
 
 /* Upper bound on a peer-declared state size. Generous - picodrive's is 678KB -
  * but finite, so a malformed or hostile header cannot ask for a 4GB malloc. */
@@ -61,8 +63,15 @@ void NetLink_stop(void);
 
 bool NetLink_isConnected(void);
 
-/* libretro netpacket assigns the host client_id 0 and clients ids above it.
- * Two players, so the remote is simply the other one. */
+/* Multi-peer session roster helpers. Default max_players is 2 so 2-player
+ * sessions keep identical semantics and zero extra overhead. */
+unsigned NetLink_maxPlayers(void);
+unsigned NetLink_connectedCount(void);
+bool NetLink_allPeersConnected(void);
+bool NetLink_idAssigned(void);
+
+/* libretro netpacket assigns the host client_id 0 and clients ids 1..3.
+ * With two players, remote is simply the other one. */
 uint16_t NetLink_localClientId(void);
 uint16_t NetLink_remoteClientId(void);
 
@@ -70,6 +79,7 @@ uint16_t NetLink_remoteClientId(void);
  * drive the core's start/connected and stop/disconnected callbacks. */
 bool NetLink_consumeConnectEvent(void);
 bool NetLink_consumeDisconnectEvent(void);
+bool NetLink_consumePeerEvent(bool* joined, uint16_t* client_id);
 
 /* Increments after every successful TCP greeting. The emulator thread uses it
  * to distinguish a replacement process from the peer it originally synced. */
@@ -147,10 +157,18 @@ bool NetLink_sendInputAnalog(uint32_t frame, uint32_t buttons, uint32_t analog);
 bool NetLink_getRemoteInput(uint32_t frame, uint32_t* buttons);
 /* analog is 0 for an input that came without one (an older peer). */
 bool NetLink_getRemoteInputAnalog(uint32_t frame, uint32_t* buttons, uint32_t* analog);
+/* Single-lock batch fetch of all remote players' inputs for `frame`.
+ * Fills buttons[slot] and analog[slot] for every slot != localClientId in
+ * [0, maxPlayers). Sets bit (1u << slot) in *missing_mask for any slot whose
+ * input has not arrived. Returns true iff every remote slot is present. */
+bool NetLink_getAllFrameInputs(uint32_t frame, uint32_t buttons[NETLINK_MAX_PLAYERS],
+                               uint32_t analog[NETLINK_MAX_PLAYERS], unsigned* missing_mask);
 /* Every redundant UDP copy of this frame was lost: ask the peer, over
  * TCP, to resend the input it still holds. The stall that follows is
  * one round trip instead of a dead session. */
 bool NetLink_requestInput(uint32_t frame);
+/* Request missing input only from peers whose bit is set in missing_mask. */
+bool NetLink_requestInputMask(uint32_t frame, unsigned missing_mask);
 /* The highest frame the peer's input has arrived for on this timeline; false
  * before the first. The peer sends its input for (its frame + delay), so this
  * is also where the peer was when it last spoke - what rollback paces by. */
@@ -233,6 +251,7 @@ typedef struct {
 /* Sent afresh on each TCP connection, before any serialized state is accepted. */
 bool NetLink_sendSessionIdentity(const NetLinkSessionIdentity* identity);
 bool NetLink_takeSessionIdentity(NetLinkSessionIdentity* identity);
+bool NetLink_takeSessionIdentityFrom(uint16_t* from_id, NetLinkSessionIdentity* identity);
 
 /* The host's values for the core options that change emulated state, as
  * "key=value\n" lines (possibly none). set keeps them and sends them now if
@@ -273,6 +292,13 @@ bool NetLink_takeResyncCommit(uint32_t* epoch);
 
 /* Copy the oldest queued packet out. False when the queue is empty. */
 bool NetLink_popPacket(void* out, size_t out_cap, size_t* out_len);
+bool NetLink_popPacketFrom(void* out, size_t out_cap, size_t* out_len, uint16_t* from_id);
+
+/* Multi-peer barrier helpers (on a 2-player session, equivalent to single-peer). */
+bool NetLink_takeCheckpointAckFrom(uint16_t* from_id, uint32_t* frame, uint32_t* hash, bool* matched);
+bool NetLink_takeResyncRequestFrom(uint16_t* from_id, uint32_t* frame);
+bool NetLink_allResyncAcked(uint32_t epoch, bool* all_loaded);
+bool NetLink_allDelaySwitchAcked(uint32_t frame, bool* all_accepted);
 
 /* Number of packets dropped because the queue was full - a desync warning
  * sign worth logging rather than hiding. */
