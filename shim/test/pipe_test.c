@@ -199,6 +199,25 @@ int main(void) {
 	uint8_t evil[34] = { 0x01, 0x01 };
 	CHECK(np_recv(&h, evil, 34, NULL, 0, rep, &rn) == NP_E_PEER && !rn, "a low-order key gets no answer");
 
+	/* ...and from someone answering in the host's place: the guest drops the
+	 * REPLY (no honest host sends that key) and still pairs with the real
+	 * host (fuzz_pipe found the guest failing the attempt instead). */
+	np_init(&h, NP_HOST, "UDLRABXY", SID, SIDLEN, 0);
+	np_init(&g, NP_GUEST, "UDLRABXY", SID, SIDLEN, 0);
+	hn = np_start(&g, hs);
+	uint8_t evil_reply[50] = { 0x02, 0x01 };
+	NP_Pipe before = g;
+	rn = 0;
+	CHECK(np_recv(&g, evil_reply, 50, NULL, 0, rep, &rn) == NP_E_PEER && !rn &&
+	      !memcmp(&before, &g, sizeof(g)), "a REPLY with a low-order key is dropped, guest unchanged");
+	np_recv(&h, hs, hn, NULL, 0, rep, &rn);
+	uint8_t fin[NP_HANDSHAKE_MAX];
+	size_t fn = 0;
+	CHECK(np_recv(&g, rep, rn, NULL, 0, fin, &fn) == 0 && g.state == NP_ESTABLISHED,
+	      "the real host's REPLY still pairs");
+	np_wipe(&h);
+	np_wipe(&g);
+
 	/* Generated room numbers and passkeys. */
 	int counts[8] = {0}, digit_counts[10] = {0}, malformed = 0;
 	for (int i = 0; i < 20000; i++) {

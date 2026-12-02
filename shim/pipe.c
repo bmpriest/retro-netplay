@@ -154,6 +154,17 @@ static int new_ephemeral(NP_Pipe* p) {
 }
 
 /* Shared point -> session key -> per-direction keys and both proofs. */
+/* Whether our secret with this peer key gives the all-zero point (a
+ * low-order key). Leaves the pipe as it was. */
+static int degenerate_peer(const NP_Pipe* p, const uint8_t peer[32]) {
+	uint8_t k[32];
+	static const uint8_t zero[32];
+	crypto_x25519(k, p->secret, peer);
+	int bad = !crypto_verify32(k, zero);
+	crypto_wipe(k, sizeof(k));
+	return bad;
+}
+
 static int derive(NP_Pipe* p) {
 	uint8_t k[32], isk[64];
 	static const uint8_t zero[32];
@@ -309,6 +320,10 @@ static int guest_reply(NP_Pipe* p, const uint8_t* in, uint8_t* reply, size_t* re
 		return 0;
 	}
 	if (p->state != NP_HELLO_SENT) return NP_E_STATE;
+	/* A degenerate key cannot come from an honest host, wrong passkey or not:
+	 * drop it like any other bad datagram and keep waiting for the real
+	 * REPLY, rather than failing the attempt (derive() spends the secret). */
+	if (degenerate_peer(p, yh)) return NP_E_PEER;
 	memcpy(p->peer, yh, 32);
 	int r = derive(p);
 	if (!r && crypto_verify16(in + 34, p->confirm_peer)) r = NP_E_PASSKEY;
