@@ -1112,6 +1112,12 @@ static int core_wants_link(void) {
 	for (size_t i = 0; i < sizeof(LINK_CORES) / sizeof(LINK_CORES[0]); i++) {
 		if (contains_ci(info.library_name, LINK_CORES[i])) return 1;
 	}
+	/* RACE (Neo Geo Pocket): its Ninoh-FOX dual-link build runs both
+	 * consoles on each device and sends only buttons over netpacket, like
+	 * gpSP Plus. Whole name only: "race" is inside too many words. A RACE
+	 * without the dual link has no netpacket interface and plays alone
+	 * here, so it is left to the session to pick shared screen for it. */
+	if (!strcmp(info.library_name, "RACE")) return 1;
 	return 0;
 }
 
@@ -1236,6 +1242,32 @@ static void gearsystem_link_local_view(void) {
 	set_option_override("gearsystem_link_switch", "Disabled");
 	shim_log("Gearsystem Gear-to-Gear: both consoles run here; this device shows and hears %s\n",
 	         screen);
+}
+
+/* Squirbie's handheld-link-cores dual cores (Beetle WonderSwan Dual, Beetle
+ * NeoPop Dual): like Gearsystem's, two consoles and the cable in one core, pad
+ * 1 on console 1P and pad 2 on 2P, so shared screen carries the link game and
+ * only the console shown and heard differs: host 1P, guest 2P. The link is
+ * forced on: a device with it off runs one console and a different game. */
+static const char* hlc_dual_prefix(void) {
+	struct retro_system_info info;
+	memset(&info, 0, sizeof(info));
+	core.get_system_info(&info);
+	if (!info.library_name) return NULL;
+	if (!strcmp(info.library_name, "Beetle WonderSwan Dual")) return "wswan";
+	if (!strcmp(info.library_name, "Beetle NeoPop Dual"))     return "ngp";
+	return NULL;
+}
+
+static void hlc_dual_local_view(const char* prefix) {
+	const char* screen = NetLink_getRole() == NETLINK_ROLE_CLIENT ? "2P" : "1P";
+	char key[48];
+	snprintf(key, sizeof(key), "%s_dual_screen", prefix);
+	set_option_override(key, screen);
+	snprintf(key, sizeof(key), "%s_dual_link", prefix);
+	set_option_override(key, "on");
+	shim_log("%s dual: both consoles run here; this device shows and hears %s\n",
+	         prefix, screen);
 }
 
 /*
@@ -1735,6 +1767,8 @@ static void ensure_loaded(void) {
 			force_builtin_firmware();
 			if (armgba_session && netplay_mode) armgba_together_local_view();
 			if (netplay_mode && core_is_gearsystem()) gearsystem_link_local_view();
+			const char* hlc = netplay_mode ? hlc_dual_prefix() : NULL;
+			if (hlc) hlc_dual_local_view(hlc);
 		}
 
 		struct retro_system_info info;
@@ -1883,6 +1917,16 @@ static bool shim_environment_answer(unsigned cmd, void* data);
  * core reads, once per key and value, so two devices' runs can be diffed. */
 static bool shim_environment(unsigned cmd, void* data) {
 	bool ok = shim_environment_answer(cmd, data);
+	/* What the core tells the player (link cores report linking, desyncs and
+	 * give-ups this way): into the log too. */
+	if (session_active && data) {
+		const char* msg = NULL;
+		if (cmd == RETRO_ENVIRONMENT_SET_MESSAGE)
+			msg = ((const struct retro_message*)data)->msg;
+		else if (cmd == RETRO_ENVIRONMENT_SET_MESSAGE_EXT)
+			msg = ((const struct retro_message_ext*)data)->msg;
+		if (msg && *msg) shim_log("core message: %s\n", msg);
+	}
 	static int dump = -1;
 	if (dump < 0) dump = access("/tmp/netplay-dump-checks", F_OK) == 0;
 	if (dump && cmd != RETRO_ENVIRONMENT_GET_VARIABLE) {
@@ -3740,6 +3784,11 @@ static long link_starve_timeout_ms(void) {
 static uint32_t link_frames;
 static uint32_t link_delivered;
 static uint32_t link_paused_frames;
+/* Frames the core itself held (video_refresh with no data): link cores that
+ * run their own input lockstep (gpSP Plus, RACE, Gearsystem's dual link)
+ * repeat a frame while the peer's buttons are late, so the pacing above
+ * counts calls, not game frames. */
+static uint32_t link_held_frames;
 static uint32_t link_gap_buckets[4];   /* <1 frame, 1-2, 2-4, >4 */
 static struct timeval link_last_delivery;
 static struct timeval link_since;
@@ -3769,14 +3818,14 @@ static void link_report_pacing(void) {
 
 	unsigned fps10 = (unsigned)((link_frames * 10000UL) / (unsigned long)ms);
 	shim_log("link pacing: %u frames in %ldms (%u.%u fps), %u packets, "
-	         "%u dropped, %u frames peer-paused\n",
+	         "%u dropped, %u frames peer-paused, %u held by the core\n",
 	         link_frames, ms, fps10 / 10, fps10 % 10, link_delivered,
-	         NetLink_droppedPackets(), link_paused_frames);
+	         NetLink_droppedPackets(), link_paused_frames, link_held_frames);
 	shim_log("link delivery gaps: sub-frame %u, 1-2 frames %u, 2-4 %u, over 4 %u\n",
 	         link_gap_buckets[0], link_gap_buckets[1],
 	         link_gap_buckets[2], link_gap_buckets[3]);
 
-	link_frames = link_delivered = link_paused_frames = 0;
+	link_frames = link_delivered = link_paused_frames = link_held_frames = 0;
 	memset(link_gap_buckets, 0, sizeof(link_gap_buckets));
 	link_since = now;
 }
@@ -4129,6 +4178,7 @@ static uint64_t rb_now_us(void) {
 
 static void shim_video_refresh(const void* data, unsigned width, unsigned height, size_t pitch) {
 	if (ra_suppress_av) return;
+	if (!data && session_active && !netplay_mode) link_held_frames++;
 	uint64_t t = rb_active ? rb_now_us() : 0;
 	if (data && session_active) {
 		size_t need = pitch * height;
