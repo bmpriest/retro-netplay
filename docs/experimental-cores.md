@@ -181,3 +181,9 @@ First 3-device session, over ad hoc: host Brick (1c00) with its AP, guests the o
 - 52.8-58.7 fps on all three (each runs all three GBAs), 2-12% of frames stalled per 10 s, input delay 5 (14 at the handshake, lowered as it measured). Both guests in sync at every check (332 and 340); one resync, the start-up one.
 - Rig: the RG leaves house Wi-Fi when it joins, and it is not on ADB; it was reached by `adb forward` to the host Brick plus a small TCP relay there (spruce's 64-bit Python under spruce/flip) to the RG's ad hoc address, with key login end to end.
 - Seen: armgba_link_players=2 is still forced from the two-player option agreement before the profile raises it to 3 (works, but the agreement should not send it); the shim's "both players use the standard pad on ports 1-2" message is two-player wording; the handshake's first delay (14) is high.
+
+Same rig, gpSP Plus (v1.2.1-cable_link-c240340 release, through the override-core files on all three) after the profile_players change (: gpsp_cable_players from the session's player count on the link path). Netplay relays each guest's packets to the other through the host (multi-peer netlink).
+- gpSP Plus waited "Cable Link: waiting for players (2/3)" until the RG's game opened, then "3 GBAs connected (3 frames of delay)".
+- MKSC: Multi-Pak link P1/P2/P3, VS 100cc, Mario/Toad/Yoshi, Peach Circuit, 60 s of driving; positions agree across the three screens.
+- RetroArch at 60 calls/s on the Bricks (63 on the RG), of which the core held 20-57 per 600 on the Bricks and 45-76 on the RG waiting for buttons (~54-58 game fps); ~1,100 link packets per 10 s each, 0 dropped; no out-of-sync from its own RAM checks.
+- Against armGBA Together's run (52.8-58.7 fps, 2-12% stalls) about the same speed, with far less CPU per device (gpSP's dynarec) and 3 frames of delay instead of 5.
