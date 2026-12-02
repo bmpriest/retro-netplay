@@ -26,6 +26,8 @@
  *                                (host) every player, p1 the host, and the
  *                                receiving guest's own seat; sent whenever
  *                                it changes (older guests ignore it)
+ *   CHANGED                      (host) the session's decisions changed
+ *                                (an option in View Cores): sync again
  *   END                          (host) the session is over
  *   ENDED                        (guest) heard
  *   LEFT                         (guest) it ended its own session
@@ -39,6 +41,8 @@
  *   END                           -> ENDED | TIMEOUT | NOLINK   (host; ENDED once
  *                                    every linked guest acknowledged)
  *   LEAVE                         -> OK | NOLINK                (guest: sends LEFT)
+ *   CHANGED                       -> OK | NOLINK                (host: tell the
+ *                                    guests to sync again)
  *   SEAT <a> <b>                  -> OK | BAD                   (host: swap the
  *                                    guests in seats a and b, 2-4)
  *   STATUS                        -> the status file's text
@@ -78,6 +82,10 @@ typedef struct {
 	               const char* core, const char* nick);
 	/* The host ended the session (guest only). Called on the daemon's thread. */
 	void (*end)(void);
+	/* Guest: the host changed the session (CHANGED, or the number of players
+	 * in PLAYERS): sync again. Called on the daemon's thread; start the sync
+	 * detached and return. */
+	void (*changed)(void);
 } SL_Handlers;
 
 /* Start the daemon's side: the local socket and the thread that serves it

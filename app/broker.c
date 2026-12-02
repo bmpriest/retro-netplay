@@ -13,6 +13,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -99,10 +100,61 @@ static void link_invite(const char* nonce, const char* system, const char* rom, 
 	NS_inviteRun(system, rom, core, nick, nonce);
 }
 
+/* Guest: the host changed the session (an option, the players): agree again
+ * now, off the link's thread, as `ctl sync` does. Changes that arrive during a
+ * sync run it once more afterwards. */
+static pthread_mutex_t resync_lock = PTHREAD_MUTEX_INITIALIZER;
+static bool resync_running, resync_again;
+
+static void* resync_thread(void* arg) {
+	(void)arg;
+	for (;;) {
+		usleep(300 * 1000);   /* let the host finish writing its own session */
+		char room[8], passkey[16], peer[64] = "", err[128] = "", line[256], path[600];
+		int r = -1;
+		if (session_internet(room, passkey)) {
+			r = NI_joinSync(room, passkey, err, sizeof(err));
+		} else {
+			snprintf(path, sizeof(path), "%s/session", NS_statePath());
+			FILE* f = fopen(path, "r");
+			while (f && fgets(line, sizeof(line), f))
+				if (!strncmp(line, "peer=", 5)) snprintf(peer, sizeof(peer), "%.*s", (int)strcspn(line + 5, "\r\n"), line + 5);
+			if (f) fclose(f);
+			if (peer[0]) r = NS_compatSync(peer, err, sizeof(err));
+			else snprintf(err, sizeof(err), "no host address in the session");
+		}
+		fprintf(stderr, "netplay agent: synced again with the host: %s\n", r < 0 ? err : "ok");
+		pthread_mutex_lock(&resync_lock);
+		bool again = resync_again;
+		resync_again = false;
+		if (!again) resync_running = false;
+		pthread_mutex_unlock(&resync_lock);
+		if (!again) return NULL;
+	}
+}
+
+static void link_changed(void) {
+	pthread_mutex_lock(&resync_lock);
+	if (resync_running) {
+		resync_again = true;
+		pthread_mutex_unlock(&resync_lock);
+		return;
+	}
+	resync_running = true;
+	pthread_mutex_unlock(&resync_lock);
+	pthread_t t;
+	if (pthread_create(&t, NULL, resync_thread, NULL) == 0) pthread_detach(t);
+	else {
+		pthread_mutex_lock(&resync_lock);
+		resync_running = false;
+		pthread_mutex_unlock(&resync_lock);
+	}
+}
+
 static void start_link(bool host) {
 	char nick[NS_NICK_LEN];
 	NS_nickname(nick, sizeof(nick));
-	SL_Handlers h = { link_invite, host ? NULL : NS_guestAgentHostEnded };
+	SL_Handlers h = { link_invite, host ? NULL : NS_guestAgentHostEnded, host ? NULL : link_changed };
 	if (!SL_start(NS_statePath(), host, nick, &h))
 		fprintf(stderr, "netplay broker: no session link (local socket)\n");
 }

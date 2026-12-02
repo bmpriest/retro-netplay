@@ -15,6 +15,11 @@ def hints(text: str) -> list[tuple[Button, str]]:
     return sorted(parsed, key=lambda item: 0 if item[0] == Button.B else 1)
 
 
+# X in a session: the host ends it for everyone, a guest leaves it (set by
+# the front end from the session's role).
+X_LABEL = 'END SESSION'
+
+
 def render(left: list[tuple[Button, str]], active: bool, text: str = '') -> None:
     from devices.device import Device
     from display.display import Display
@@ -50,7 +55,7 @@ def render(left: list[tuple[Button, str]], active: bool, text: str = '') -> None
     if active:
         # Keep all actions visible on 640px devices, including long CHANGE hints.
         required = sum(measure(button, label)[3] + padding * 2 for button, label in left)
-        required += measure(Button.X, 'END SESSION')[3]
+        required += measure(Button.X, X_LABEL)[3]
         required += int(Display.get_text_dimensions(purpose, '000/0000')[0]) + padding * 3
         if required > width:
             purpose = FontPurpose.DESCRIPTIVE_LIST_DESCRIPTION
@@ -66,7 +71,7 @@ def render(left: list[tuple[Button, str]], active: bool, text: str = '') -> None
     if active:
         # PyUI draws its item index at the far right after the footer.
         index_width = int(Display.get_text_dimensions(purpose, '000/0000')[0])
-        item = measure(Button.X, 'END SESSION')
+        item = measure(Button.X, X_LABEL)
         end_x = width - padding * 2 - index_width - item[3]
         if end_x >= x:
             draw(item, end_x)

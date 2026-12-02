@@ -129,6 +129,7 @@ def enter() -> None:
             return original(bottom_bar_text, render_bottom_bar_icons_and_images, **more)
         original(bottom_bar_text=None, render_bottom_bar_icons_and_images=False, **more)
         left = FOOTER_CONTEXT() if FOOTER_CONTEXT else footer.hints(HINT)
+        footer.X_LABEL = "LEAVE" if session_role() == "client" else "END SESSION"
         # An invitation's X is Browse, not End session.
         footer.render(left, session_active() and HINT != "PLEASE WAIT" and not PROMPTING,
                       HINT if not left else "")
@@ -162,6 +163,29 @@ class SessionEnded(Exception):
 
 def session_active() -> bool:
     return (STATE / "session").is_file()
+
+
+def session_role() -> str:
+    try:
+        for line in (STATE / "session").read_text().splitlines():
+            if line.startswith("role="):
+                return line[5:]
+    except OSError:
+        pass
+    return ""
+
+
+def guest_needs_sync(status: dict[str, str]) -> bool:
+    """A guest whose session has gained (or lost) players since it last synced:
+    the host has decided the cores again, and this device has not heard."""
+    if status.get("role") != "client" or not status.get("players"):
+        return False
+    try:
+        lines = (STATE / "session").read_text().splitlines()
+    except OSError:
+        return False
+    agreed = next((line[8:] for line in lines if line.startswith("players=")), "2")
+    return agreed != status["players"]
 
 
 def menu(title: str, rows: list[tuple[str, str, str, str]], hint: str = "A SELECT    B BACK",
@@ -1076,6 +1100,9 @@ def view_cores() -> None:
     """SELECT in a session: one line per system with the core the session
     agreed on; the host can switch the GBA link."""
     selected = 1
+    status = fields(control("status"))
+    if guest_needs_sync(status):
+        working("Session Cores", "Checking the session's cores with the host", lambda: control("sync"))
     while True:
         status = fields(control("status"))
         if status.get("armed") != "1":
@@ -1196,6 +1223,7 @@ def session_screen() -> bool:
     from display.display import Display
     from display.font_purpose import FontPurpose
     from display.render_mode import RenderMode
+    from display.resize_type import ResizeType
     from themes.theme import Theme
     from .buttons import Button
 
@@ -1248,16 +1276,15 @@ def session_screen() -> bool:
                             status.get("inet_passkey", "").ljust(8)[:8])
                 prepare_code_badges()
                 draw_code([c.strip() for c in code], -1, y + 6)
-            # Configuration, selected, at the bottom of the left column.
-            label_h = int(Display.get_text_dimensions(FontPurpose.LIST, "Ag")[1])
-            pill_h = label_h + 12
-            pill_w = int(Display.get_text_dimensions(FontPurpose.LIST, "Configuration")[0]) + 28
-            pill_y = height - Display.get_bottom_bar_height() - pill_h - 10
-            Display.render_image(Theme.get_list_small_selected_bg(), margin - 6, pill_y,
-                                 target_width=pill_w, target_height=pill_h)
-            Display.render_text("Configuration", margin + 8, pill_y + pill_h // 2,
-                                Theme.text_color_selected(FontPurpose.LIST), FontPurpose.LIST,
-                                RenderMode.MIDDLE_LEFT_ALIGNED)
+            # Configuration, selected, at the bottom of the left column: the
+            # theme's selected row, as the lists draw it.
+            label_h = int(Display.get_text_dimensions(big, "Ag")[1])
+            pill_h = label_h * 2
+            pill_y = height - Display.get_bottom_bar_height() - pill_h - 6
+            Display.render_image(Theme.get_list_large_selected_bg(), 0, pill_y, target_width=split,
+                                 target_height=pill_h, resize_type=ResizeType.ZOOM)
+            Display.render_text("Configuration", margin, pill_y + pill_h // 2,
+                                Theme.text_color_selected(big), big, RenderMode.MIDDLE_LEFT_ALIGNED)
             Display.present()
             if not Controller.get_input(timeout=0.25):
                 continue

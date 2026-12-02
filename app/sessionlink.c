@@ -36,6 +36,9 @@
 #define MAX_RELAYS     8
 #define FIELD          256
 #define STATUS_MAX     2048
+/* A host's records: one per guest, and a spare where a new stream waits
+ * until it names itself (a guest coming back takes its own record then). */
+#define RECORDS        (SL_MAX_LINKS + 1)
 
 enum { PEND_INVITE = 1, PEND_END };
 
@@ -74,7 +77,7 @@ static struct {
 
 	int  sock;                 /* the local socket (SL_socketName) */
 	bool ever;                 /* a link has been up this session */
-	Link link[SL_MAX_LINKS];
+	Link link[RECORDS];   /* the guests, and one for a stream not yet named */
 
 	struct {
 		int kind;
@@ -144,7 +147,7 @@ static bool link_send(Link* k, const char* line) {
 /* To every linked, named peer but `except` (a guest has one); how many took it. */
 static int send_all(const char* line, const Link* except) {
 	int n = 0;
-	for (int i = 0; i < SL_MAX_LINKS; i++)
+	for (int i = 0; i < RECORDS; i++)
 		if (&sl.link[i] != except && sl.link[i].nick[0] && link_send(&sl.link[i], line)) n++;
 	return n;
 }
@@ -188,7 +191,7 @@ static const char* link_state(const Link* k) {
 static int seated(const Link* out[SL_MAX_LINKS]) {
 	int n = 0;
 	for (int seat = 2; seat <= SL_MAX_LINKS + 1; seat++)
-		for (int i = 0; i < SL_MAX_LINKS; i++)
+		for (int i = 0; i < RECORDS; i++)
 			if (sl.link[i].used && sl.link[i].nick[0] && sl.link[i].seat == seat) out[n++] = &sl.link[i];
 	return n;
 }
@@ -197,7 +200,7 @@ static int seated(const Link* out[SL_MAX_LINKS]) {
 static int free_seat(void) {
 	for (int seat = 2; seat <= SL_MAX_LINKS + 1; seat++) {
 		bool taken = false;
-		for (int i = 0; i < SL_MAX_LINKS; i++) if (sl.link[i].used && sl.link[i].seat == seat) taken = true;
+		for (int i = 0; i < RECORDS; i++) if (sl.link[i].used && sl.link[i].seat == seat) taken = true;
 		if (!taken) return seat;
 	}
 	return 0;
@@ -255,7 +258,7 @@ static void status_text(char* out, size_t n) {
 	const Link* first = NULL;
 	int known = 0;
 	bool any_up = false, all_left = false;
-	for (int i = 0; i < SL_MAX_LINKS; i++) {
+	for (int i = 0; i < RECORDS; i++) {
 		const Link* k = &sl.link[i];
 		if (!k->used) continue;
 		if (!first || (linked(k) && !linked(first))) first = k;
@@ -277,7 +280,7 @@ static void status_text(char* out, size_t n) {
 	if (!sl.host || w >= n) return;
 	w += (size_t)snprintf(out + w, n - w, "guest_count=%d\n", known);
 	int g = 0;
-	for (int i = 0; i < SL_MAX_LINKS && w < n; i++) {
+	for (int i = 0; i < RECORDS && w < n; i++) {
 		const Link* k = &sl.link[i];
 		if (!k->used || !k->nick[0]) continue;
 		link_route(k, &route, &rtt);
@@ -351,7 +354,7 @@ static void pend_expire(void) {
 
 /* The END the host sent is answered once every linked guest said ENDED. */
 static void end_check(void) {
-	for (int i = 0; i < SL_MAX_LINKS; i++)
+	for (int i = 0; i < RECORDS; i++)
 		if (linked(&sl.link[i]) && sl.link[i].nick[0] && !sl.link[i].acked_end) return;
 	pend_answer(PEND_END, NULL, "ENDED");
 }
@@ -392,17 +395,25 @@ static const char* relay_origin(const char* nonce) {
 }
 
 static Link* link_by_nick(const char* nick) {
-	for (int i = 0; i < SL_MAX_LINKS; i++)
+	for (int i = 0; i < RECORDS; i++)
 		if (linked(&sl.link[i]) && !strcmp(sl.link[i].nick, nick)) return &sl.link[i];
 	return NULL;
 }
 
 /* Host: a guest named itself. If an earlier record of the same name is not
- * linked, this is that guest again - the new stream takes the old record. */
+ * linked, this is that guest again - the new stream takes the old record. So
+ * does a record still linked from the same address: the guest came back
+ * before its old stream was found dead (keepalive takes ~11 s), and that
+ * stream goes. (Two devices may share a nickname; their addresses differ.) */
 static Link* adopt_record(Link* k) {
-	for (int i = 0; i < SL_MAX_LINKS; i++) {
+	for (int i = 0; i < RECORDS; i++) {
 		Link* o = &sl.link[i];
-		if (o == k || !o->used || linked(o) || strcmp(o->nick, k->nick)) continue;
+		if (o == k || !o->used || strcmp(o->nick, k->nick)) continue;
+		if (linked(o)) {
+			if (!o->ip[0] || strcmp(o->ip, k->ip)) continue;
+			sl_log("%s came back from %s before its old link was found dead: replacing it\n", o->nick, o->ip);
+			close(o->fd);
+		}
 		o->fd = k->fd;
 		o->tcp = k->tcp;
 		o->hello_sent = k->hello_sent;
@@ -480,7 +491,11 @@ static void peer_line(Link* k, char* line) {
 		/* Nothing more to say. Closing still delivers ENDED: the bridge
 		 * sends what the stream holds before it disconnects. */
 		detach(k, "the session is over");
+	} else if (!strcmp(f[0], "CHANGED") && !sl.host) {
+		sl_log("the host changed the session: syncing again\n");
+		if (sl.h.changed) sl.h.changed();
 	} else if (!strcmp(f[0], "PLAYERS") && !sl.host && n >= 3) {
+		int before = sl.roster_n;
 		sl.you = atoi(f[1]);
 		sl.roster_n = 0;
 		for (int i = 2; i < n && sl.roster_n < 4; i++) {
@@ -496,6 +511,11 @@ static void peer_line(Link* k, char* line) {
 			sl.roster_n++;
 		}
 		write_status(true);
+		/* Players came or went: the host decided the cores again for all. */
+		if (before && before != sl.roster_n && sl.h.changed) {
+			sl_log("%d players now (was %d): syncing again\n", sl.roster_n, before);
+			sl.h.changed();
+		}
 	} else if (!strcmp(f[0], "LEFT") && sl.host) {
 		k->left = true;
 		sl.players_dirty = true;
@@ -517,7 +537,7 @@ static void detach(Link* k, const char* why) {
 	if (!k->nick[0]) k->used = false;
 	sl.players_dirty = true;
 	bool any = false;
-	for (int i = 0; i < SL_MAX_LINKS; i++) if (linked(&sl.link[i])) any = true;
+	for (int i = 0; i < RECORDS; i++) if (linked(&sl.link[i])) any = true;
 	if (!any) {
 		pend_answer(PEND_INVITE, NULL, "NOLINK");
 		pend_answer(PEND_END, NULL, "NOLINK");
@@ -526,6 +546,35 @@ static void detach(Link* k, const char* why) {
 	}
 	write_status(true);
 	pthread_cond_broadcast(&sl.cond);
+}
+
+/* Host: a new guest named itself and is not one coming back. Past
+ * SL_MAX_LINKS guests, the record of one that left, then of one that is
+ * lost, makes room (its seat with it); else the newcomer is turned away.
+ * False when k was detached. */
+static bool room_for(Link* k) {
+	int named = 0;
+	for (int i = 0; i < RECORDS; i++) if (sl.link[i].used && sl.link[i].nick[0]) named++;
+	if (named <= SL_MAX_LINKS) return true;
+	Link* gone = NULL;
+	for (int i = 0; i < RECORDS && !gone; i++)
+		if (&sl.link[i] != k && sl.link[i].used && !linked(&sl.link[i]) && sl.link[i].left) gone = &sl.link[i];
+	for (int i = 0; i < RECORDS && !gone; i++)
+		if (&sl.link[i] != k && sl.link[i].used && !linked(&sl.link[i])) gone = &sl.link[i];
+	if (!gone) {
+		sl_log("no room for another link (%d guests linked)\n", SL_MAX_LINKS);
+		k->nick[0] = '\0';   /* a newcomer turned away leaves no record behind */
+		detach(k, "the session is full");
+		return false;
+	}
+	sl_log("%s takes the place of %s, who %s\n", k->nick, gone->nick, gone->left ? "left" : "is gone");
+	int seat = gone->seat;
+	memset(gone, 0, sizeof(*gone));
+	gone->fd = -1;
+	if (!k->seat) k->seat = seat ? seat : free_seat();
+	sl.players_dirty = true;
+	write_status(true);
+	return true;
 }
 
 /* The whole lines in a link's buffer. A host's guest that names itself may
@@ -546,6 +595,7 @@ static void drain_lines(Link* k) {
 		if (!named && k->nick[0] && sl.host) {
 			Link* o = adopt_record(k);
 			if (o != k) { k = o; pthread_cond_broadcast(&sl.cond); }
+			else if (!room_for(k)) return;
 		}
 	}
 }
@@ -568,7 +618,7 @@ static void make_nonce(char* out, size_t n) {
 }
 
 static bool anyone_named(void) {
-	for (int i = 0; i < SL_MAX_LINKS; i++) if (linked(&sl.link[i]) && sl.link[i].nick[0]) return true;
+	for (int i = 0; i < RECORDS; i++) if (linked(&sl.link[i]) && sl.link[i].nick[0]) return true;
 	return false;
 }
 
@@ -603,6 +653,8 @@ static void local_request(char* req, const struct sockaddr_un* from, socklen_t f
 		Link* o = origin ? link_by_nick(origin) : NULL;
 		bool sent = o ? link_send(o, line) : send_all(line, NULL) > 0;
 		reply_to(from, fromlen, sent ? "OK" : "NOLINK");
+	} else if (!strcmp(f[0], "CHANGED")) {
+		reply_to(from, fromlen, sl.host && send_all("CHANGED\n", NULL) ? "OK" : "NOLINK");
 	} else if (!strcmp(f[0], "SEAT") && n >= 3) {
 		/* Host: swap the guests in two seats (2-4), or move one to a free seat. */
 		int a = atoi(f[1]), b = atoi(f[2]);
@@ -610,13 +662,13 @@ static void local_request(char* req, const struct sockaddr_un* from, socklen_t f
 			reply_to(from, fromlen, "BAD");
 			return;
 		}
-		for (int i = 0; i < SL_MAX_LINKS; i++) {
+		for (int i = 0; i < RECORDS; i++) {
 			Link* k = &sl.link[i];
 			if (!k->used) continue;
 			if (k->seat == a) k->seat = -b;
 			else if (k->seat == b) k->seat = -a;
 		}
-		for (int i = 0; i < SL_MAX_LINKS; i++) if (sl.link[i].seat < 0) sl.link[i].seat = -sl.link[i].seat;
+		for (int i = 0; i < RECORDS; i++) if (sl.link[i].seat < 0) sl.link[i].seat = -sl.link[i].seat;
 		sl_log("seats %d and %d swapped\n", a, b);
 		sl.players_dirty = true;
 		write_status(true);
@@ -625,7 +677,7 @@ static void local_request(char* req, const struct sockaddr_un* from, socklen_t f
 		reply_to(from, fromlen, !sl.host && send_all("LEFT\n", NULL) ? "OK" : "NOLINK");
 	} else if (!strcmp(f[0], "END")) {
 		if (!sl.host) { reply_to(from, fromlen, "NOLINK"); return; }
-		for (int i = 0; i < SL_MAX_LINKS; i++) sl.link[i].acked_end = false;
+		for (int i = 0; i < RECORDS; i++) sl.link[i].acked_end = false;
 		if (!send_all("END\n", NULL)) { reply_to(from, fromlen, "NOLINK"); return; }
 		if (pend_add(PEND_END, "", from, fromlen, END_WAIT_MS) < 0) reply_to(from, fromlen, "TIMEOUT");
 	} else {
@@ -636,11 +688,11 @@ static void local_request(char* req, const struct sockaddr_un* from, socklen_t f
 static void* serve(void* arg) {
 	(void)arg;
 	while (sl.run) {
-		struct pollfd p[1 + SL_MAX_LINKS];
-		Link* who[1 + SL_MAX_LINKS];
+		struct pollfd p[1 + RECORDS];
+		Link* who[1 + RECORDS];
 		int np = 1;
 		pthread_mutex_lock(&sl.lock);
-		for (int i = 0; i < SL_MAX_LINKS; i++) {
+		for (int i = 0; i < RECORDS; i++) {
 			Link* k = &sl.link[i];
 			if (!linked(k)) continue;
 			if (!k->hello_sent) {
@@ -679,7 +731,7 @@ static void* serve(void* arg) {
 			if (!(p[i].revents & (POLLIN | POLLHUP | POLLERR))) continue;
 			/* (an earlier line may have moved this stream to another record) */
 			Link* k = NULL;
-			for (int j = 0; j < SL_MAX_LINKS; j++) if (linked(&sl.link[j]) && sl.link[j].fd == p[i].fd) k = &sl.link[j];
+			for (int j = 0; j < RECORDS; j++) if (linked(&sl.link[j]) && sl.link[j].fd == p[i].fd) k = &sl.link[j];
 			if (k) read_link(k);
 		}
 		pend_expire();
@@ -695,7 +747,7 @@ bool SL_start(const char* state_dir, bool host, const char* nick, const SL_Handl
 	snprintf(sl.nick, sizeof(sl.nick), "%s", nick && *nick && clean(nick) ? nick : "Player");
 	if (handlers) sl.h = *handlers;
 	sl.ever = false;
-	for (int i = 0; i < SL_MAX_LINKS; i++) { memset(&sl.link[i], 0, sizeof(sl.link[i])); sl.link[i].fd = -1; }
+	for (int i = 0; i < RECORDS; i++) { memset(&sl.link[i], 0, sizeof(sl.link[i])); sl.link[i].fd = -1; }
 	sl.status_last[0] = '\0';
 	sl.players_dirty = false;
 	sl.you = sl.roster_n = 0;
@@ -730,7 +782,7 @@ void SL_stop(void) {
 	sl.run = false;
 	pthread_join(sl.thread, NULL);
 	pthread_mutex_lock(&sl.lock);
-	for (int i = 0; i < SL_MAX_LINKS; i++) if (linked(&sl.link[i])) detach(&sl.link[i], "stopped");
+	for (int i = 0; i < RECORDS; i++) if (linked(&sl.link[i])) detach(&sl.link[i], "stopped");
 	pthread_cond_broadcast(&sl.cond);
 	pthread_mutex_unlock(&sl.lock);
 	close(sl.sock);
@@ -757,10 +809,10 @@ void SL_attach(int fd) {
 		k = &sl.link[0];
 		if (linked(k)) detach(k, "replaced");
 	} else {
-		for (int i = 0; i < SL_MAX_LINKS && !k; i++) if (!sl.link[i].used) k = &sl.link[i];
-		/* Full: a record whose guest left, then one that is lost, makes room. */
-		for (int i = 0; i < SL_MAX_LINKS && !k; i++) if (!linked(&sl.link[i]) && sl.link[i].left) k = &sl.link[i];
-		for (int i = 0; i < SL_MAX_LINKS && !k; i++) if (!linked(&sl.link[i])) k = &sl.link[i];
+		/* A free record (there is always the spare unless a stream is
+		 * already waiting there); whether it may stay is decided when it
+		 * names itself (room_for). */
+		for (int i = 0; i < RECORDS && !k; i++) if (!sl.link[i].used) k = &sl.link[i];
 		if (!k) {
 			sl_log("no room for another link (%d guests linked)\n", SL_MAX_LINKS);
 			pthread_mutex_unlock(&sl.lock);
@@ -795,7 +847,7 @@ void SL_attach(int fd) {
 	/* Back when this stream is done with, whichever record holds it then. */
 	for (;;) {
 		bool held = false;
-		for (int i = 0; i < SL_MAX_LINKS; i++) if (sl.link[i].used && sl.link[i].fd == fd) held = true;
+		for (int i = 0; i < RECORDS; i++) if (sl.link[i].used && sl.link[i].fd == fd) held = true;
 		if (!held || !sl.run) break;
 		pthread_cond_wait(&sl.cond, &sl.lock);
 	}
@@ -805,7 +857,7 @@ void SL_attach(int fd) {
 bool SL_isConnected(void) {
 	pthread_mutex_lock(&sl.lock);
 	bool up = false;
-	for (int i = 0; sl.started && sl.run && i < SL_MAX_LINKS; i++) if (linked(&sl.link[i])) up = true;
+	for (int i = 0; sl.started && sl.run && i < RECORDS; i++) if (linked(&sl.link[i])) up = true;
 	pthread_mutex_unlock(&sl.lock);
 	return up;
 }

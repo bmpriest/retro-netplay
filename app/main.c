@@ -1103,6 +1103,7 @@ static void sc_system_row(const char* label, const char* const* systems, int n) 
 		Row* r = add_row(ROW_VALUE, 0, same ? label : systems[i], e[0] ? SC_HINT_CORE : SC_HINT_OWN);
 		snprintf(r->value, sizeof(r->value), "%s", e[0] ? engine_label(e) : "Own core");
 		r->dim = !e[0];
+		r->small = true;   /* one line per system: more of them on a 480-line screen */
 	}
 }
 
@@ -1118,6 +1119,23 @@ static bool sc_gba_wireless(bool* changeable) {
 	if (agreed) return !strcmp(port, "wireless");
 	/* A device from before the choice: what the core was agreed to do. */
 	return NS_sessionLinkOption("armgba_link_port", port, sizeof(port)) && !strcmp(port, "wireless");
+}
+
+/* A guest whose session gained or lost players since it last synced has not
+ * heard the host decide the cores again: ask before showing them. */
+static void sc_refresh(void) {
+	NS_SessionInfo info;
+	if (!NS_sessionInfo(&info) || info.role != NS_ROLE_CLIENT || info.player_count < 2 || !info.host[0]) return;
+	char path[512], line[96];
+	int agreed = 2;
+	snprintf(path, sizeof(path), "%s/session", NS_statePath());
+	FILE* f = fopen(path, "r");
+	while (f && fgets(line, sizeof(line), f)) sscanf(line, "players=%d", &agreed);
+	if (f) fclose(f);
+	if (agreed == info.player_count) return;
+	char err[128] = "";
+	if (NS_compatSync(info.host, err, sizeof(err)) < 0)
+		snprintf(status, sizeof(status), "Could not check the cores with the host: %s", err);
 }
 
 static void build_session_core_rows(void) {
@@ -1140,6 +1158,7 @@ static void build_session_core_rows(void) {
 		                        : "The host chooses the GBA link.";
 		Row* r = add_row(ROW_VALUE, SC_GBA_MODE, "Mode", hint);
 		r->indent = true;
+		r->small = true;
 		const char* v = wireless ? "Wireless Adapter" : "Link Cable";
 		if (changeable && host) snprintf(r->value, sizeof(r->value), "< %s >", v);
 		else snprintf(r->value, sizeof(r->value), "%s", v);
@@ -1772,11 +1791,16 @@ static void render(SDL_Surface* s) {
 			else if (rows[menu_sel].hint[0]) y = draw_hint(s, rows[menu_sel].hint, y, 2);
 			if (y + small_h <= bottom) draw_wifi_line(s, y + SCALE1(2));
 		}
-		/* A guest leaves; only the host ends the session for everyone. */
-		if (armed)
+		/* A guest leaves; only the host ends the session for everyone. Four
+		 * pairs do not fit a 640-wide screen: in a session A goes without a
+		 * hint (Configuration, the one row, is shown selected). */
+		if (armed) {
 			GFX_blitButtonGroup((char*[]){"SELECT", "CORES", "X",
 			                              session.role == NS_ROLE_HOST ? "END SESSION" : "LEAVE", NULL}, 0, s, 0);
-		GFX_blitButtonGroup((char*[]){"B", "EXIT", "A", "SELECT", NULL}, 1, s, 1);
+			GFX_blitButtonGroup((char*[]){"B", "EXIT", NULL}, 1, s, 1);
+		} else {
+			GFX_blitButtonGroup((char*[]){"B", "EXIT", "A", "SELECT", NULL}, 1, s, 1);
+		}
 		break;
 	}
 	case SCREEN_HOST_MENU: {
@@ -1850,9 +1874,12 @@ static void render(SDL_Surface* s) {
 		if (*sel >= row_count) *sel = row_count ? row_count - 1 : 0;
 		/* Room for the longest hint on this screen, so the list does not
 		 * change length as the selection moves. */
-		bool lr = values && *sel < row_count && rows[*sel].kind == ROW_VALUE;
+		bool lr = values && *sel < row_count && rows[*sel].kind == ROW_VALUE &&
+		          /* View Cores: only the GBA link the host can change */
+		          !(screen == SCREEN_SESSION_CORES && (rows[*sel].id != SC_GBA_MODE || rows[*sel].dim));
 		int buttons_w = GFX_blitButtonGroup(lr ? (char*[]){"B", "BACK", "A", "CHANGE", NULL}
-		                                       : (char*[]){"B", "BACK", "A", "SELECT", NULL}, 1, s, 1);
+		                                    : screen == SCREEN_SESSION_CORES ? (char*[]){"B", "BACK", NULL}
+		                                    : (char*[]){"B", "BACK", "A", "SELECT", NULL}, 1, s, 1);
 		/* Hints beside the buttons when every one on this screen fits there;
 		 * otherwise under the list, with room kept for the longest so the
 		 * list does not change length as the selection moves. */
@@ -2624,6 +2651,7 @@ int main(int argc, char* argv[]) {
 				}
 				if (PAD_justPressed(BTN_SELECT) && !PAD_isPressed(BTN_START)) {
 					status[0] = '\0';
+					sc_refresh();
 					sc_sel = 1;
 					sc_top = 0;
 					screen = SCREEN_SESSION_CORES;

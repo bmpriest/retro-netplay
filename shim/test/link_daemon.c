@@ -43,6 +43,14 @@ static void on_end(void) {
 	ended = true;
 }
 
+/* Each "sync again" the host asked for: one line in changed. */
+static void on_changed(void) {
+	char path[600];
+	snprintf(path, sizeof(path), "%s/changed", state);
+	FILE* f = fopen(path, "a");
+	if (f) { fputs("changed\n", f); fclose(f); }
+}
+
 static void* tcp_one(void* arg) {
 	int fd = (int)(intptr_t)arg;
 	if (SL_isLink(fd, 3000)) SL_attach(fd);
@@ -99,7 +107,7 @@ int main(int argc, char* argv[]) {
 	if (!strcmp(argv[2], "tcp")) {
 		bool host = !strcmp(role, "host");
 		snprintf(state, sizeof(state), "%s", argv[3]);
-		SL_Handlers h = { on_invite, on_end };
+		SL_Handlers h = { on_invite, on_end, on_changed };
 		if (!SL_start(state, host, argv[4], &h)) return 1;
 		int rc = tcp_main(host, atoi(argv[5]));
 		SL_stop();
@@ -134,7 +142,7 @@ int main(int argc, char* argv[]) {
 		return 0;
 	}
 
-	SL_Handlers h = { on_invite, on_end };
+	SL_Handlers h = { on_invite, on_end, on_changed };
 	if (!SL_start(state, host, argv[4], &h)) return 1;
 	while (running && !ended) {
 		int fd = Inet_connect(host, (uint16_t)port, NULL, &running);

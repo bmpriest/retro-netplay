@@ -1659,7 +1659,12 @@ bool NS_setSessionLinkOption(const char* key, const char* value) {
 		fclose(in);
 		if (fclose(out) != 0 || rename(tmp, path) != 0) { remove(tmp); ok = false; }
 	}
-	ns_log("session link option %s -> %s (the host's choice; guests take it at their next sync)\n", key, value);
+	/* Guests sync again now (their session link agent), not only before
+	 * their next game, so every View Cores agrees. */
+	char reply[16] = "";
+	bool told = SL_request(ns_state, "CHANGED", reply, sizeof(reply), 1500) && !strcmp(reply, "OK");
+	ns_log("session link option %s -> %s (the host's choice; guests %s)\n", key, value,
+	       told ? "told to sync again" : "take it at their next sync");
 	return ok;
 }
 

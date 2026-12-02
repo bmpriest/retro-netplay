@@ -145,6 +145,15 @@ done
 [ "$(field "$H/link.status" player_1_nick)" = Ann ] && [ "$(field "$H/link.status" you)" = 1 ] || ok=1
 [ "$(field "$H/link.status" player_2_ip)" = 127.0.0.1 ] || ok=1
 say $ok "tcp: all four list the same players, p1 the host, each guest its own seat ($want)"
+# Guests that were there when the third arrived heard the count change and
+# sync again (the host decided the cores again for everyone).
+changed_before=$(cat "$OUT"/tcp-*/changed 2>/dev/null | wc -l)
+[ "$changed_before" -ge 1 ]
+say $? "tcp: guests already in the session sync again as players arrive ($changed_before)"
+r=$("$L" request "$H" CHANGED)
+until_ok 3 sh -c "for g in Bea Cy Dee; do [ \$(cat '$OUT'/tcp-\$g/changed 2>/dev/null | wc -l) -ge 1 ] || exit 1; done"
+[ $? -eq 0 ] && [ "$r" = OK ] && [ "$(cat "$OUT"/tcp-*/changed | wc -l)" -ge $((changed_before + 3)) ]
+say $? "tcp: the host's CHANGED (an option in View Cores) makes every guest sync again"
 p2=$(field "$H/link.status" player_2_nick); p3=$(field "$H/link.status" player_3_nick)
 r=$("$L" request "$H" 'SEAT\t2\t3')
 until_ok 3 sh -c "[ \"\$(sed -n 's/^you=//p' '$OUT/tcp-$p2/link.status')\" = 3 ] && [ \"\$(sed -n 's/^you=//p' '$OUT/tcp-$p3/link.status')\" = 2 ]"
@@ -181,6 +190,18 @@ until_ok 10 sh -c "! grep -q '^guest_[0-9]_link=lost' '$H/link.status'"
 	[ "$(field "$H/link.status" player_${cyseat}_nick)" = Cy ] &&
 	until_ok 3 sh -c "[ \"\$(sed -n 's/^you=//p' '$OUT/tcp-Cy/link.status')\" = $cyseat ]"
 say $? "tcp: it links again into its own place and seat (still three guests, Cy p$cyseat)"
+# Bea comes back while the host still holds her old stream (frozen, not
+# closed): the new stream takes her record and seat, no second seat.
+beaseat=$(for n in 2 3 4; do [ "$(field "$H/link.status" player_${n}_nick)" = Bea ] && echo $n; done)
+kill -STOP $bea
+mkdir -p "$OUT/tcp-Bea2"
+"$L" guest tcp "$OUT/tcp-Bea2" Bea $PORT 2> "$OUT/tcp-Bea2.log" & bea2=$!
+until_ok 5 sh -c "grep -q 'Bea came back' '$H.log'"
+[ $? -eq 0 ] && [ "$(field "$H/link.status" guest_count)" = 3 ] &&
+	[ "$(field "$H/link.status" player_${beaseat}_nick)" = Bea ] &&
+	[ "$(field "$H/link.status" players)" = 4 ]
+say $? "tcp: a guest back before its old link died keeps its one seat (Bea p$beaseat, still four players)"
+kill -9 $bea 2>/dev/null; wait $bea 2>/dev/null; bea=$bea2
 mkdir -p "$OUT/tcp-Eve"
 "$L" guest tcp "$OUT/tcp-Eve" Eve $PORT 2> "$OUT/tcp-Eve.log" & eve=$!
 sleep 2
@@ -189,7 +210,7 @@ say $? "tcp: a fourth guest finds no room"
 kill $eve 2>/dev/null; wait $eve 2>/dev/null
 
 r=$("$L" request "$H" END)
-until_ok 3 sh -c "for g in Bea Cy Dee; do test -f '$OUT'/tcp-\$g/ended || exit 1; done"
+until_ok 3 sh -c "for g in Bea2 Cy Dee; do test -f '$OUT'/tcp-\$g/ended || exit 1; done"
 [ $? -eq 0 ] && [ "$r" = ENDED ]
 say $? "tcp: the host's end reached all three and they all acknowledged (${r:-no answer})"
 kill $hpid $bea $cy $dee 2>/dev/null; wait 2>/dev/null
