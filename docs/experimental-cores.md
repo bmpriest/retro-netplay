@@ -187,3 +187,9 @@ Same rig, gpSP Plus (v1.2.1-cable_link-c240340 release, through the override-cor
 - MKSC: Multi-Pak link P1/P2/P3, VS 100cc, Mario/Toad/Yoshi, Peach Circuit, 60 s of driving; positions agree across the three screens.
 - RetroArch at 60 calls/s on the Bricks (63 on the RG), of which the core held 20-57 per 600 on the Bricks and 45-76 on the RG waiting for buttons (~54-58 game fps); ~1,100 link packets per 10 s each, 0 dropped; no out-of-sync from its own RAM checks.
 - Against armGBA Together's run (52.8-58.7 fps, 2-12% stalls) about the same speed and 3 frames of delay instead of 5. Both run all three GBAs on every device (gpSP Plus's "dual cable": its own GBA and hidden copies of the others', same ROM everywhere). CPU per frame was not measured for either; gpSP's dynarec suggests gpSP Plus is lighter, unconfirmed.
+
+Same rig, shared screen: Super Bomberman 2 (SNES, Supafaust, one console on every device) after fd3c0c2 (3-player fixes) and 2491f80 (Supafaust multitap). Nothing overridden; the session chose Supafaust for SFC.
+- The shim plugged the Super Multitap (supafaust_multitap=port2) and the standard pad on ports 1-3; the game's Battle setup listed four MAN slots (player 4 set to COM). Battle, stage 1, three humans and a COM, 60 s of random input from all three; the screens agree.
+- 51-58 fps on all three; 12-14% of frames stalled while the input delay sat at 3, 3-5% at 9. The starting delay was 9 (p90 133 ms over 12 round trips, the link to the RG). The delay then moved 9 -> 6 -> 9 -> 3 -> 9: the adaptive delay lowers it when the link looks calm and raises it again as the RG's link spikes. Lockstep only (rollback is two players).
+- Both guests in sync at all 268 checks; no resync after the start-up one.
+- The RG's first join failed ("could not find netplay-FMAM", 5 attempts): it looked for the network name of an earlier arming attempt; a second join found netplay-KHAD at once.
