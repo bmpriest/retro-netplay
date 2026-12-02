@@ -22,6 +22,10 @@
  *                                who answered: a host passing on a guest's
  *                                answer names that guest (older builds send
  *                                three fields, and the sender answered)
+ *   PLAYERS <your seat> <seat:state:nick>...
+ *                                (host) every player, p1 the host, and the
+ *                                receiving guest's own seat; sent whenever
+ *                                it changes (older guests ignore it)
  *   END                          (host) the session is over
  *   ENDED                        (guest) heard
  *   LEFT                         (guest) it ended its own session
@@ -35,13 +39,20 @@
  *   END                           -> ENDED | TIMEOUT | NOLINK   (host; ENDED once
  *                                    every linked guest acknowledged)
  *   LEAVE                         -> OK | NOLINK                (guest: sends LEFT)
+ *   SEAT <a> <b>                  -> OK | BAD                   (host: swap the
+ *                                    guests in seats a and b, 2-4)
  *   STATUS                        -> the status file's text
  *
  * Files the daemon writes in the state directory, for the app and the shim:
  *   link.status     link=waiting|connected|lost|left, peer_nick, route=lan|direct|
  *                   relay, rtt_ms - the peer (a host's first linked guest);
  *                   on a host also guest_count and guest_N_nick/_link/_route/
- *                   _rtt_ms for every guest - rewritten every second
+ *                   _rtt_ms for every guest - rewritten every second;
+ *                   on both, players=, you= (this device's seat) and
+ *                   player_N_nick/_state (host, connected, lost, left) for
+ *                   seats 1-4, p1 the host and guests in the order they
+ *                   joined unless the host reseated them; on the host also
+ *                   player_N_ip (TCP guests), which the shim seats by
  *   invite-result   the answers to this device's last invitation: the latest
  *                   as nonce, result, nick, time (unix seconds), and all of
  *                   them as answers=Nick:result,...

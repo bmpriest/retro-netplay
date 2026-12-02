@@ -941,6 +941,53 @@ static bool session_value(const char* key, char* out, size_t cap) {
  * (gpsp_games.h). Any other game would play solo while both players wait, so
  * say why instead - and, when the host saw that mGBA would do, where to
  * install it. */
+/* A GBA cartridge's first 0xB0 bytes; 0 when they cannot be read (a zipped
+ * game, a short file). */
+static size_t gba_header(const struct retro_game_info* game, unsigned char header[0xB0]) {
+	size_t got = 0;
+	if (game && game->data && game->size >= 0xB0) {
+		memcpy(header, game->data, 0xB0);
+		got = 0xB0;
+	} else if (game && game->path) {
+		const char* ext = strrchr(game->path, '.');
+		if (ext && !strcasecmp(ext, ".zip")) return 0;
+		FILE* f = fopen(game->path, "rb");
+		if (f) { got = fread(header, 1, 0xB0, f); fclose(f); }
+	}
+	return got == 0xB0 ? got : 0;
+}
+
+/* The session's GBA link (option.gba_link_port, the host's choice in View
+ * Cores): "wireless" plays a game that uses the Wireless Adapter over it and
+ * every other game over its cable; "cable" the cable throughout. Mapped per
+ * game onto the core's own option before the game loads, the same on every
+ * device (same game, same rule). */
+static void gba_link_port_for_game(const struct retro_game_info* game) {
+	char port[16];
+	if (!session_value("option.gba_link_port", port, sizeof(port))) return;
+	bool wireless = !strcmp(port, "wireless");
+	struct retro_system_info info;
+	memset(&info, 0, sizeof(info));
+	core.get_system_info(&info);
+	if (!info.library_name) return;
+	bool armgba = contains_ci(info.library_name, "armgba");
+	bool gpsp = contains_ci(info.library_name, "gpsp");
+	if (!armgba && !gpsp) return;
+	unsigned char header[0xB0];
+	if (!gba_header(game, header)) {
+		shim_log("GBA link: cannot read the cartridge header; the core's own link settings stand\n");
+		return;
+	}
+	bool adapter = gba_uses_adapter(header, 0xB0);
+	const char* key = armgba ? "armgba_link_port" : "gpsp_serial";
+	const char* value;
+	if (armgba) value = wireless && adapter ? "wireless" : "cable";
+	else value = !wireless && gba_is_pokemon(header, 0xB0) ? "mul_poke" : "auto";
+	set_option_override(key, value);
+	shim_log("GBA link: %s chosen, %.4s %s the Wireless Adapter -> %s=%s\n", wireless ? "Wireless Adapter" : "Link Cable",
+	         (const char*)header + 0xAC, adapter ? "uses" : "does not use", key, value);
+}
+
 static void gpsp_engine_gate(const struct retro_game_info* game) {
 	char engine[32];
 	if (!session_value("engine.GBA", engine, sizeof(engine)) || strcmp(engine, "gpsp-link")) return;
@@ -950,21 +997,9 @@ static void gpsp_engine_gate(const struct retro_game_info* game) {
 	if (!info.library_name || !contains_ci(info.library_name, "gpsp")) return;
 
 	unsigned char header[0xB0];
-	size_t got = 0;
-	if (game && game->data && game->size >= sizeof(header)) {
-		memcpy(header, game->data, sizeof(header));
-		got = sizeof(header);
-	} else if (game && game->path) {
-		const char* ext = strrchr(game->path, '.');
-		if (ext && !strcasecmp(ext, ".zip")) {
-			shim_log("gpSP link: game is still zipped; not checking it\n");
-			return;
-		}
-		FILE* f = fopen(game->path, "rb");
-		if (f) { got = fread(header, 1, sizeof(header), f); fclose(f); }
-	}
-	if (got < sizeof(header)) {
-		shim_log("gpSP link: could not read the cartridge header; not checking it\n");
+	size_t got = gba_header(game, header);
+	if (!got) {
+		shim_log("gpSP link: could not read the cartridge header (or it is zipped); not checking it\n");
 		return;
 	}
 	if (gpsp_links_game(header, got)) {
@@ -1006,7 +1041,10 @@ static bool content_is_game_boy(const struct retro_game_info* game) {
 bool retro_load_game(const struct retro_game_info* game) {
 	ensure_loaded();
 	content_game_boy = content_is_game_boy(game);
-	if (session_active && !ra_mode) gpsp_engine_gate(game);
+	if (session_active && !ra_mode) {
+		gba_link_port_for_game(game);
+		gpsp_engine_gate(game);
+	}
 	/* RetroArch's content_get_crc(): the CRC-32 of the content's bytes - the
 	 * file, or the archive member, which minarch has already extracted. Only
 	 * a warning in RetroArch when it differs, so best effort. */

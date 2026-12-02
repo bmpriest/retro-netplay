@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-# build-wswan-dual.sh aarch64 SRC OUT
+# build-wswan-dual.sh aarch64|armv7 SRC OUT
 #
 # Beetle WonderSwan Dual (Squirbie's handheld-link-cores): two WonderSwans
 # and the serial cable inside one core, pad 1 on console 1P and pad 2 on 2P.
@@ -12,7 +12,7 @@ set -eu
 # symbol list, then dual/build_dual.sh builds two prefixed copies and links
 # them. Its version names the Netplay build (with "1.9-os4", at most 31
 # characters; the core checks).
-usage='usage: build-wswan-dual.sh aarch64 SRC OUT'
+usage='usage: build-wswan-dual.sh aarch64|armv7 SRC OUT'
 arch=${1:?$usage}
 src=${2:?$usage}
 out=${3:?$usage}

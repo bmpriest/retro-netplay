@@ -15,6 +15,7 @@
 #include <errno.h>
 #include <stdarg.h>
 #include <fcntl.h>
+#include <arpa/inet.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
@@ -34,6 +35,7 @@
 #define MAX_PENDING    8
 #define MAX_RELAYS     8
 #define FIELD          256
+#define STATUS_MAX     2048
 
 enum { PEND_INVITE = 1, PEND_END };
 
@@ -52,6 +54,8 @@ typedef struct {
 	 * one is a build from before it (none). New messages on the link are
 	 * gated on these, as the shim's are (docs/compatibility.md). */
 	uint32_t features;
+	char     ip[48];            /* a TCP guest's address (the shim seats it by this) */
+	int      seat;              /* host: this guest's player number, 2-4 (0 until named) */
 	char     rbuf[4096];
 	size_t   rlen;
 } Link;
@@ -89,7 +93,14 @@ static struct {
 	char my_nonce[24];
 	char answers[256];
 	double status_at;
-	char status_last[1024];
+	char status_last[STATUS_MAX];
+	/* Host: the player list changed since the guests last heard it. */
+	bool players_dirty;
+	/* Guest: the host's player list (PLAYERS): this device's seat, and each
+	 * player as seat, state and nickname; empty from a host before it. */
+	int  you;
+	int  roster_n;
+	struct { int seat; char state[12]; char nick[32]; } roster[4];
 } sl = { .lock = PTHREAD_MUTEX_INITIALIZER, .cond = PTHREAD_COND_INITIALIZER, .sock = -1 };
 
 static void sl_log(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -173,6 +184,70 @@ static const char* link_state(const Link* k) {
 	return k->left ? "left" : linked(k) ? "connected" : "lost";
 }
 
+/* The host's guests by seat, p2 first. Caller holds the lock. */
+static int seated(const Link* out[SL_MAX_LINKS]) {
+	int n = 0;
+	for (int seat = 2; seat <= SL_MAX_LINKS + 1; seat++)
+		for (int i = 0; i < SL_MAX_LINKS; i++)
+			if (sl.link[i].used && sl.link[i].nick[0] && sl.link[i].seat == seat) out[n++] = &sl.link[i];
+	return n;
+}
+
+/* The lowest free seat for a guest the host just learned the name of. */
+static int free_seat(void) {
+	for (int seat = 2; seat <= SL_MAX_LINKS + 1; seat++) {
+		bool taken = false;
+		for (int i = 0; i < SL_MAX_LINKS; i++) if (sl.link[i].used && sl.link[i].seat == seat) taken = true;
+		if (!taken) return seat;
+	}
+	return 0;
+}
+
+/* Every player, p1 (the host) first: players=, you= (this device's seat) and
+ * player_N_nick/_state (host, connected, lost, left); on the host also
+ * player_N_ip for a guest linked over TCP, which the shim seats by. */
+static size_t players_text(char* out, size_t n) {
+	size_t w = 0;
+#define PUT(...) do { if (w < n) w += (size_t)snprintf(out + w, n - w, __VA_ARGS__); } while (0)
+	if (sl.host) {
+		const Link* g[SL_MAX_LINKS];
+		int count = seated(g);
+		PUT("players=%d\nyou=1\nplayer_1_nick=%s\nplayer_1_state=host\n", count + 1, sl.nick);
+		for (int i = 0; i < count; i++) {
+			PUT("player_%d_nick=%s\nplayer_%d_state=%s\n", g[i]->seat, g[i]->nick, g[i]->seat, link_state(g[i]));
+			if (g[i]->ip[0]) PUT("player_%d_ip=%s\n", g[i]->seat, g[i]->ip);
+		}
+	} else if (sl.roster_n) {
+		PUT("players=%d\nyou=%d\n", sl.roster_n, sl.you);
+		for (int i = 0; i < sl.roster_n; i++)
+			PUT("player_%d_nick=%s\nplayer_%d_state=%s\n", sl.roster[i].seat, sl.roster[i].nick,
+			    sl.roster[i].seat, sl.roster[i].state);
+	} else if (sl.link[0].used && sl.link[0].nick[0]) {
+		/* A host from before PLAYERS: the host and this device. */
+		PUT("players=2\nyou=2\nplayer_1_nick=%s\nplayer_1_state=host\nplayer_2_nick=%s\nplayer_2_state=connected\n",
+		    sl.link[0].nick, sl.nick);
+	}
+#undef PUT
+	return w < n ? w : n;
+}
+
+/* Host: tell every linked guest the player list and its own seat:
+ * PLAYERS <your seat> <seat:state:nick>... Caller holds the lock. */
+static void send_players(void) {
+	const Link* g[SL_MAX_LINKS];
+	int count = seated(g);
+	char list[512];
+	size_t w = (size_t)snprintf(list, sizeof(list), "\t1:host:%s", sl.nick);
+	for (int i = 0; i < count && w < sizeof(list); i++)
+		w += (size_t)snprintf(list + w, sizeof(list) - w, "\t%d:%s:%s", g[i]->seat, link_state(g[i]), g[i]->nick);
+	for (int i = 0; i < count; i++) {
+		if (!linked(g[i])) continue;
+		char line[600];
+		snprintf(line, sizeof(line), "PLAYERS\t%d%s\n", g[i]->seat, list);
+		link_send((Link*)g[i], line);
+	}
+}
+
 /* Caller holds the lock. The first fields describe the peer (a guest's host,
  * or the host's first linked guest) as they always have; on the host,
  * guest_* list every guest. */
@@ -198,6 +273,7 @@ static void status_text(char* out, size_t n) {
 	         all_left ? "left" : any_up ? "connected" : sl.ever ? "lost" : "waiting",
 	         first ? first->nick : "", up ? route : "", up ? rtt : 0,
 	         up ? (unsigned)first->features : 0u);
+	if (w < n) w += players_text(out + w, n - w);
 	if (!sl.host || w >= n) return;
 	w += (size_t)snprintf(out + w, n - w, "guest_count=%d\n", known);
 	int g = 0;
@@ -226,14 +302,14 @@ static void write_status(bool force) {
 	double t = now_ms();
 	if (!force && t < sl.status_at) return;
 	sl.status_at = t + 1000;
-	char text[1024];
+	char text[STATUS_MAX];
 	status_text(text, sizeof(text));
 	if (!force && !strcmp(text, sl.status_last)) return;
 	/* Avoid rewriting link.status on the SD card every second when only the
 	 * round trips jitter: RTT-only changes are written every 10 s. */
 	static double rtt_write_at;
 	if (!force && sl.status_last[0]) {
-		char a[1024], b[1024];
+		char a[STATUS_MAX], b[STATUS_MAX];
 		without_rtt(text, a, sizeof(a));
 		without_rtt(sl.status_last, b, sizeof(b));
 		if (!strcmp(a, b) && t < rtt_write_at) return;
@@ -331,6 +407,7 @@ static Link* adopt_record(Link* k) {
 		o->tcp = k->tcp;
 		o->hello_sent = k->hello_sent;
 		o->features = k->features;
+		snprintf(o->ip, sizeof(o->ip), "%s", k->ip);
 		o->left = false;
 		o->acked_end = false;
 		memcpy(o->rbuf, k->rbuf, k->rlen);
@@ -351,6 +428,8 @@ static void peer_line(Link* k, char* line) {
 		snprintf(k->nick, sizeof(k->nick), "%s", f[3]);
 		k->features = n >= 5 ? (uint32_t)strtoul(f[4], NULL, 16) : 0;
 		sl_log("peer %s (version %s, %s, features %08x)\n", f[3], f[1], f[2], k->features);
+		if (sl.host && !k->seat) k->seat = free_seat();
+		sl.players_dirty = true;
 		write_status(true);
 	} else if (!strcmp(f[0], "INVITE") && n >= 6) {
 		char got[64];
@@ -401,8 +480,25 @@ static void peer_line(Link* k, char* line) {
 		/* Nothing more to say. Closing still delivers ENDED: the bridge
 		 * sends what the stream holds before it disconnects. */
 		detach(k, "the session is over");
+	} else if (!strcmp(f[0], "PLAYERS") && !sl.host && n >= 3) {
+		sl.you = atoi(f[1]);
+		sl.roster_n = 0;
+		for (int i = 2; i < n && sl.roster_n < 4; i++) {
+			char* a = strchr(f[i], ':');
+			char* b = a ? strchr(a + 1, ':') : NULL;
+			if (!b) continue;
+			*a = *b = '\0';
+			int seat = atoi(f[i]);
+			if (seat < 1 || seat > 4) continue;
+			sl.roster[sl.roster_n].seat = seat;
+			snprintf(sl.roster[sl.roster_n].state, sizeof(sl.roster[0].state), "%s", a + 1);
+			snprintf(sl.roster[sl.roster_n].nick, sizeof(sl.roster[0].nick), "%s", b + 1);
+			sl.roster_n++;
+		}
+		write_status(true);
 	} else if (!strcmp(f[0], "LEFT") && sl.host) {
 		k->left = true;
+		sl.players_dirty = true;
 		sl_log("%s ended their session\n", k->nick[0] ? k->nick : "a guest");
 		write_status(true);
 	} else if (!strcmp(f[0], "ENDED")) {
@@ -419,6 +515,7 @@ static void detach(Link* k, const char* why) {
 	k->rlen = 0;
 	/* A record never named holds nothing worth keeping. */
 	if (!k->nick[0]) k->used = false;
+	sl.players_dirty = true;
 	bool any = false;
 	for (int i = 0; i < SL_MAX_LINKS; i++) if (linked(&sl.link[i])) any = true;
 	if (!any) {
@@ -481,7 +578,7 @@ static void local_request(char* req, const struct sockaddr_un* from, socklen_t f
 	int n = split(req, f, 6);
 	char line[1024];
 	if (!strcmp(f[0], "STATUS")) {
-		char text[1024];
+		char text[STATUS_MAX];
 		status_text(text, sizeof(text));
 		reply_to(from, fromlen, text);
 	} else if (!strcmp(f[0], "INVITE") && n >= 4) {
@@ -506,6 +603,24 @@ static void local_request(char* req, const struct sockaddr_un* from, socklen_t f
 		Link* o = origin ? link_by_nick(origin) : NULL;
 		bool sent = o ? link_send(o, line) : send_all(line, NULL) > 0;
 		reply_to(from, fromlen, sent ? "OK" : "NOLINK");
+	} else if (!strcmp(f[0], "SEAT") && n >= 3) {
+		/* Host: swap the guests in two seats (2-4), or move one to a free seat. */
+		int a = atoi(f[1]), b = atoi(f[2]);
+		if (!sl.host || a < 2 || b < 2 || a > SL_MAX_LINKS + 1 || b > SL_MAX_LINKS + 1 || a == b) {
+			reply_to(from, fromlen, "BAD");
+			return;
+		}
+		for (int i = 0; i < SL_MAX_LINKS; i++) {
+			Link* k = &sl.link[i];
+			if (!k->used) continue;
+			if (k->seat == a) k->seat = -b;
+			else if (k->seat == b) k->seat = -a;
+		}
+		for (int i = 0; i < SL_MAX_LINKS; i++) if (sl.link[i].seat < 0) sl.link[i].seat = -sl.link[i].seat;
+		sl_log("seats %d and %d swapped\n", a, b);
+		sl.players_dirty = true;
+		write_status(true);
+		reply_to(from, fromlen, "OK");
 	} else if (!strcmp(f[0], "LEAVE")) {
 		reply_to(from, fromlen, !sl.host && send_all("LEFT\n", NULL) ? "OK" : "NOLINK");
 	} else if (!strcmp(f[0], "END")) {
@@ -537,6 +652,11 @@ static void* serve(void* arg) {
 			}
 			p[np] = (struct pollfd){ k->fd, POLLIN, 0 };
 			who[np++] = k;
+		}
+		if (sl.host && sl.players_dirty) {
+			sl.players_dirty = false;
+			send_players();
+			write_status(true);
 		}
 		write_status(false);
 		pthread_mutex_unlock(&sl.lock);
@@ -577,6 +697,8 @@ bool SL_start(const char* state_dir, bool host, const char* nick, const SL_Handl
 	sl.ever = false;
 	for (int i = 0; i < SL_MAX_LINKS; i++) { memset(&sl.link[i], 0, sizeof(sl.link[i])); sl.link[i].fd = -1; }
 	sl.status_last[0] = '\0';
+	sl.players_dirty = false;
+	sl.you = sl.roster_n = 0;
 
 	struct sockaddr_un a;
 	socklen_t al;
@@ -656,6 +778,17 @@ void SL_attach(int fd) {
 	k->used = true;
 	k->fd = fd;
 	k->tcp = is_tcp(fd);
+	if (k->tcp) {
+		struct sockaddr_storage pa;
+		socklen_t pl = sizeof(pa);
+		if (getpeername(fd, (struct sockaddr*)&pa, &pl) == 0) {
+			if (pa.ss_family == AF_INET)
+				inet_ntop(AF_INET, &((struct sockaddr_in*)&pa)->sin_addr, k->ip, sizeof(k->ip));
+			else if (pa.ss_family == AF_INET6)
+				inet_ntop(AF_INET6, &((struct sockaddr_in6*)&pa)->sin6_addr, k->ip, sizeof(k->ip));
+			if (!strncmp(k->ip, "::ffff:", 7)) memmove(k->ip, k->ip + 7, strlen(k->ip + 7) + 1);
+		}
+	}
 	if (keep) { snprintf(k->nick, sizeof(k->nick), "%s", nick); k->features = features; }
 	sl.ever = true;
 	sl_log("link up (%s)\n", k->tcp ? "TCP" : "ENet");

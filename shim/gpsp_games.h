@@ -90,4 +90,58 @@ static inline bool gpsp_links_game(const unsigned char* header, size_t len) {
 	return false;
 }
 
+/* The games among them that use the Wireless Adapter (gba_over.h's
+ * FLAGS_RFU), from the same revision. With Pokemon FireRed, LeafGreen and
+ * Emerald (gpSP's Pokemon family, which it puts on the adapter) these are the
+ * games a session's "Wireless Adapter" link plays over the adapter; every
+ * other game falls back to its link cable. */
+static const char* const GBA_ADAPTER_GAMES[] = {
+	"BKRJ", /* No No No Puzzle Chailien (J) */
+	"BDGE", /* Digimon Racing (U) */
+	"BDGP", /* Digimon Racing (E) */
+	"BG3E", /* Dragon Ball Z - Buu's Fury (U) */
+	"BMGE", /* Mario Golf: Advance Tour (U) */
+	"BMGJ", /* Mario Golf Advance (J) */
+	"BMGP", /* Mario Golf: Advance Tour (E) */
+	"BMGS", /* Mario Golf: Advance Tour (S) */
+	"BMGF", /* Mario Golf: Advance Tour (F) */
+	"BMGI", /* Mario Golf: Advance Tour (I) */
+	"BMGD", /* Mario Golf: Advance Tour (G) */
+	"BMGU", /* Mario Golf: Advance Tour (A) */
+	"BTMP", /* Mario Power Tennis (E) */
+	"BTMJ", /* Mario Tennis Advance (J) */
+	"BTME", /* Mario Tennis: Power Tour (U/A) */
+	"BRBE", /* Mega Man Battle Network 5 Team Protoman (U) */
+	"BRKE", /* Mega Man Battle Network 5 Team Colonel (U) */
+	"BR5E", /* Mega Man Battle Network 6 Cybeast Gregar (U) */
+	"BR6E", /* Mega Man Battle Network 6 Cybeast Falzar (U) */
+	"B2WE", /* Narnia Chronicles (U) */
+	"B4UE", /* Shrek Super Slam (U) */
+	"B4UP", /* Shrek Super Slam (E) */
+	"B3AE", /* Lord of the Rings: the third Age (U) */
+	"B85A", /* Tottoko Hamutaro Hamuhamu Sports (J/U) */
+	"B85P", /* Hamtaro Ham Ham Games (E) */
+};
+
+static inline bool gba_uses_adapter(const unsigned char* header, size_t len) {
+	if (!header || len < 0xB0) return false;
+	const char* code = (const char*)header + 0xAC;
+	static const char* const POKEMON[] = { "BPE", "BPR", "BPG" };
+	for (size_t i = 0; i < sizeof(POKEMON) / sizeof(POKEMON[0]); i++)
+		if (!memcmp(code, POKEMON[i], 3)) return true;
+	for (size_t i = 0; i < sizeof(GBA_ADAPTER_GAMES) / sizeof(GBA_ADAPTER_GAMES[0]); i++)
+		if (!memcmp(code, GBA_ADAPTER_GAMES[i], 4)) return true;
+	return false;
+}
+
+/* A Pokemon Gen III cartridge (gpSP's cable mode for it is mul_poke). */
+static inline bool gba_is_pokemon(const unsigned char* header, size_t len) {
+	if (!header || len < 0xB0) return false;
+	if (!memcmp(header + 0xA0, "POKEMON", 7)) return true;
+	static const char* const POKEMON[] = { "AXV", "AXP", "BPE", "BPR", "BPG" };
+	for (size_t i = 0; i < sizeof(POKEMON) / sizeof(POKEMON[0]); i++)
+		if (!memcmp(header + 0xAC, POKEMON[i], 3)) return true;
+	return false;
+}
+
 #endif

@@ -32,6 +32,7 @@ typedef struct {
 	int         min_tier;
 	bool        cross_arch; /* a 32-bit and a 64-bit build stay in step */
 	int         gate;
+	int         players;    /* players it seats; more devices than that watch */
 } NS_Engine;
 
 #define ENG_MAX_ENGINES 24
@@ -48,6 +49,8 @@ typedef struct {
 int NS_engineCount(void);
 const NS_Engine* NS_engineAt(int i);
 int NS_engineIndex(const char* name);   /* -1 if unknown */
+int NS_engineRowCount(void);            /* the table's rows, for documents */
+const NS_Engine* NS_engineRow(int r);
 
 /* The canonical system for a firmware's tag (SMS -> MS, THIRTYTWOX -> 32X,
  * SUPA -> SFC, MGBA -> GBA); NULL if the table does not cover it. */
@@ -69,7 +72,8 @@ int NS_engineResolve(const char* system, const NS_EngineCaps* host,
 /* The same for a session of `count` devices (2-4), the host first: every
  * device must have the engine, the slowest tier decides, and a 32-bit device
  * facing a 64-bit one that cannot drop to 32-bit rules out what is not
- * cross_arch. A hint's "guest" is any guest. */
+ * cross_arch. Past two devices, an engine that seats every player comes
+ * before a better one that seats fewer. A hint's "guest" is any guest. */
 int NS_engineResolveN(const char* system, const NS_EngineCaps* const* caps, int count,
                       char* hint, size_t hint_len);
 

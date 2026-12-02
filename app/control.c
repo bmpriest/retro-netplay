@@ -542,10 +542,21 @@ static void ctl_print_status(void) {
 	while (f && fgets(line, sizeof(line), f)) {
 		line[strcspn(line, "\r\n")] = '\0';
 		if (!strncmp(line, "inet_room=", 10) || !strncmp(line, "inet_passkey=", 13)) printf("%s\n", line);
+		/* The cores the session agreed on (View Cores), and the link
+		 * options it agreed (option.gba_link_port: the GBA link). */
+		else if (!strncmp(line, "engine.", 7) || !strncmp(line, "option.gba_link_port=", 21) ||
+		         !strncmp(line, "option.armgba_link_port=", 24)) printf("%s\n", line);
 	}
 	if (f) fclose(f);
 	for (int i = 0; i < si.guest_count && i < 4; i++)
 		printf("guest%d=%s\n", i, si.guest[i].ip);
+	/* Every player, p1 the host (the session link's list); you= this device. */
+	if (si.player_count > 0) {
+		printf("players=%d\nyou=%d\n", si.player_count, si.you);
+		for (int i = 0; i < 4; i++)
+			if (si.player[i].nick[0])
+				printf("player_%d_nick=%s\nplayer_%d_state=%s\n", i + 1, si.player[i].nick, i + 1, si.player[i].state);
+	}
 }
 
 static int ctl_result(bool ok) {
@@ -649,6 +660,18 @@ int NC_ctlMain(int argc, char* argv[]) {
 		NS_linkOptions(options, sizeof(options));
 		fputs(options, stdout);
 		return 0;
+	}
+
+	/* session-option KEY VALUE   the host changes an agreed link option for
+	 * the armed session (the GBA link in View Cores); guests take it at
+	 * their next sync. */
+	if (!strcmp(cmd, "session-option")) {
+		NS_SessionInfo si;
+		if (argc != 3 || !NS_sessionInfo(&si) || si.role != NS_ROLE_HOST)
+			snprintf(status, sizeof(status), "Only the host changes the session's options");
+		else if (NS_setSessionLinkOption(arg, argv[2])) return ctl_result(true);
+		else snprintf(status, sizeof(status), "This session did not agree on %s", arg);
+		return ctl_result(false);
 	}
 
 	if (!strcmp(cmd, "core-option")) {

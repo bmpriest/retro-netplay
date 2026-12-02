@@ -8,54 +8,61 @@
  * wins. Tiers: 1 Miyoo Mini family, 2 A30, 3 64-bit devices.
  *
  * cross_arch comes from measurement (docs/analysis/32-vs-64bit.md): whether
- * the 32-bit and 64-bit builds compute the same game. A 64-bit spruce device
+ * the 32-bit and 64-bit builds compute the same game.
+ *
+ * players, the last column: how many players the engine seats as Netplay sets
+ * it up (Supafaust's multitap, armGBA's and gpSP's player counts; the shared-
+ * screen cores whose four-player adapter Netplay does not yet turn on seat
+ * two, as do the two-console link cores). A session of more devices prefers
+ * an engine that seats them all; with none, the best one still runs and the
+ * players past its seats only watch. A 64-bit spruce device
  * paired with a 32-bit one drops to its 32-bit RetroArch and cores, so the
  * column only bites where that cannot happen (a 64-bit NextUI device). */
 static const NS_Engine ENGINES[] = {
-	{ "FC",     "fceumm",          "fceumm",             NULL,       1, true,  ENG_GATE_NONE },
-	{ "FDS",    "fceumm",          "fceumm",             NULL,       1, true,  ENG_GATE_NONE },
-	{ "SFC",    "supafaust",       "mednafen_supafaust", NULL,       1, true,  ENG_GATE_NONE },
-	{ "SFC",    "snes9x",          "snes9x",             NULL,       1, true,  ENG_GATE_NONE },
-	{ "MD",     "picodrive",       "picodrive",          NULL,       1, true,  ENG_GATE_NONE },
-	{ "SEGACD", "picodrive",       "picodrive",          NULL,       1, true,  ENG_GATE_NONE },
-	{ "32X",    "picodrive",       "picodrive",          NULL,       1, true,  ENG_GATE_NONE },
-	{ "MS",     "genesis_plus_gx", "genesis_plus_gx",    NULL,       3, false, ENG_GATE_NONE },
-	{ "MS",     "gearsystem",      "gearsystem",         NULL,       1, true,  ENG_GATE_NONE },
-	{ "MS",     "picodrive",       "picodrive",          NULL,       1, true,  ENG_GATE_NONE },
+	{ "FC",     "fceumm",          "fceumm",             NULL,       1, true,  ENG_GATE_NONE, 2 },
+	{ "FDS",    "fceumm",          "fceumm",             NULL,       1, true,  ENG_GATE_NONE, 2 },
+	{ "SFC",    "supafaust",       "mednafen_supafaust", NULL,       1, true,  ENG_GATE_NONE, 4 },
+	{ "SFC",    "snes9x",          "snes9x",             NULL,       1, true,  ENG_GATE_NONE, 2 },
+	{ "MD",     "picodrive",       "picodrive",          NULL,       1, true,  ENG_GATE_NONE, 2 },
+	{ "SEGACD", "picodrive",       "picodrive",          NULL,       1, true,  ENG_GATE_NONE, 2 },
+	{ "32X",    "picodrive",       "picodrive",          NULL,       1, true,  ENG_GATE_NONE, 2 },
+	{ "MS",     "genesis_plus_gx", "genesis_plus_gx",    NULL,       3, false, ENG_GATE_NONE, 2 },
+	{ "MS",     "gearsystem",      "gearsystem",         NULL,       1, true,  ENG_GATE_NONE, 2 },
+	{ "MS",     "picodrive",       "picodrive",          NULL,       1, true,  ENG_GATE_NONE, 2 },
 	/* Game Gear is Gearsystem. First Gear-to-Gear: Netplay's Gearsystem
 	 * 3.9.25 build, both consoles and the cable in one core, each device
 	 * showing its own; its armv7 and AArch64 builds compute the same game and
 	 * load each other's states. Then the firmware's own Gearsystem, for a
 	 * peer without the link build; picodrive only where neither has one. */
-	{ "GG",     "gearsystem-link", "gearsystem",         "link",     1, true,  ENG_GATE_NONE },
-	{ "GG",     "gearsystem",      "gearsystem",         NULL,       1, true,  ENG_GATE_NONE },
-	{ "GG",     "picodrive",       "picodrive",          NULL,       1, true,  ENG_GATE_NONE },
-	{ "GB",     "gambatte-dual",   "gambatte",           "paired",   1, true,  ENG_GATE_NONE },
-	{ "GB",     "gambatte-link",   "gambatte",           "link",     1, true,  ENG_GATE_NONE },
+	{ "GG",     "gearsystem-link", "gearsystem",         "link",     1, true,  ENG_GATE_NONE, 2 },
+	{ "GG",     "gearsystem",      "gearsystem",         NULL,       1, true,  ENG_GATE_NONE, 2 },
+	{ "GG",     "picodrive",       "picodrive",          NULL,       1, true,  ENG_GATE_NONE, 2 },
+	{ "GB",     "gambatte-dual",   "gambatte",           "paired",   1, true,  ENG_GATE_NONE, 2 },
+	{ "GB",     "gambatte-link",   "gambatte",           "link",     1, true,  ENG_GATE_NONE, 2 },
 	/* armGBA plays GB and GBC too. Below Gambatte, which every device has,
 	 * so the table never reaches it: here so a pin can choose it. */
-	{ "GB",     "armgba-together", "armgba",             "together", 2, true,  ENG_GATE_NONE },
-	{ "GB",     "armgba-separate", "armgba",             "separate", 1, true,  ENG_GATE_NONE },
-	{ "GBC",    "gambatte-dual",   "gambatte",           "paired",   1, true,  ENG_GATE_NONE },
-	{ "GBC",    "gambatte-link",   "gambatte",           "link",     1, true,  ENG_GATE_NONE },
-	{ "GBC",    "armgba-together", "armgba",             "together", 2, true,  ENG_GATE_NONE },
-	{ "GBC",    "armgba-separate", "armgba",             "separate", 1, true,  ENG_GATE_NONE },
-	{ "GBA",    "armgba-together", "armgba",             "together", 2, true,  ENG_GATE_NONE },
-	{ "GBA",    "armgba-separate", "armgba",             "separate", 1, true,  ENG_GATE_NONE },
-	{ "GBA",    "mgba-dual",       "mgba",               "paired",   3, true,  ENG_GATE_NONE },
-	{ "GBA",    "gpsp-link",       "gpsp",               "link",     1, true,  ENG_GATE_GPSP_GAMES },
+	{ "GB",     "armgba-together", "armgba",             "together", 2, true,  ENG_GATE_NONE, 4 },
+	{ "GB",     "armgba-separate", "armgba",             "separate", 1, true,  ENG_GATE_NONE, 4 },
+	{ "GBC",    "gambatte-dual",   "gambatte",           "paired",   1, true,  ENG_GATE_NONE, 2 },
+	{ "GBC",    "gambatte-link",   "gambatte",           "link",     1, true,  ENG_GATE_NONE, 2 },
+	{ "GBC",    "armgba-together", "armgba",             "together", 2, true,  ENG_GATE_NONE, 4 },
+	{ "GBC",    "armgba-separate", "armgba",             "separate", 1, true,  ENG_GATE_NONE, 4 },
+	{ "GBA",    "armgba-together", "armgba",             "together", 2, true,  ENG_GATE_NONE, 4 },
+	{ "GBA",    "armgba-separate", "armgba",             "separate", 1, true,  ENG_GATE_NONE, 4 },
+	{ "GBA",    "mgba-dual",       "mgba",               "paired",   3, true,  ENG_GATE_NONE, 2 },
+	{ "GBA",    "gpsp-link",       "gpsp",               "link",     1, true,  ENG_GATE_GPSP_GAMES, 4 },
 	/* Neo Geo Pocket: Netplay's RACE dual link (Ninoh-FOX's, with Netplay's
 	 * resync): both consoles on each device, buttons over netpacket. Light
 	 * enough for every tier; its 32-bit and 64-bit builds are not yet
 	 * measured against each other. No fallback: a stock core links nothing. */
-	{ "NGP",    "race-dual",       "race",               "link",     1, false, ENG_GATE_NONE },
-	{ "NGPC",   "race-dual",       "race",               "link",     1, false, ENG_GATE_NONE },
+	{ "NGP",    "race-dual",       "race",               "link",     1, false, ENG_GATE_NONE, 2 },
+	{ "NGPC",   "race-dual",       "race",               "link",     1, false, ENG_GATE_NONE, 2 },
 	/* WonderSwan: Beetle WonderSwan Dual (handheld-link-cores), both consoles
 	 * and the cable in one core, played shared screen; two WonderSwans cost
 	 * ~6.6 ms a frame on a Brick, so 64-bit devices only. */
-	{ "WS",     "wswan-dual",      "mednafen_wswan",     "together", 3, false, ENG_GATE_NONE },
-	{ "WSC",    "wswan-dual",      "mednafen_wswan",     "together", 3, false, ENG_GATE_NONE },
-	{ "PS",     "pcsx_rearmed",    "pcsx_rearmed",       NULL,       1, false, ENG_GATE_NONE },
+	{ "WS",     "wswan-dual",      "mednafen_wswan",     "together", 3, false, ENG_GATE_NONE, 2 },
+	{ "WSC",    "wswan-dual",      "mednafen_wswan",     "together", 3, false, ENG_GATE_NONE, 2 },
+	{ "PS",     "pcsx_rearmed",    "pcsx_rearmed",       NULL,       1, false, ENG_GATE_NONE, 2 },
 };
 #define ROWS ((int)(sizeof(ENGINES) / sizeof(ENGINES[0])))
 
@@ -74,6 +81,10 @@ static void index_names(void) {
 }
 
 int NS_engineCount(void) { index_names(); return name_count; }
+
+/* Every row of the table, in order (the matrix document lists them). */
+int NS_engineRowCount(void) { return ROWS; }
+const NS_Engine* NS_engineRow(int r) { return r >= 0 && r < ROWS ? &ENGINES[r] : NULL; }
 
 /* The first row of an engine stands for its core and mode. */
 const NS_Engine* NS_engineAt(int i) {
@@ -134,10 +145,14 @@ int NS_engineResolveN(const char* system, const NS_EngineCaps* const* caps, int 
 		for (int e = 0; e < d; e++) if (mixed_arch(caps[e], caps[d])) mixed = true;
 	}
 	bool hinted = false;
+	/* First an engine that seats every player, then (more devices than any
+	 * common engine seats) the best one regardless. Two devices: one pass. */
+	for (int pass = count > 2 ? 0 : 1; pass < 2; pass++)
 	for (int r = 0; r < ROWS; r++) {
 		const NS_Engine* e = &ENGINES[r];
 		if (strcmp(e->system, system)) continue;
 		if (e->min_tier > tier || (mixed && !e->cross_arch)) continue;
+		if (!pass && e->players < count) continue;
 		int i = NS_engineIndex(e->name);
 		bool all = true, could = true, host_lacks = false, guest_lacks = false;
 		for (int d = 0; d < count; d++) {

@@ -52,20 +52,27 @@ static bool has_prefix(const char* path, const char* prefix) {
 	return found;
 }
 
-/* A pak folder carrying Netplay's own link cores (all but `without`). */
-static void make_pak(const char* dir, const char* without) {
+/* A pak folder carrying Netplay's own link cores (all but `without`): in the
+ * pak's override folder, or with compat, RACE and WonderSwan Dual in the
+ * compatibility set as releases ship them. */
+static void make_pak_in(const char* dir, const char* without, bool compat) {
 	static const char* const files[] = {
 		"gearsystem_link_libretro.so", "race_dual_libretro.so", "mednafen_wswan_dual_libretro.so",
 	};
 	char path[600];
-	snprintf(path, sizeof(path), "mkdir -p %s/cores/override/%s", dir, ns_platform);
+	snprintf(path, sizeof(path), "mkdir -p %s/cores/override/%s %s/cores/compatibility/%s",
+	         dir, ns_platform, dir, compatibility_arch());
 	assert(system(path) == 0);
 	for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
 		if (without && !strcmp(files[i], without)) continue;
-		snprintf(path, sizeof(path), "%s/cores/override/%s/%s", dir, ns_platform, files[i]);
+		if (compat && i > 0)
+			snprintf(path, sizeof(path), "%s/cores/compatibility/%s/%s", dir, compatibility_arch(), files[i]);
+		else
+			snprintf(path, sizeof(path), "%s/cores/override/%s/%s", dir, ns_platform, files[i]);
 		put(path, "x");
 	}
 }
+static void make_pak(const char* dir, const char* without) { make_pak_in(dir, without, false); }
 
 static char root[64];
 
@@ -120,8 +127,9 @@ int main(void) {
 	make_pak(ns_pak, NULL);
 	for (int k = 1; k <= 4; k++) {
 		snprintf(pak, sizeof(pak), "%s/pak%d", root, k);
-		/* Guest 3 has no WonderSwan Dual. */
-		make_pak(pak, k == 3 ? "mednafen_wswan_dual_libretro.so" : NULL);
+		/* Guest 3 has no WonderSwan Dual; guest 2 has RACE and WonderSwan
+		 * Dual from the compatibility set rather than the pak. */
+		make_pak_in(pak, k == 3 ? "mednafen_wswan_dual_libretro.so" : NULL, k == 2);
 		char st[300];
 		snprintf(st, sizeof(st), "%s/guest%d", root, k);
 		session_files(st, "client");
@@ -144,9 +152,21 @@ int main(void) {
 	CHECK(has_line(host_live, "option.armgba_link_players=2") && has_line(g1, "option.armgba_link_players=2"),
 	      "a pair's armGBA is told 2 players");
 
+	CHECK(has_line(host_live, "option.gba_link_port=wireless") && has_line(g1, "option.gba_link_port=wireless"),
+	      "the GBA link prefers the Wireless Adapter by default, on both");
+	CHECK(NS_setSessionLinkOption("gba_link_port", "cable") && has_line(host_live, "option.gba_link_port=cable"),
+	      "the host switches the session to Link Cable (View Cores)");
+	CHECK(has_line(g1, "option.gba_link_port=wireless"), "the guest keeps the old choice until it syncs");
+	CHECK(guest_sync(1, "10.0.0.2") == 0 && has_line(g1, "option.gba_link_port=cable"),
+	      "the guest syncs (before its next game) and links by cable too");
+	CHECK(NS_setSessionLinkOption("gba_link_port", "wireless"), "and back to the Wireless Adapter");
+	CHECK(!NS_setSessionLinkOption("not_a_link_key", "x"), "a key the session never agreed cannot be set");
+
 	printf("== a second guest: three players\n");
 	CHECK(guest_sync(2, "10.0.0.3") == 0, "guest 2 joins");
 	CHECK(has_line(host_live, "players=3") && has_line(g2, "players=3"), "host and guest 2 have 3 players");
+	CHECK(has_line(g2, "engine.WSC=wswan-dual") && has_line(g2, "engine.NGPC=race-dual"),
+	      "guest 2's RACE and WonderSwan Dual count from the compatibility set");
 	CHECK(has_line(host_live, "option.armgba_link_players=3") && has_line(g2, "option.armgba_link_players=3"),
 	      "armGBA is told 3 players, whatever either player's setting");
 	CHECK(has_line(host_live, "rollback=0") && has_line(g2, "rollback=0"), "rollback off past two players");

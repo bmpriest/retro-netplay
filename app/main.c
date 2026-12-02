@@ -59,6 +59,7 @@ typedef enum {
 	SCREEN_JOINING,
 	SCREEN_INET_JOIN,       /* Join over Internet: room and password entry */
 	SCREEN_INET_HOST,       /* Host over Internet: the room and password, waiting for the guest */
+	SCREEN_SESSION_CORES,   /* SELECT in a session: the cores it runs, the GBA link */
 } Screen;
 
 /* Join over Internet: the 4-digit room, then the 8 button presses of the
@@ -1047,6 +1048,117 @@ static void build_debug_rows(void) {
 	add_row(ROW_ACTION, DEBUG_RESTORE_WIFI, "Restore Wi-Fi", HINT_get("debug.restore_wifi"));
 }
 
+//////////////////////////////////////////////////////////////////////////////
+// View Cores (SELECT in a session): one line per system with the core the
+// session agreed on, link play first; GBA's link (Wireless Adapter or Link
+// Cable) is the one thing the host can change here.
+//////////////////////////////////////////////////////////////////////////////
+
+#define SC_GBA_MODE 900
+static int sc_sel = 0, sc_top = 0;
+
+static const char* engine_label(const char* e) {
+	static const struct { const char* id; const char* label; } L[] = {
+		{ "fceumm", "FCEUmm" }, { "supafaust", "Supafaust" }, { "snes9x", "Snes9x" },
+		{ "picodrive", "PicoDrive" }, { "genesis_plus_gx", "Genesis Plus GX" },
+		{ "gearsystem", "Gearsystem" }, { "gearsystem-link", "Gearsystem Link" },
+		{ "gambatte-dual", "Gambatte Dual" }, { "gambatte-link", "Gambatte Link" },
+		{ "armgba-together", "armGBA" }, { "armgba-separate", "armGBA (Separate)" },
+		{ "mgba-dual", "mGBA Dual" }, { "gpsp-link", "gpSP" },
+		{ "race-dual", "RACE" }, { "wswan-dual", "WonderSwan Dual" },
+		{ "pcsx_rearmed", "PCSX reARMed" },
+	};
+	for (size_t i = 0; i < sizeof(L) / sizeof(L[0]); i++) if (!strcmp(L[i].id, e)) return L[i].label;
+	return e;
+}
+
+/* engine.<SYS>= from the session, or "" (each device runs its own core). */
+static void session_engine(const char* sys, char* out, size_t cap) {
+	char path[512], line[160], want[32];
+	out[0] = '\0';
+	snprintf(path, sizeof(path), "%s/session", NS_statePath());
+	snprintf(want, sizeof(want), "engine.%s=", sys);
+	FILE* f = fopen(path, "r");
+	while (f && fgets(line, sizeof(line), f))
+		if (!strncmp(line, want, strlen(want))) {
+			line[strcspn(line, "\r\n")] = '\0';
+			snprintf(out, cap, "%s", line + strlen(want));
+		}
+	if (f) fclose(f);
+}
+
+static const char* const SC_HINT_CORE = "Every device in this session runs this core.";
+static const char* const SC_HINT_OWN = "No core in common: each device plays with its own.";
+
+static void sc_system_row(const char* label, const char* const* systems, int n) {
+	char first[32], e[32];
+	session_engine(systems[0], first, sizeof(first));
+	bool same = true;
+	for (int i = 1; i < n; i++) {
+		session_engine(systems[i], e, sizeof(e));
+		if (strcmp(e, first)) same = false;
+	}
+	for (int i = 0; i < (same ? 1 : n); i++) {
+		session_engine(systems[i], e, sizeof(e));
+		Row* r = add_row(ROW_VALUE, 0, same ? label : systems[i], e[0] ? SC_HINT_CORE : SC_HINT_OWN);
+		snprintf(r->value, sizeof(r->value), "%s", e[0] ? engine_label(e) : "Own core");
+		r->dim = !e[0];
+	}
+}
+
+/* Whether the session's GBA link is wireless, and whether the GBA engine and
+ * the session (every device understood the choice) let it change. */
+static bool sc_gba_wireless(bool* changeable) {
+	char engine[32], port[16];
+	session_engine("GBA", engine, sizeof(engine));
+	bool adapter_core = !strncmp(engine, "armgba", 6) || !strcmp(engine, "gpsp-link");
+	bool agreed = NS_sessionLinkOption("gba_link_port", port, sizeof(port));
+	*changeable = adapter_core && agreed;
+	if (!adapter_core) return false;
+	if (agreed) return !strcmp(port, "wireless");
+	/* A device from before the choice: what the core was agreed to do. */
+	return NS_sessionLinkOption("armgba_link_port", port, sizeof(port)) && !strcmp(port, "wireless");
+}
+
+static void build_session_core_rows(void) {
+	row_count = 0;
+	NS_SessionInfo info;
+	bool host = NS_sessionInfo(&info) && info.role == NS_ROLE_HOST;
+	add_row(ROW_HEADING, 0, "Link Play", NULL)->small = true;
+	static const char* const GB[] = { "GB", "GBC" }, *const GG[] = { "GG" }, *const NGP[] = { "NGP", "NGPC" },
+	                         *const WS[] = { "WS", "WSC" }, *const GBA[] = { "GBA" };
+	sc_system_row("GB/GBC", GB, 2);
+	sc_system_row("GBA", GBA, 1);
+	char engine[32];
+	session_engine("GBA", engine, sizeof(engine));
+	if (engine[0]) {
+		bool changeable;
+		bool wireless = sc_gba_wireless(&changeable);
+		const char* hint = !changeable ? (!strcmp(engine, "mgba-dual") ? "mGBA Dual links by cable only."
+		                                  : "A device in this session cannot change the GBA link.")
+		                 : host ? "Games that use the Wireless Adapter play over it; the rest link by cable. From the next game."
+		                        : "The host chooses the GBA link.";
+		Row* r = add_row(ROW_VALUE, SC_GBA_MODE, "Mode", hint);
+		r->indent = true;
+		const char* v = wireless ? "Wireless Adapter" : "Link Cable";
+		if (changeable && host) snprintf(r->value, sizeof(r->value), "< %s >", v);
+		else snprintf(r->value, sizeof(r->value), "%s", v);
+		r->dim = !(changeable && host);
+	}
+	sc_system_row("Game Gear", GG, 1);
+	sc_system_row("NGP/NGPC", NGP, 2);
+	sc_system_row("WS/WSC", WS, 2);
+	add_row(ROW_HEADING, 0, "Shared Screen", NULL)->small = true;
+	static const char* const FC[] = { "FC", "FDS" }, *const SFC[] = { "SFC" }, *const MD[] = { "MD" },
+	                         *const CD[] = { "SEGACD", "32X" }, *const MS[] = { "MS" }, *const PS[] = { "PS" };
+	sc_system_row("NES/FC", FC, 2);
+	sc_system_row("SNES/SFC", SFC, 1);
+	sc_system_row("Genesis/MD", MD, 1);
+	sc_system_row("Sega CD/32X", CD, 2);
+	sc_system_row("Master System", MS, 1);
+	sc_system_row("PlayStation", PS, 1);
+}
+
 static void build_menu_rows(void) {
 	row_count = 0;
 	add_row(ROW_ACTION, MENU_HOST, "Host", HINT_get("menu.host"));
@@ -1064,6 +1176,7 @@ static void build_rows(void) {
 	case SCREEN_CORE_OPTIONS: build_option_rows(); break;
 	case SCREEN_SETTINGS:     build_settings_rows(); break;
 	case SCREEN_DEBUG:        build_debug_rows(); break;
+	case SCREEN_SESSION_CORES: build_session_core_rows(); break;
 	case SCREEN_PAK_REMOVE:   build_remove_rows(); break;
 	default: break;
 	}
@@ -1454,6 +1567,131 @@ static int draw_choice(SDL_Surface* s, int y, const char* a, const char* b, int 
 	return draw_two_col(s, &r, y, sel == 1);
 }
 
+/* The platform's own reading of the WiFi signal (the status bar's icon), where
+ * this NextUI build has it. */
+#pragma weak PLAT_connectionStrength
+static int wifi_asset(void) {
+	int strength;
+	if (PLAT_connectionStrength) strength = PLAT_connectionStrength();
+	else strength = !wifi_up ? SIGNAL_STRENGTH_OFF : wifi_rssi >= -60 ? SIGNAL_STRENGTH_HIGH
+	              : wifi_rssi >= -70 ? SIGNAL_STRENGTH_MED : SIGNAL_STRENGTH_LOW;
+	return strength == SIGNAL_STRENGTH_HIGH ? ASSET_WIFI : strength == SIGNAL_STRENGTH_MED ? ASSET_WIFI_MED
+	     : strength == SIGNAL_STRENGTH_LOW ? ASSET_WIFI_LOW : ASSET_WIFI_OFF;
+}
+
+/* One line of the status column: the small font, the tiny one when the
+ * small does not fit (640-wide screens), cut with "..." past that. */
+static int status_line(SDL_Surface* s, const char* text, int x, int w, int y, SDL_Color color) {
+	TTF_Font* f = text_w(font.small, text) <= w ? font.small : font.tiny;
+	char cut[160];
+	snprintf(cut, sizeof(cut), "%s", text);
+	for (size_t n = strlen(cut); text_w(f, cut) > w && n > 4; n--) snprintf(cut + n - 4, 4, "...");
+	int h = TTF_FontHeight(font.small);
+	blit_text(s, f, cut, x, y + h / 2, color);
+	return y + h + SCALE1(2);
+}
+
+/* The armed session: what this device is doing on the left (Hosting or
+ * Joined, then Configuration at the bottom), the status on the right: the
+ * network, this device's address and every player, p1 the host. */
+static void draw_session(SDL_Surface* s, const NS_SessionInfo* session, int bottom) {
+	char line[160];
+	int x = SCALE1(PADDING + BUTTON_PADDING);
+	int split = s->w * 11 / 20;
+	int lw = split - x - SCALE1(BUTTON_PADDING);
+	int rx = split + SCALE1(BUTTON_PADDING);
+	int rw = s->w - SCALE1(PADDING + BUTTON_PADDING) - rx;
+	bool host = session->role == NS_ROLE_HOST;
+	char inet_room[8], inet_pass[16];
+	bool inet = session_inet_code(inet_room, inet_pass);
+	bool adhoc = session->network[0] != '\0';
+	bool linked = !strcmp(session->link, "connected");
+	bool joined = linked || !strcmp(session->link, "left") || !strcmp(session->link, "lost");
+	bool waiting_code = inet && host && !joined;
+
+	/* Left: the role, large; over the internet the carrier under it. */
+	int y = CONTENT_Y;
+	y = wrap_in(s, font.large, host ? "Hosting" : "Joined", x, lw, y, COLOR_WHITE, 1, NULL);
+	if (inet) y = wrap_in(s, font.small, "over the Internet", x, lw, y, COLOR_GRAY, 1, NULL);
+	if (!host && !linked && !inet && !joined)
+		y = wrap_in(s, font.small, "Connecting to the host...", x, lw, y, COLOR_GRAY, 2, NULL);
+	if (!session->broker_running && host)
+		y = wrap_in(s, font.small, "Host broker is not running.", x, lw, y, COLOR_GRAY, 2, NULL);
+	int left_y = y;
+
+	/* Right: the network, then this device's address with the signal. */
+	int ry = CONTENT_Y;
+	if (inet) snprintf(line, sizeof(line), "Internet room %s", inet_room);
+	else if (adhoc) snprintf(line, sizeof(line), "Ad hoc: %s", session->network);
+	else snprintf(line, sizeof(line), "%s", wifi_up ? wifi_ssid : "WiFi: not connected");
+	ry = status_line(s, line, rx, rw, ry, COLOR_WHITE);
+	int ix = rx;
+	if (!inet && !adhoc && wifi_up) {
+		int asset = wifi_asset();
+		SDL_Rect r;
+		GFX_assetRect(asset, &r);
+		int h = TTF_FontHeight(font.small);
+		GFX_blitAssetColor(asset, NULL, s, &(SDL_Rect){rx, ry + (h - r.h) / 2, 0, 0}, THEME_COLOR6);
+		ix += r.w + SCALE1(4);
+	}
+	if (inet && linked && !host) {
+		snprintf(line, sizeof(line), "%s, %d ms", !strcmp(session->link_route, "relay") ? "Relayed" : "Direct",
+		         session->link_rtt_ms);
+		ry = status_line(s, line, ix, rw - (ix - rx), ry, COLOR_GRAY);
+	} else if (local_ip[0]) {
+		ry = status_line(s, local_ip, ix, rw - (ix - rx), ry, COLOR_GRAY);
+	}
+	if (can_cable) {
+		char detail[96];
+		const char* state = NS_cableState(detail, sizeof(detail));
+		if (!strcmp(state, "linked")) ry = status_line(s, "USB cable: linked", rx, rw, ry, COLOR_GRAY);
+		else if (!strcmp(state, "failed")) ry = status_line(s, "USB cable failed", rx, rw, ry, COLOR_GRAY);
+		else if (strcmp(state, "off")) ry = status_line(s, "USB cable: waiting", rx, rw, ry, COLOR_GRAY);
+	}
+
+	/* Then every player, p1 the host. */
+	ry += SCALE1(6);
+	if (session->player_count > 0) {
+		for (int seat = 1; seat <= 4; seat++) {
+			const char* nick = session->player[seat - 1].nick;
+			const char* state = session->player[seat - 1].state;
+			if (!nick[0]) continue;
+			bool here = !strcmp(state, "host") || !strcmp(state, "connected");
+			snprintf(line, sizeof(line), "P%d  %s%s%s", seat, nick, seat == session->you ? " (you)" : "",
+			         !strcmp(state, "lost") ? " - reconnecting" : !strcmp(state, "left") ? " - left" : "");
+			ry = status_line(s, line, rx, rw, ry, here ? COLOR_WHITE : COLOR_GRAY);
+		}
+	} else if (!host && session->peer_nick[0]) {
+		/* A host from before the player list: it and this device. */
+		snprintf(line, sizeof(line), "P1  %s", session->peer_nick);
+		ry = status_line(s, line, rx, rw, ry, COLOR_WHITE);
+		ry = status_line(s, "P2  (you)", rx, rw, ry, COLOR_WHITE);
+	}
+	if (host && session->player_count <= 1)
+		ry = status_line(s, waiting_code ? "Waiting for a guest" : "Waiting for players...", rx, rw, ry, COLOR_GRAY);
+
+	/* An internet room waiting for its guest: the code, across both columns. */
+	if (waiting_code) {
+		int cy = (left_y > ry ? left_y : ry) + SCALE1(4);
+		cy = draw_wrapped(s, "On the other device: Join over Internet", cy, COLOR_GRAY, 2);
+		char code[IJ_LEN];
+		for (int i = 0; i < IJ_LEN; i++) code[i] = i < IJ_ROOM ? inet_room[i] : inet_pass[i - IJ_ROOM];
+		left_y = draw_code(s, code, -1, cy + SCALE1(4));
+	}
+
+	/* Configuration at the bottom of the left column, the status line over it. */
+	Row conf = { .kind = ROW_ACTION };
+	snprintf(conf.label, sizeof(conf.label), "Configuration");
+	int conf_y = bottom - SCALE1(PILL_SIZE);
+	if (status[0]) {
+		int lines = 0;
+		wrap_in(s, font.small, status, x, lw, 0, COLOR_GRAY, 2, &lines);
+		int sy = conf_y - SCALE1(4) - lines * (TTF_FontHeight(font.small) + SCALE1(2));
+		if (sy >= left_y) wrap_in(s, font.small, status, x, lw, sy, COLOR_GRAY, 2, NULL);
+	}
+	draw_two_col(s, &conf, conf_y, true);
+}
+
 static void render(SDL_Surface* s) {
 	GFX_clear(s);
 
@@ -1522,93 +1760,7 @@ static void render(SDL_Surface* s) {
 		           : (armed ? "Netplay - armed" : "Netplay"));
 		int y = CONTENT_Y;
 		if (armed) {
-			char line[128];
-			const char* network = session.network[0] ? session.network
-			                    : wifi_up ? wifi_ssid : "WiFi";
-			char inet_room[8], inet_pass[16];
-			bool inet = session_inet_code(inet_room, inet_pass);
-			/* The session link (link.status): once the guest's link has been
-			 * up the code is spent, so the guest replaces it. */
-			bool linked = !strcmp(session.link, "connected");
-			bool left = !strcmp(session.link, "left");
-			bool joined = linked || left || !strcmp(session.link, "lost");
-			const char* route = !strcmp(session.link_route, "relay") ? "Relayed" : "Direct";
-			if (inet && session.role == NS_ROLE_HOST && joined) {
-				y = draw_line(s, "Hosting over the Internet", y, COLOR_WHITE, false);
-				snprintf(line, sizeof(line), "Room %s", inet_room);
-				y = draw_line(s, line, y + SCALE1(4), COLOR_WHITE, false);
-				snprintf(line, sizeof(line), "Guest: %s - %s", session.peer_nick[0] ? session.peer_nick : "guest",
-				         linked ? "connected" : left ? "left the session" : "reconnecting...");
-				y = draw_line(s, line, y, COLOR_WHITE, true);
-				if (linked) {
-					snprintf(line, sizeof(line), "%s connection, %d ms", route, session.link_rtt_ms);
-					y = draw_line(s, line, y, COLOR_GRAY, true);
-				}
-				if (!session.broker_running)
-					y = draw_line(s, "Host broker is not running.", y, COLOR_GRAY, true);
-			} else if (inet && session.role == NS_ROLE_HOST) {
-				y = draw_line(s, "Hosting over the Internet", y, COLOR_WHITE, false);
-				y = draw_wrapped(s, "On the other device: Join over Internet", y, COLOR_GRAY, 2);
-				char code[IJ_LEN];
-				for (int i = 0; i < IJ_LEN; i++)
-					code[i] = i < IJ_ROOM ? inet_room[i] : inet_pass[i - IJ_ROOM];
-				y = draw_code(s, code, -1, y + SCALE1(6));
-				if (!session.broker_running)
-					y = draw_line(s, "Host broker is not running.", y, COLOR_GRAY, true);
-			} else if (inet) {
-				/* One line in the design, but too wide for a 1024 px screen
-				 * in the large font: the room on one line, the carrier on the
-				 * next; a long nickname wraps small instead. */
-				if (session.peer_nick[0])
-					snprintf(line, sizeof(line), "Joined %s's room %s", session.peer_nick, inet_room);
-				else
-					snprintf(line, sizeof(line), "Joined room %s", inet_room);
-				if (text_w(font.large, line) <= s->w - SCALE1(PADDING * 2 + BUTTON_PADDING)) {
-					y = draw_line(s, line, y, COLOR_WHITE, false);
-					y = draw_line(s, "over the Internet", y, COLOR_WHITE, false);
-				} else {
-					strncat(line, " over the Internet", sizeof(line) - strlen(line) - 1);
-					y = draw_wrapped(s, line, y, COLOR_WHITE, 2);
-				}
-				if (linked)
-					snprintf(line, sizeof(line), "Host: connected (%s, %d ms)",
-					         !strcmp(session.link_route, "relay") ? "relay" : "direct", session.link_rtt_ms);
-				else
-					snprintf(line, sizeof(line), "Host: %s", joined ? "reconnecting..." : "connecting...");
-				y = draw_line(s, line, y + SCALE1(4), COLOR_GRAY, true);
-			} else if (session.role == NS_ROLE_HOST) {
-				snprintf(line, sizeof(line), "Hosting: %s", network);
-				y = draw_line(s, line, y, COLOR_WHITE, false);
-				y = draw_line(s, "Connected guests:", y + SCALE1(4), COLOR_GRAY, true);
-				if (session.guest_count == 0) {
-					y = draw_line(s, "  None yet", y, COLOR_GRAY, true);
-				} else {
-					for (int i = 0; i < session.guest_count; i++) {
-						snprintf(line, sizeof(line), "  %s%s%s",
-						         session.guest[i].ip[0] ? session.guest[i].ip : "associated",
-						         session.guest[i].id[0] ? "  " : "",
-						         session.guest[i].id);
-						y = draw_line(s, line, y, COLOR_WHITE, true);
-					}
-				}
-				if (!session.broker_running)
-					y = draw_line(s, "Host broker is not running.", y, COLOR_GRAY, true);
-			} else {
-				snprintf(line, sizeof(line), "Joined: %s", network);
-				y = draw_line(s, line, y, COLOR_WHITE, false);
-				snprintf(line, sizeof(line), "Connected to host: %s",
-				         session.host[0] ? session.host : "unknown");
-				y = draw_line(s, line, y + SCALE1(4), COLOR_GRAY, true);
-			}
-			/* Configuration under what the session says, never over it; then
-			 * the status and the WiFi line while they fit. */
-			Row conf = { .kind = ROW_ACTION };
-			snprintf(conf.label, sizeof(conf.label), "Configuration");
-			int conf_y = y + SCALE1(6);
-			if (conf_y + SCALE1(PILL_SIZE) > bottom) conf_y = bottom - SCALE1(PILL_SIZE);
-			y = draw_two_col(s, &conf, conf_y, true) + SCALE1(4);
-			if (status[0] && y + small_h <= bottom) y = draw_wrapped(s, status, y, COLOR_GRAY, 1);
-			if (y + small_h <= bottom) draw_wifi_line(s, y);
+			draw_session(s, &session, bottom);
 		} else {
 			/* Host, Join and Configuration are one list; the hint (or the
 			 * status) and the WiFi line follow it. */
@@ -1620,9 +1772,11 @@ static void render(SDL_Surface* s) {
 			else if (rows[menu_sel].hint[0]) y = draw_hint(s, rows[menu_sel].hint, y, 2);
 			if (y + small_h <= bottom) draw_wifi_line(s, y + SCALE1(2));
 		}
-		GFX_blitButtonGroup(armed
-		                    ? (char*[]){"B", "EXIT", "X", "END SESSION", "A", "SELECT", NULL}
-		                    : (char*[]){"B", "EXIT", "A", "SELECT", NULL}, 1, s, 1);
+		/* A guest leaves; only the host ends the session for everyone. */
+		if (armed)
+			GFX_blitButtonGroup((char*[]){"SELECT", "CORES", "X",
+			                              session.role == NS_ROLE_HOST ? "END SESSION" : "LEAVE", NULL}, 0, s, 0);
+		GFX_blitButtonGroup((char*[]){"B", "EXIT", "A", "SELECT", NULL}, 1, s, 1);
 		break;
 	}
 	case SCREEN_HOST_MENU: {
@@ -1669,6 +1823,7 @@ static void render(SDL_Surface* s) {
 	case SCREEN_CORE_OPTIONS:
 	case SCREEN_SETTINGS:
 	case SCREEN_DEBUG:
+	case SCREEN_SESSION_CORES:
 	case SCREEN_PAK_REMOVE: {
 		int* sel; int* top; const char* title; char buf[48];
 		bool values = false;
@@ -1684,6 +1839,7 @@ static void render(SDL_Surface* s) {
 			break;
 		case SCREEN_SETTINGS: sel = &settings_sel; top = &settings_top; title = "Settings"; values = true; break;
 		case SCREEN_DEBUG:    sel = &debug_sel; top = &debug_top; title = "Debug"; values = true; break;
+		case SCREEN_SESSION_CORES: sel = &sc_sel; top = &sc_top; title = "Session Cores"; values = true; break;
 		default:
 			snprintf(buf, sizeof(buf), "Remove %s?", PAK_UI[pak_kind].name);
 			sel = &remove_sel; top = &remove_top; title = buf;
@@ -2407,6 +2563,8 @@ int main(int argc, char* argv[]) {
 			// NS_endSession stops the AP and restores wifi itself; calling
 			// NS_hotspotStop again here ran the teardown twice and logged a
 			// spurious "nothing recorded to restore wifi with".
+			NS_SessionInfo was;
+			bool guest = NS_sessionInfo(&was) && was.role == NS_ROLE_CLIENT;
 			set_progress("Restoring original WiFi", "Leaving the ad hoc network.");
 			NS_endSession();
 			set_progress("Joining", "This can take up to a minute.");
@@ -2417,9 +2575,13 @@ int main(int argc, char* argv[]) {
 			 * were on while the live icon reports the one we are on - which is
 			 * how a device claiming to be connected showed no WiFi icon. */
 			wifi_poll(true);
-			snprintf(status, sizeof(status), wifi_up
-			         ? "Session ended. Bindings kept."
-			         : "Session ended. Original WiFi recovery continues...");
+			if (guest)
+				snprintf(status, sizeof(status), wifi_up ? "You left the session."
+				         : "You left the session. Original WiFi recovery continues...");
+			else
+				snprintf(status, sizeof(status), wifi_up
+				         ? "Session ended. Bindings kept."
+				         : "Session ended. Original WiFi recovery continues...");
 			screen = SCREEN_MENU;
 			dirty = 1;
 		}
@@ -2458,6 +2620,13 @@ int main(int argc, char* argv[]) {
 					status[0] = '\0';
 					config_sel = 0;
 					screen = SCREEN_CONFIG;
+					dirty = 1;
+				}
+				if (PAD_justPressed(BTN_SELECT) && !PAD_isPressed(BTN_START)) {
+					status[0] = '\0';
+					sc_sel = 1;
+					sc_top = 0;
+					screen = SCREEN_SESSION_CORES;
 					dirty = 1;
 				}
 				break;
@@ -2824,6 +2993,30 @@ int main(int argc, char* argv[]) {
 				screen = SCREEN_PAK_RESTORE;
 				dirty = 1;
 			}
+			break;
+		}
+
+		case SCREEN_SESSION_CORES: {
+			if (step_sel(&sc_sel, row_count)) {
+				if (rows[sc_sel].kind == ROW_HEADING) step_sel(&sc_sel, row_count);
+				dirty = 1;
+			}
+			if (!NS_isArmed() || PAD_justPressed(BTN_B)) { status[0] = '\0'; screen = SCREEN_MENU; dirty = 1; break; }
+			if (sc_sel >= row_count || rows[sc_sel].id != SC_GBA_MODE) break;
+			if (!lr_step() && !PAD_justPressed(BTN_A)) break;
+			NS_SessionInfo info;
+			bool changeable;
+			bool wireless = sc_gba_wireless(&changeable);
+			if (!NS_sessionInfo(&info) || info.role != NS_ROLE_HOST) {
+				snprintf(status, sizeof(status), "The host chooses the GBA link.");
+			} else if (changeable) {
+				if (NS_setSessionLinkOption("gba_link_port", wireless ? "cable" : "wireless"))
+					snprintf(status, sizeof(status), "GBA link: %s, from the next game.",
+					         wireless ? "Link Cable" : "Wireless Adapter");
+				else
+					snprintf(status, sizeof(status), "Could not change the GBA link.");
+			}
+			dirty = 1;
 			break;
 		}
 

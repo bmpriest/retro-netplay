@@ -185,6 +185,15 @@ typedef struct {
 	char    peer_nick[32];
 	char    link_route[8];
 	int     link_rtt_ms;
+	/* Every player (link.status players=): p1 the host, then the guests by
+	 * seat; `you` is this device's seat (0: no list yet). state is host,
+	 * connected, lost or left. Index = seat - 1; an empty nick is a free seat. */
+	int     player_count;
+	int     you;
+	struct {
+		char nick[32];
+		char state[12];
+	} player[4];
 } NS_SessionInfo;
 
 bool NS_sessionInfo(NS_SessionInfo* out);
@@ -313,6 +322,10 @@ bool NS_enginePinSet(const char* sys, const char* name);
 bool NS_enginePinGet(const char* sys, char* name, size_t cap);
 void NS_enginePinsClear(void);
 bool NS_setLinkOption(const char* key, const char* value);
+/* The armed session's agreed link option (option.<key>), and the host
+ * changing one mid-session (false when the session never agreed that key). */
+bool NS_sessionLinkOption(const char* key, char* out, size_t cap);
+bool NS_setSessionLinkOption(const char* key, const char* value);
 
 /* Is this core present anywhere we would load it from? Used to grey out an
  * instanced-core choice rather than offer something that cannot run. */

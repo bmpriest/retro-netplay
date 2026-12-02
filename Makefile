@@ -303,7 +303,9 @@ cores-race: $(RACE_STAMP)
 # Beetle WonderSwan Dual (Squirbie's handheld-link-cores 1.9-os4): two
 # WonderSwans and the cable in one core, played shared screen. Their patches
 # are fetched at a pinned commit and applied in name order, as their README
-# says; aarch64 only (tier 3: two consoles cost ~6.6 ms a frame on a Brick).
+# says. Built for aarch64 and armv7 (the armv7 build for 32-bit devices'
+# compatibility set; two consoles cost ~6.6 ms a frame on a Brick, so whether
+# a 32-bit device keeps 60 fps is measured, not assumed).
 WSWAN_DUAL_SRC   := $(CORE_SRC_ROOT)/beetle-wswan-dual
 WSWAN_DUAL_REPO  := https://github.com/libretro/beetle-wswan-libretro.git
 WSWAN_DUAL_REV   := 4b01295838ea89e3f1355bbe4cb5cf98aa6108cd
@@ -312,6 +314,7 @@ HLC_REPO         := https://github.com/Squirbie/handheld-link-cores.git
 HLC_REV          := db00c5f
 WSWAN_DUAL_STAMP := $(WSWAN_DUAL_SRC)/.netplay-patched-$(WSWAN_DUAL_REV)-$(HLC_REV)
 WSWAN_DUAL_CORE  := dist/cores-experimental/aarch64/mednafen_wswan_dual_libretro.so
+WSWAN_DUAL_CORE32 := dist/cores-experimental/armv7/mednafen_wswan_dual_libretro.so
 
 $(WSWAN_DUAL_STAMP):
 	@rm -rf "$(WSWAN_DUAL_SRC)" "$(HLC_SRC)"
@@ -329,7 +332,12 @@ cores-wswan-dual: $(WSWAN_DUAL_STAMP)
 	@echo "== wswan-dual aarch64"
 	@$(MAKE) -s -C "$(BUILDER)" build PLATFORM=tg5040 PROJECT="$$PWD" \
 		CMD="sh cores/build-wswan-dual.sh aarch64 $(WSWAN_DUAL_SRC) $(WSWAN_DUAL_CORE)"
-	@printf "   %s  %s\n" "$(WSWAN_DUAL_CORE)" "$$(strings $(WSWAN_DUAL_CORE) | grep -m1 'netplay1')"
+	@echo "== wswan-dual armv7"
+	@$(MAKE) -s -C "$(BUILDER)" build PLATFORM=my282 PROJECT="$$PWD" \
+		CMD="sh cores/build-wswan-dual.sh armv7 $(WSWAN_DUAL_SRC) $(WSWAN_DUAL_CORE32)"
+	@for c in $(WSWAN_DUAL_CORE) $(WSWAN_DUAL_CORE32); do \
+		printf "   %s  %s\n" "$$c" "$$(strings $$c | grep -m1 'netplay1')"; \
+	done
 
 $(MGBA_STAMP): $(MGBA_PATCHES) $(MGBA_DUAL_FRONTEND) shim/include/gambatte_dual.h
 	@rm -rf "$(MGBA_SRC)"
@@ -615,9 +623,22 @@ cores-gpsp:
 		grep -c RFU_PKT_QUEUE_SIZE $(GPSP_SRC)/rfu.c; \
 	done
 
-COMPAT_CORES := fceumm picodrive snes9x mednafen_supafaust pcsx_rearmed gambatte gpsp
+COMPAT_CORES := fceumm picodrive snes9x mednafen_supafaust pcsx_rearmed gambatte gpsp \
+                race_dual mednafen_wswan_dual
 
-compatibility: compatibility-sources cores compatibility-armv7 compatibility-aarch64
+compatibility: compatibility-sources cores compatibility-armv7 compatibility-aarch64 compatibility-link
+
+# The Neo Geo Pocket and WonderSwan link cores (RACE dual, Beetle WonderSwan
+# Dual) ship in the compatibility set, not in the pak: copied in from their
+# own pinned builds, both word sizes, and into spruce's 32-bit set when it has
+# been built. The app finds them in either place (engine_local_core).
+compatibility-link: cores-race cores-wswan-dual
+	@mkdir -p dist/compatibility/armv7 dist/compatibility/aarch64
+	@cp $(RACE_DUAL_CORE) $(WSWAN_DUAL_CORE) dist/compatibility/aarch64/
+	@cp $(RACE_DUAL_CORE32) $(WSWAN_DUAL_CORE32) dist/compatibility/armv7/
+	@if [ -d dist/compatibility-spruce32/armv7 ]; then \
+		cp $(RACE_DUAL_CORE32) $(WSWAN_DUAL_CORE32) dist/compatibility-spruce32/armv7/; \
+	fi
 
 compatibility-armv7:
 	@$(MAKE) -s -C "$(BUILDER)" build PLATFORM=my282 PROJECT="$$PWD" \
@@ -784,9 +805,6 @@ dist-spruce: $(foreach p,$(SPRUCE_PLATFORMS),check-shim-$(if $(filter my285,$(p)
 		   dist/cores-experimental/$$p/gambatte_dual_libretro.so "$$D/cores/override/$$p/" || exit 1; \
 		case $$p in my282) gs=$(GEARSYSTEM_LINK_CORE32) ;; *) gs=$(GEARSYSTEM_LINK_CORE) ;; esac; \
 		cp $$gs "$$D/cores/override/$$p/" || exit 1; \
-		case $$p in my282) rc=$(RACE_DUAL_CORE32) ;; *) rc=$(RACE_DUAL_CORE) ;; esac; \
-		cp $$rc "$$D/cores/override/$$p/" || exit 1; \
-		case $$p in my282) ;; *) cp $(WSWAN_DUAL_CORE) "$$D/cores/override/$$p/" || exit 1 ;; esac; \
 		case " $(MGBA_PLATFORMS) " in *" $$p "*) \
 			cp dist/cores-experimental/$$p/mgba_dual_libretro.so "$$D/cores/override/$$p/" || exit 1 ;; \
 		esac; \
@@ -923,9 +941,6 @@ dist-base: $(BASE_DIST_CHECKS)
 		   "$(BASE_STAGE)/$(PAK)/cores/override/$$p/"; \
 		case $$p in my282|my285) gs=$(GEARSYSTEM_LINK_CORE32) ;; *) gs=$(GEARSYSTEM_LINK_CORE) ;; esac; \
 		cp $$gs "$(BASE_STAGE)/$(PAK)/cores/override/$$p/"; \
-		case $$p in my282|my285) rc=$(RACE_DUAL_CORE32) ;; *) rc=$(RACE_DUAL_CORE) ;; esac; \
-		cp $$rc "$(BASE_STAGE)/$(PAK)/cores/override/$$p/"; \
-		case $$p in my282|my285) ;; *) cp $(WSWAN_DUAL_CORE) "$(BASE_STAGE)/$(PAK)/cores/override/$$p/" ;; esac; \
 	done
 	@for p in $(MGBA_PLATFORMS); do \
 		mkdir -p "$(BASE_STAGE)/$(PAK)/cores/mgba/$$p/MGBA.pak" \

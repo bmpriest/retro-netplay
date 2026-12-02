@@ -1496,6 +1496,9 @@ static const char* const LINK_KEYS[] = {
 	"armgba_link_mode", "armgba_link_players", "armgba_link_port",
 	"armgba_gb_link_port", "armgba_gb_link_timing", "armgba_gb_model",
 	"gpsp_serial",
+	/* The session's GBA link, wireless or cable (View Cores; the host's
+	 * wins). The shim maps it per game onto armgba_link_port / gpsp_serial. */
+	"gba_link_port",
 };
 #define LINK_KEY_COUNT (sizeof(LINK_KEYS) / sizeof(LINK_KEYS[0]))
 
@@ -1597,7 +1600,12 @@ void NS_linkOptions(char* text, size_t cap) {
 	text[0] = '\0';
 	for (size_t k = 0; k < LINK_KEY_COUNT; k++) {
 		char v[64];
-		if (!read_link_option(LINK_KEYS[k], v, sizeof(v))) continue;
+		if (!read_link_option(LINK_KEYS[k], v, sizeof(v))) {
+			/* The GBA link prefers the Wireless Adapter unless the player
+			 * chose the cable (the shim falls back per game). */
+			if (strcmp(LINK_KEYS[k], "gba_link_port")) continue;
+			snprintf(v, sizeof(v), "wireless");
+		}
 		int w = snprintf(text + n, cap - n, "%s=%s\n", LINK_KEYS[k], v);
 		if (w < 0 || (size_t)w >= cap - n) {
 			text[n] = '\0';
@@ -1605,6 +1613,54 @@ void NS_linkOptions(char* text, size_t cap) {
 		}
 		n += (size_t)w;
 	}
+}
+
+/* The armed session's agreed value of a link option (option.<key>=). */
+bool NS_sessionLinkOption(const char* key, char* out, size_t cap) {
+	char path[512], line[256], want[80];
+	snprintf(path, sizeof(path), "%s/session", ns_state);
+	snprintf(want, sizeof(want), "option.%s=", key);
+	FILE* f = fopen(path, "r");
+	if (!f) return false;
+	bool found = false;
+	while (!found && fgets(line, sizeof(line), f)) {
+		if (strncmp(line, want, strlen(want))) continue;
+		char* v = line + strlen(want);
+		v[strcspn(v, "\r\n")] = '\0';
+		snprintf(out, cap, "%s", v);
+		found = true;
+	}
+	fclose(f);
+	return found;
+}
+
+/* The host changes an agreed link option during the session: its own
+ * setting, and its session files' option.<key>= line. Guests take it when
+ * they sync again, before their next game. Only a value the session already
+ * agreed on (every device understood the key) can change. */
+bool NS_setSessionLinkOption(const char* key, const char* value) {
+	char probe[64];
+	if (!NS_sessionLinkOption(key, probe, sizeof(probe))) return false;
+	if (!NS_setLinkOption(key, value)) return false;
+	bool ok = true;
+	static const char* const FILES[] = { "session", "session.conf" };
+	for (int i = 0; i < 2; i++) {
+		char path[512], tmp[560], line[512], want[80];
+		snprintf(path, sizeof(path), "%s/%s", ns_state, FILES[i]);
+		snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+		snprintf(want, sizeof(want), "option.%s=", key);
+		FILE* in = fopen(path, "r");
+		if (!in) continue;
+		FILE* out = fopen(tmp, "w");
+		if (!out) { fclose(in); ok = false; continue; }
+		while (fgets(line, sizeof(line), in))
+			if (strncmp(line, want, strlen(want))) fputs(line, out);
+			else fprintf(out, "%s%s\n", want, value);
+		fclose(in);
+		if (fclose(out) != 0 || rename(tmp, path) != 0) { remove(tmp); ok = false; }
+	}
+	ns_log("session link option %s -> %s (the host's choice; guests take it at their next sync)\n", key, value);
+	return ok;
 }
 
 //////////////////////////////////////////////////////////////////////////////
@@ -1627,7 +1683,9 @@ static bool engine_local_core(const NS_Engine* e, char* out, int len, bool* inst
 	char p[512];
 	if (installable) *installable = false;
 	/* Link cores that are Netplay's own builds on every firmware: the device
-	 * has one when the pak carries it for this platform. */
+	 * has one when the pak carries it for this platform, or (RACE and
+	 * WonderSwan Dual, which ship in the compatibility set) when the
+	 * compatibility cores for its word size are installed. */
 	static const struct { const char* engine; const char* file; } SHIPPED[] = {
 		{ "gearsystem-link", "gearsystem_link_libretro.so" },
 		{ "race-dual",       "race_dual_libretro.so" },
@@ -1636,6 +1694,8 @@ static bool engine_local_core(const NS_Engine* e, char* out, int len, bool* inst
 	for (size_t k = 0; k < sizeof(SHIPPED) / sizeof(SHIPPED[0]); k++) {
 		if (strcmp(e->name, SHIPPED[k].engine)) continue;
 		snprintf(out, len, "%s/cores/override/%s/%s", ns_pak, shared_platform(), SHIPPED[k].file);
+		if (file_exists(out)) return true;
+		snprintf(out, len, "%s/cores/compatibility/%s/%s", ns_pak, compatibility_arch(), SHIPPED[k].file);
 		return file_exists(out);
 	}
 	bool dual_ok = true;
@@ -2027,9 +2087,13 @@ static void agree_link_options(const char* host, const char* guest, char* out, s
 	char capability[4];
 	bool gpsp = link_opt_value(host, "gpsp_serial_supported", capability, sizeof(capability)) &&
 	            link_opt_value(guest, "gpsp_serial_supported", capability, sizeof(capability));
+	/* The per-game GBA link needs both shims to map it the same way. */
+	bool gba_port = link_opt_value(host, "gba_link_port_supported", capability, sizeof(capability)) &&
+	                link_opt_value(guest, "gba_link_port_supported", capability, sizeof(capability));
 	for (size_t k = 0; k < LINK_KEY_COUNT; k++) {
 		const char* key = LINK_KEYS[k];
 		if (!gpsp && !strcmp(key, "gpsp_serial")) continue;
+		if (!gba_port && !strcmp(key, "gba_link_port")) continue;
 		char hv[64] = "", gv[64] = "";
 		bool hs = link_opt_value(host, key, hv, sizeof(hv));
 		bool gs = link_opt_value(guest, key, gv, sizeof(gv));
@@ -2068,6 +2132,7 @@ static bool write_link_options_file(const char* path, const char* agreed) {
 	while (fgets(line, sizeof(line), in))
 		if (strncmp(line, "option.armgba_", 14) &&
 		    strncmp(line, "option.gpsp_serial=", 19) &&
+		    strncmp(line, "option.gba_link_port=", 21) &&
 		    strncmp(line, "armgba_link_mode=", 17) &&
 		    strncmp(line, "armgba_link_agreed=", 19)) fputs(line, out);
 	if (agreed) {
@@ -2140,7 +2205,7 @@ static bool settle_link_options(bool we_host) {
 }
 
 static bool send_manifest_to(int fd, NS_CoreInfo* m, int n, int64_t deadline) {
-	static const char gpsp_capability[] = "gpsp_serial_supported=1\n";
+	static const char gpsp_capability[] = "gpsp_serial_supported=1\ngba_link_port_supported=1\n";
 	NS_linkOptions(local_link_opts, sizeof(local_link_opts) - sizeof(gpsp_capability));
 	strcat(local_link_opts, gpsp_capability);
 	/* Not link options: the block is this build's one free-form channel, and
@@ -3133,6 +3198,15 @@ bool NS_sessionInfo(NS_SessionInfo* out) {
 		else if (!strcmp(line, "peer_nick")) snprintf(out->peer_nick, sizeof(out->peer_nick), "%s", value);
 		else if (!strcmp(line, "route")) snprintf(out->link_route, sizeof(out->link_route), "%s", value);
 		else if (!strcmp(line, "rtt_ms")) out->link_rtt_ms = atoi(value);
+		else if (!strcmp(line, "players")) out->player_count = atoi(value);
+		else if (!strcmp(line, "you")) out->you = atoi(value);
+		else {
+			int n;
+			char field[8] = "";
+			if (sscanf(line, "player_%d_%7s", &n, field) != 2 || n < 1 || n > 4) continue;
+			if (!strcmp(field, "nick")) snprintf(out->player[n - 1].nick, sizeof(out->player[0].nick), "%s", value);
+			else if (!strcmp(field, "state")) snprintf(out->player[n - 1].state, sizeof(out->player[0].state), "%s", value);
+		}
 	}
 	if (f) fclose(f);
 

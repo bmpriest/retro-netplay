@@ -130,6 +130,28 @@ until_ok 10 sh -c "[ \"\$(sed -n 's/^guest_count=//p' '$H/link.status')\" = 3 ]"
 	[ "$(field "$H/link.status" guest_0_route)" = lan ]
 say $? "tcp: the host lists three connected guests ($(sed -n 's/^guest_[0-9]_nick=//p' "$H/link.status" | tr '\n' ' '))"
 
+# The player list: p1 the host, every guest in a seat of its own, and the
+# same list on all four devices.
+roster() { for n in 1 2 3 4; do printf '%s:%s ' "$(field "$1" player_${n}_nick)" "$(field "$1" player_${n}_state)"; done; }
+until_ok 3 sh -c "for g in Bea Cy Dee; do grep -q '^players=4' '$OUT'/tcp-\$g/link.status || exit 1; done"
+ok=0
+want=$(roster "$H/link.status")
+for g in Bea Cy Dee; do
+	s=$OUT/tcp-$g/link.status
+	[ "$(roster "$s")" = "$want" ] || ok=1
+	you=$(field "$s" you)
+	[ "$(field "$s" player_${you}_nick)" = $g ] || ok=1
+done
+[ "$(field "$H/link.status" player_1_nick)" = Ann ] && [ "$(field "$H/link.status" you)" = 1 ] || ok=1
+[ "$(field "$H/link.status" player_2_ip)" = 127.0.0.1 ] || ok=1
+say $ok "tcp: all four list the same players, p1 the host, each guest its own seat ($want)"
+p2=$(field "$H/link.status" player_2_nick); p3=$(field "$H/link.status" player_3_nick)
+r=$("$L" request "$H" 'SEAT\t2\t3')
+until_ok 3 sh -c "[ \"\$(sed -n 's/^you=//p' '$OUT/tcp-$p2/link.status')\" = 3 ] && [ \"\$(sed -n 's/^you=//p' '$OUT/tcp-$p3/link.status')\" = 2 ]"
+[ $? -eq 0 ] && [ "$r" = OK ] && [ "$(field "$OUT/tcp-Dee/link.status" player_2_nick)" = "$p3" ]
+say $? "tcp: the host swaps p2 and p3 ($p2 and $p3) and every guest hears it"
+cyseat=$(field "$H/link.status" you >/dev/null; for n in 2 3 4; do [ "$(field "$H/link.status" player_${n}_nick)" = Cy ] && echo $n; done)
+
 r=$("$L" request "$H" 'INVITE\tSFC\tSFC/Bomberman 2.zip\tsupafaust')
 nonce=$(printf '%s' "$r" | cut -f2)
 until_ok 3 sh -c "for g in Bea Cy Dee; do grep -q 'SFC/Bomberman 2.zip supafaust Ann\$' '$OUT'/tcp-\$g/invites 2>/dev/null || exit 1; done"
@@ -151,11 +173,14 @@ say $? "tcp: and the answers came back to it by name ($(field "$OUT/tcp-Bea/invi
 
 kill -9 $cy; wait $cy 2>/dev/null
 until_ok 5 sh -c "grep -q '^guest_[0-9]_link=lost' '$H/link.status'"
-say $? "tcp: a guest that vanished is shown as lost, the others still connected"
+[ $? -eq 0 ] && until_ok 3 sh -c "grep -q '^player_${cyseat}_state=lost' '$OUT/tcp-Bea/link.status'"
+say $? "tcp: a guest that vanished is shown as lost, to the host and the other guests"
 "$L" guest tcp "$OUT/tcp-Cy" Cy $PORT 2>> "$OUT/tcp-Cy.log" & cy=$!
 until_ok 10 sh -c "! grep -q '^guest_[0-9]_link=lost' '$H/link.status'"
-[ $? -eq 0 ] && [ "$(field "$H/link.status" guest_count)" = 3 ]
-say $? "tcp: it links again into its own place (still three guests)"
+[ $? -eq 0 ] && [ "$(field "$H/link.status" guest_count)" = 3 ] &&
+	[ "$(field "$H/link.status" player_${cyseat}_nick)" = Cy ] &&
+	until_ok 3 sh -c "[ \"\$(sed -n 's/^you=//p' '$OUT/tcp-Cy/link.status')\" = $cyseat ]"
+say $? "tcp: it links again into its own place and seat (still three guests, Cy p$cyseat)"
 mkdir -p "$OUT/tcp-Eve"
 "$L" guest tcp "$OUT/tcp-Eve" Eve $PORT 2> "$OUT/tcp-Eve.log" & eve=$!
 sleep 2

@@ -210,6 +210,7 @@ static struct {
 
 	unsigned    max_players;      /* 2..NETLINK_MAX_PLAYERS, default 2 */
 	uint16_t    local_client_id;  /* 0 on host, 1..3 on client */
+	char        status_path[512]; /* link.status: the session's player list */
 	bool        id_assigned;      /* true on host; on client once CMD_ASSIGN_ID or legacy */
 
 	int  listen_fd;
@@ -987,6 +988,12 @@ bool NetLink_configure(const char* session_path) {
 	pthread_mutex_init(&nl.lock, NULL);
 
 	if (!session_path || !session_path[0]) return false;
+	{
+		const char* slash = strrchr(session_path, '/');
+		int dir = slash ? (int)(slash - session_path) : 0;
+		if (dir > 0 && dir < (int)sizeof(nl.status_path) - 13)
+			snprintf(nl.status_path, sizeof(nl.status_path), "%.*s/link.status", dir, session_path);
+	}
 
 	FILE* f = fopen(session_path, "r");
 	if (!f) {
@@ -1159,6 +1166,29 @@ static bool ensure_listener(void) {
 	nl.listen_fd = fd;
 	nl_log("hosting on port %u (players=%u)\n", nl.port, nl.max_players);
 	return true;
+}
+
+/* The session's player list (link.status beside the session file, written by
+ * the session link): the seat a guest at this address holds, as a peer index
+ * (p2 -> 0), or -1; reserved gets the indexes listed for other addresses. */
+static int listed_seat(uint32_t peer_ip, unsigned* reserved) {
+	*reserved = 0;
+	if (!nl.status_path[0]) return -1;
+	FILE* f = fopen(nl.status_path, "r");
+	if (!f) return -1;
+	char line[256];
+	int seat = -1;
+	while (fgets(line, sizeof(line), f)) {
+		int n;
+		char ip[64];
+		if (sscanf(line, "player_%d_ip=%63s", &n, ip) != 2 || n < 2 || n > NETLINK_MAX_PEERS + 1) continue;
+		struct in_addr a;
+		if (inet_pton(AF_INET, ip, &a) != 1) continue;
+		if (a.s_addr == peer_ip) seat = n - 2;
+		else *reserved |= 1u << (n - 2);
+	}
+	fclose(f);
+	return seat;
 }
 
 static int accept_one(uint32_t* peer_ip_out) {
@@ -2026,12 +2056,22 @@ static void* worker(void* arg) {
 			uint32_t peer_ip = 0;
 			int fd = accept_one(&peer_ip);
 			if (fd >= 0) {
+				/* The guest's own seat from the player list, so the
+				 * numbers players see are their ports; else the first
+				 * free one no listed guest holds, else any free one. */
+				unsigned reserved;
+				int want = listed_seat(peer_ip, &reserved);
 				int free_idx = -1;
 				pthread_mutex_lock(&nl.lock);
-				for (int i = 0; i < slots; i++) {
-					if (!nl.peers[i].active) { free_idx = i; break; }
-				}
+				if (want >= 0 && want < slots && !nl.peers[want].active) free_idx = want;
+				for (int i = 0; i < slots && free_idx < 0; i++)
+					if (!nl.peers[i].active && !(reserved & (1u << i))) free_idx = i;
+				for (int i = 0; i < slots && free_idx < 0; i++)
+					if (!nl.peers[i].active) free_idx = i;
 				pthread_mutex_unlock(&nl.lock);
+				if (free_idx >= 0 && want >= 0 && free_idx != want)
+					nl_log("seat %d is taken or past %u players: guest seated as player %d\n",
+					       want + 2, nl.max_players, free_idx + 2);
 				if (free_idx < 0) {
 					nl_log("session full (%u players) - refusing extra peer\n", nl.max_players);
 					close(fd);

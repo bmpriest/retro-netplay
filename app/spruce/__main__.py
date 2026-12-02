@@ -1046,57 +1046,256 @@ def configuration() -> None:
 
 
 
+ENGINE_LABELS = {
+    "fceumm": "FCEUmm", "supafaust": "Supafaust", "snes9x": "Snes9x", "picodrive": "PicoDrive",
+    "genesis_plus_gx": "Genesis Plus GX", "gearsystem": "Gearsystem", "gearsystem-link": "Gearsystem Link",
+    "gambatte-dual": "Gambatte Dual", "gambatte-link": "Gambatte Link", "armgba-together": "armGBA",
+    "armgba-separate": "armGBA (Separate)", "mgba-dual": "mGBA Dual", "gpsp-link": "gpSP",
+    "race-dual": "RACE", "wswan-dual": "WonderSwan Dual", "pcsx_rearmed": "PCSX reARMed",
+}
+LINK_SYSTEMS = [("GB/GBC", ("GB", "GBC")), ("GBA", ("GBA",)), ("Game Gear", ("GG",)),
+                ("NGP/NGPC", ("NGP", "NGPC")), ("WS/WSC", ("WS", "WSC"))]
+SHARED_SYSTEMS = [("NES/FC", ("FC", "FDS")), ("SNES/SFC", ("SFC",)), ("Genesis/MD", ("MD",)),
+                  ("Sega CD/32X", ("SEGACD", "32X")), ("Master System", ("MS",)), ("PlayStation", ("PS",))]
+
+
+def gba_link(status: dict[str, str]) -> tuple[bool, bool]:
+    """(wireless, changeable): the session's GBA link, and whether its engine
+    and every device in it let the host change it."""
+    engine = status.get("engine.GBA", "")
+    adapter_core = engine.startswith("armgba") or engine == "gpsp-link"
+    port = status.get("option.gba_link_port")
+    if not adapter_core:
+        return False, False
+    if port is not None:
+        return port == "wireless", True
+    return status.get("option.armgba_link_port") == "wireless", False
+
+
+def view_cores() -> None:
+    """SELECT in a session: one line per system with the core the session
+    agreed on; the host can switch the GBA link."""
+    selected = 1
+    while True:
+        status = fields(control("status"))
+        if status.get("armed") != "1":
+            return
+        host = status.get("role") == "host"
+        rows: list[tuple[str, str, str, str]] = []
+        headings = set()
+
+        def system_rows(label: str, systems: tuple[str, ...]) -> None:
+            engines = [status.get(f"engine.{s}", "") for s in systems]
+            pairs = [(label, engines[0])] if len(set(engines)) == 1 else list(zip(systems, engines))
+            for name, engine in pairs:
+                rows.append((f"sys:{name}", name, "Every device in this session runs this core." if engine
+                             else "No core in common: each device plays with its own.",
+                             ENGINE_LABELS.get(engine, engine) if engine else "Own core"))
+
+        rows.append(("h:link", "Link Play", "", ""))
+        headings.add("h:link")
+        for label, systems in LINK_SYSTEMS:
+            system_rows(label, systems)
+            if label == "GBA" and status.get("engine.GBA"):
+                wireless, changeable = gba_link(status)
+                value = "Wireless Adapter" if wireless else "Link Cable"
+                if not changeable:
+                    detail = ("mGBA Dual links by cable only." if status.get("engine.GBA") == "mgba-dual"
+                              else "A device in this session cannot change the GBA link.")
+                elif host:
+                    detail = "Games that use the Wireless Adapter play over it; the rest link by cable. From the next game."
+                    value = f"< {value} >"
+                else:
+                    detail = "The host chooses the GBA link."
+                rows.append(("gba_mode", "    Mode", detail, value))
+        rows.append(("h:shared", "Shared Screen", "", ""))
+        headings.add("h:shared")
+        for label, systems in SHARED_SYSTEMS:
+            system_rows(label, systems)
+        actions = {key: None for key, *_ in rows}
+        actions["gba_mode"] = "CHANGE" if host else None
+        # One line per system: every row compact, so the list fits a 480-line screen.
+        choice = menu("Session Cores", rows, selected=selected, actions=actions, headings=frozenset(headings),
+                      extra=("DPAD_LEFT", "DPAD_RIGHT"),
+                      compact_rows=frozenset(key for key, *_ in rows if key not in headings))
+        if choice is None:
+            return
+        key = choice[0]
+        selected = next((i for i, row in enumerate(rows) if row[0] == key), selected)
+        if key == "gba_mode" and host:
+            wireless, changeable = gba_link(status)
+            if changeable:
+                attempt("Session Cores", "Changing the GBA link", "session-option", "gba_link_port",
+                        "cable" if wireless else "wireless")
+
+
+def session_lines(status: dict[str, str]) -> tuple[list[str], list[tuple[str, bool]]]:
+    """The armed session for the two-column screen: the left column's lines
+    (role, carrier) and the right column's status lines (text, bright)."""
+    host = status.get("role") == "host"
+    room = status.get("inet_room", "")
+    link = status.get("link", "")
+    left = ["Hosting" if host else "Joined"]
+    if room:
+        left.append("over the Internet")
+    elif not host and link not in ("connected", "lost", "left"):
+        left.append("Connecting to the host...")
+    right: list[tuple[str, bool]] = []
+    network = status.get("network", "wifi")
+    if room:
+        right.append((f"Internet room {room}", True))
+    elif network != "wifi":
+        right.append((f"Ad hoc: {network}", True))
+    else:
+        right.append((wifi_name() or "WiFi", True))
+    if room and not host and link == "connected":
+        route = {"relay": "Relayed", "direct": "Direct"}.get(status.get("link_route", ""), "Direct")
+        right.append((f"{route}, {status.get('link_rtt_ms', '0')} ms", False))
+    elif status.get("ip", "none") != "none":
+        right.append((status["ip"], False))
+    if status.get("cable", "off") != "off":
+        right.append((f"USB cable: {status['cable']}", False))
+    right.append(("", False))
+    you = status.get("you", "")
+    players = [(n, status.get(f"player_{n}_nick", ""), status.get(f"player_{n}_state", "")) for n in range(1, 5)]
+    players = [p for p in players if p[1]]
+    if players:
+        for n, nick, state in players:
+            mine = " (you)" if str(n) == you else ""
+            note = {"lost": " - reconnecting", "left": " - left"}.get(state, "")
+            right.append((f"P{n}  {nick}{mine}{note}", state in ("host", "connected")))
+    elif not host and status.get("peer_nick"):
+        right += [(f"P1  {status['peer_nick']}", True), ("P2  (you)", True)]
+    if host and len(players) <= 1:
+        right.append(("Waiting for players...", False))
+    return left, right
+
+
+def wifi_name() -> str:
+    try:
+        out = subprocess.run(["iw", "dev", "wlan0", "link"], capture_output=True, text=True, timeout=2).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    for line in out.splitlines():
+        line = line.strip()
+        if line.startswith("SSID:"):
+            return line[5:].strip()
+    return ""
+
+
+def session_screen() -> bool:
+    """The armed session, in two columns: on the left Hosting or Joined, and
+    Configuration at the bottom (A); on the right the network, this device's
+    address and every player, p1 the host. SELECT: the session's cores; X:
+    end it (host) or leave it (guest); B: exit."""
+    global FOOTER_CONTEXT
+    import time
+    from controller.controller import Controller
+    from controller.controller_inputs import ControllerInput
+    from devices.device import Device
+    from display.display import Display
+    from display.font_purpose import FontPurpose
+    from display.render_mode import RenderMode
+    from themes.theme import Theme
+    from .buttons import Button
+
+    previous = FOOTER_CONTEXT
+    status: dict[str, str] = {}
+    checked = 0.0
+    wifi_icon = None
+    try:
+        while True:
+            if time.monotonic() - checked >= 1:
+                status, checked = fields(control("status")), time.monotonic()
+                if status.get("armed") != "1":
+                    return True
+                try:
+                    wifi_icon = Theme.get_wifi_icon(Device.get_device().get_wifi_status())
+                except Exception:
+                    wifi_icon = None
+            host = status.get("role") == "host"
+            FOOTER_CONTEXT = lambda: [(Button.B, "EXIT"), (Button.SELECT, "CORES"),
+                                      (Button.X, "END SESSION" if host else "LEAVE"), (Button.A, "CONFIGURATION")]
+            left, right = session_lines(status)
+            width = int(Device.get_device().screen_width())
+            height = int(Device.get_device().screen_height())
+            big, small = FontPurpose.DESCRIPTIVE_LIST_TITLE, FontPurpose.DESCRIPTIVE_LIST_DESCRIPTION
+            margin = max(12, width // 40)
+            split = width * 11 // 20
+            Display.clear("Netplay")
+            top = Display.get_top_bar_height() + 12
+            y = top
+            for i, line in enumerate(left):
+                purpose = big if i == 0 else small
+                Display.render_text(line, margin, y, Theme.text_color(purpose), purpose, crop_w=split - 2 * margin)
+                y += int(Display.get_text_dimensions(purpose, "Ag")[1]) + 6
+            left_bottom = y
+            rx, rw = split + margin // 2, width - split - margin - margin // 2
+            step = int(Display.get_text_dimensions(small, "Ag")[1]) + 4
+            y = top
+            for i, (line, bright) in enumerate(right):
+                x = rx
+                if i == 1 and wifi_icon and status.get("network", "wifi") == "wifi" and not status.get("inet_room"):
+                    Display.render_image(wifi_icon, rx, y, target_height=step - 4)
+                    x += step
+                if line:
+                    color = Theme.text_color(big if bright else small)
+                    Display.render_text(line, x, y, color, small, crop_w=rw - (x - rx))
+                y += step
+            if host and status.get("inet_room") and status.get("link") not in ("connected", "lost", "left"):
+                y = write_lines("On the other device: Join over Internet", max(y, left_bottom) + 6, small)
+                code = list(status.get("inet_room", "").ljust(ROOM_LEN)[:ROOM_LEN] +
+                            status.get("inet_passkey", "").ljust(8)[:8])
+                prepare_code_badges()
+                draw_code([c.strip() for c in code], -1, y + 6)
+            # Configuration, selected, at the bottom of the left column.
+            label_h = int(Display.get_text_dimensions(FontPurpose.LIST, "Ag")[1])
+            pill_h = label_h + 12
+            pill_w = int(Display.get_text_dimensions(FontPurpose.LIST, "Configuration")[0]) + 28
+            pill_y = height - Display.get_bottom_bar_height() - pill_h - 10
+            Display.render_image(Theme.get_list_small_selected_bg(), margin - 6, pill_y,
+                                 target_width=pill_w, target_height=pill_h)
+            Display.render_text("Configuration", margin + 8, pill_y + pill_h // 2,
+                                Theme.text_color_selected(FontPurpose.LIST), FontPurpose.LIST,
+                                RenderMode.MIDDLE_LEFT_ALIGNED)
+            Display.present()
+            if not Controller.get_input(timeout=0.25):
+                continue
+            pressed = Controller.last_input()
+            if pressed == ControllerInput.B:
+                return False
+            if pressed == ControllerInput.A:
+                configuration()
+                checked = 0.0
+            elif pressed == ControllerInput.SELECT:
+                view_cores()
+                checked = 0.0
+            elif pressed == ControllerInput.X:
+                title = "End session" if host else "Leave session"
+                detail = ("Disconnect everyone and restore normal play?" if host
+                          else "Leave this session and restore normal play? The others keep playing.")
+                if confirm(title, detail):
+                    attempt("Netplay", "Ending session" if host else "Leaving the session", "end")
+                    return True
+                checked = 0.0
+    finally:
+        FOOTER_CONTEXT = previous
+
+
 def main_menu() -> bool:
     status = fields(control("status"))
     if status.get("armed") == "1":
-        detail = "Hosting" if status.get("role") == "host" else "Joined " + status.get("host", "")
-        # The session link: the other player by name, and whether they are
-        # still there.
-        link, nick = status.get("link", ""), status.get("peer_nick", "")
-        room = status.get("inet_room", "")
-        joined = link in ("connected", "lost", "left")
-        state = {"connected": "connected", "left": "left the session"}.get(link, "reconnecting")
-        if room and status.get("role") == "host":
-            detail = f"Hosting over the Internet · Room {room} · " + (
-                f"Guest: {nick or 'guest'} - {state}" if joined else "waiting for a guest")
-        elif room:
-            detail = (f"Joined {nick}'s room {room} over the Internet" if nick
-                      else f"Joined room {room} over the Internet")
-            detail += f" · Host: {state if joined else 'connecting'}"
-        elif joined and nick:
-            if status.get("role") == "host":
-                detail += f" · Guest: {nick} - {state}"
-            else:
-                detail = f"Joined {nick} · Host: {state}"
-        rtt = status.get("link_rtt_ms", "0") if link == "connected" else ""
-        if status.get("cable", "off") != "off":
-            detail += " · USB cable " + status["cable"]
-        rows = [("session", "Session status", detail, ""),
-                ("end", "End session", "Return to normal play", ""),
-                ("config", "Configuration", "", "")]
-    else:
-        rows = [("host", "Host", "Start a session", ""),
-                ("join", "Join", "Find someone hosting", ""),
-                ("config", "Configuration", "", "")]
-    choice = menu("Netplay", rows, back="EXIT", pin_last=True,
-                  actions={"session": "VIEW", "end": "END SESSION"})
+        return session_screen()
+    rows = [("host", "Host", "Start a session", ""),
+            ("join", "Join", "Find someone hosting", ""),
+            ("config", "Configuration", "", "")]
+    choice = menu("Netplay", rows, back="EXIT", pin_last=True)
     if choice is None:
         return False
     key = choice[0]
     if key == "host": host()
     elif key == "join": join()
     elif key == "config": configuration()
-    elif key == "end" and confirm("End session", "Disconnect and restore normal play?"):
-        attempt("Netplay", "Ending session", "end")
-    elif key == "session" and room and status.get("role") == "host" and not joined:
-        show_code()
-    elif key == "session":
-        guests = status.get("guests", "0")
-        text = detail + (f" · {guests} guest(s)" if status.get("role") == "host" and not status.get("peer_nick") else "")
-        if rtt:
-            route = {"lan": "Local", "direct": "Direct", "relay": "Relayed"}.get(status.get("link_route", ""), "")
-            text += f" · {route} connection, {rtt} ms" if route else f" · {rtt} ms"
-        message("Session", text)
     return True
 
 
