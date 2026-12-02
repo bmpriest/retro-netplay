@@ -53,10 +53,16 @@ enum {
 	 * datagrams. A legacy build drops a datagram or stream input of any other
 	 * size, and would run every frame without the peer's input. */
 	NPF_ANALOG          = 1u << 4,
+	/* Bit 5 reserved for NPF_BIG_PACKETS (netplay-experimental). */
+	/* Multi-peer hub (3 or 4 players): host assigns client IDs via
+	 * CMD_ASSIGN_ID, relays guest inputs/packets with originating client_id,
+	 * and enforces host-assigned sender IDs. A peer without this bit is
+	 * strictly 2-player and never receives CMD_ASSIGN_ID. */
+	NPF_MULTIPEER       = 1u << 6,
 };
 
 /* Everything this build has. */
 #define NPF_LOCAL (NPF_DELAY_SWITCH | NPF_UDP_REDUNDANCY8 | NPF_RTT_DATAGRAM | NPF_ROLLBACK | \
-                   NPF_ANALOG)
+                   NPF_ANALOG | NPF_MULTIPEER)
 
 #endif

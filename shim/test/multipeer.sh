@@ -1,0 +1,186 @@
+#!/usr/bin/env bash
+# Multi-peer backend test suite (3 and 4 players):
+#   1. 3-player shared-screen lockstep (buttons + analog + checkpoints)
+#   2. 4-player shared-screen lockstep (all 4 ports synced + checkpoints)
+#   3. 3-player desync and authoritative resync across all guests
+#   4. 3-player netpacket link routing (broadcast + directed + no echo)
+#   5. Legacy (2-player-only) peer cleanly rejected on 3-player host
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+OUT="$(mktemp -d)"
+trap 'rm -rf "$OUT"' EXIT
+
+echo "== building"
+make -C "$ROOT" native >/dev/null
+cc -shared -fPIC -I"$ROOT/include" "$ROOT/test/fake_core.c" -o "$OUT/fake_libretro.so"
+cc -I"$ROOT/include" "$ROOT/test/harness.c" -o "$OUT/harness" -ldl
+
+SHIM="$ROOT/../bin/native/netplay_shim.so"
+FAIL=0
+
+ok()   { echo "  ok   $1"; }
+miss() { echo "  MISS $1"; FAIL=1; }
+
+expect() {
+	local file="$1" pat="$2" label="$3"
+	if grep -qE "$pat" "$file"; then ok "$label"; else miss "$label"; fi
+}
+
+forbid() {
+	local file="$1" pat="$2" label="$3"
+	if grep -qE "$pat" "$file"; then miss "$label"; else ok "$label"; fi
+}
+
+echo
+echo "== 3-player shared-screen lockstep (buttons + analog + checkpoints)"
+PORT=55601
+printf 'role=host\nport=%d\nplayers=3\ninput_delay=4\n' "$PORT" > "$OUT/h3.sess"
+printf 'role=client\npeer=127.0.0.1\nport=%d\nplayers=3\ninput_delay=4\n' "$PORT" > "$OUT/c3.sess"
+
+FAKE_MULTI_PORTS=3 HARNESS_BUTTONS=11 HARNESS_ANALOG=4096,0 \
+	NETPLAY_REAL_CORE="$OUT/fake_libretro.so" NETPLAY_SESSION="$OUT/h3.sess" \
+	"$OUT/harness" "$SHIM" 360 5 > "$OUT/h3.log" 2>&1 &
+P_H=$!
+sleep 0.1
+FAKE_MULTI_PORTS=3 HARNESS_BUTTONS=22 HARNESS_ANALOG=-4096,0 \
+	NETPLAY_REAL_CORE="$OUT/fake_libretro.so" NETPLAY_SESSION="$OUT/c3.sess" \
+	"$OUT/harness" "$SHIM" 360 5 > "$OUT/g1.log" 2>&1 &
+P_G1=$!
+sleep 0.05
+FAKE_MULTI_PORTS=3 HARNESS_BUTTONS=33 HARNESS_ANALOG=8192,0 \
+	NETPLAY_REAL_CORE="$OUT/fake_libretro.so" NETPLAY_SESSION="$OUT/c3.sess" \
+	"$OUT/harness" "$SHIM" 360 5 > "$OUT/g2.log" 2>&1 &
+P_G2=$!
+wait "$P_H" "$P_G1" "$P_G2" || true
+
+expect "$OUT/h3.log" "p0=11 p1=22 p2=33 p3=0 a=4128,-4128,8256,0" "host saw all 3 players' buttons and sticks"
+expect "$OUT/g1.log" "p0=11 p1=22 p2=33 p3=0 a=4128,-4128,8256,0" "guest 1 saw all 3 players' buttons and sticks"
+expect "$OUT/g2.log" "p0=11 p1=22 p2=33 p3=0 a=4128,-4128,8256,0" "guest 2 saw all 3 players' buttons and sticks"
+expect "$OUT/g1.log" "in sync at frame 300" "guest 1 checkpoint agreed at frame 300"
+expect "$OUT/g2.log" "in sync at frame 300" "guest 2 checkpoint agreed at frame 300"
+forbid "$OUT/g1.log" "DESYNC" "guest 1 had no desync"
+forbid "$OUT/g2.log" "DESYNC" "guest 2 had no desync"
+
+echo
+echo "== 4-player shared-screen lockstep"
+PORT=55602
+printf 'role=host\nport=%d\nplayers=4\ninput_delay=4\n' "$PORT" > "$OUT/h4.sess"
+printf 'role=client\npeer=127.0.0.1\nport=%d\nplayers=4\ninput_delay=4\n' "$PORT" > "$OUT/c4.sess"
+
+FAKE_MULTI_PORTS=4 HARNESS_BUTTONS=10 \
+	NETPLAY_REAL_CORE="$OUT/fake_libretro.so" NETPLAY_SESSION="$OUT/h4.sess" \
+	"$OUT/harness" "$SHIM" 360 5 > "$OUT/h4.log" 2>&1 &
+P_H=$!
+sleep 0.1
+FAKE_MULTI_PORTS=4 HARNESS_BUTTONS=20 \
+	NETPLAY_REAL_CORE="$OUT/fake_libretro.so" NETPLAY_SESSION="$OUT/c4.sess" \
+	"$OUT/harness" "$SHIM" 360 5 > "$OUT/c4_1.log" 2>&1 &
+P_1=$!
+sleep 0.05
+FAKE_MULTI_PORTS=4 HARNESS_BUTTONS=30 \
+	NETPLAY_REAL_CORE="$OUT/fake_libretro.so" NETPLAY_SESSION="$OUT/c4.sess" \
+	"$OUT/harness" "$SHIM" 360 5 > "$OUT/c4_2.log" 2>&1 &
+P_2=$!
+sleep 0.05
+FAKE_MULTI_PORTS=4 HARNESS_BUTTONS=40 \
+	NETPLAY_REAL_CORE="$OUT/fake_libretro.so" NETPLAY_SESSION="$OUT/c4.sess" \
+	"$OUT/harness" "$SHIM" 360 5 > "$OUT/c4_3.log" 2>&1 &
+P_3=$!
+wait "$P_H" "$P_1" "$P_2" "$P_3" || true
+
+expect "$OUT/h4.log"   "p0=10 p1=20 p2=30 p3=40" "host saw all 4 players"
+expect "$OUT/c4_1.log" "p0=10 p1=20 p2=30 p3=40" "guest 1 saw all 4 players"
+expect "$OUT/c4_2.log" "p0=10 p1=20 p2=30 p3=40" "guest 2 saw all 4 players"
+expect "$OUT/c4_3.log" "p0=10 p1=20 p2=30 p3=40" "guest 3 saw all 4 players"
+expect "$OUT/c4_1.log" "in sync at frame 300" "guest 1 checkpoint agreed at frame 300"
+expect "$OUT/c4_2.log" "in sync at frame 300" "guest 2 checkpoint agreed at frame 300"
+expect "$OUT/c4_3.log" "in sync at frame 300" "guest 3 checkpoint agreed at frame 300"
+
+echo
+echo "== 3-player desync triggers authoritative resync across all guests"
+PORT=55603
+printf 'role=host\nport=%d\nplayers=3\ninput_delay=4\n' "$PORT" > "$OUT/hd.sess"
+printf 'role=client\npeer=127.0.0.1\nport=%d\nplayers=3\ninput_delay=4\n' "$PORT" > "$OUT/cd.sess"
+
+FAKE_MULTI_PORTS=3 HARNESS_BUTTONS=5 \
+	NETPLAY_REAL_CORE="$OUT/fake_libretro.so" NETPLAY_SESSION="$OUT/hd.sess" \
+	"$OUT/harness" "$SHIM" 900 5 > "$OUT/hd.log" 2>&1 &
+P_H=$!
+sleep 0.1
+FAKE_MULTI_PORTS=3 HARNESS_BUTTONS=6 \
+	NETPLAY_REAL_CORE="$OUT/fake_libretro.so" NETPLAY_SESSION="$OUT/cd.sess" \
+	"$OUT/harness" "$SHIM" 900 5 > "$OUT/gd1.log" 2>&1 &
+P_1=$!
+sleep 0.05
+FAKE_MULTI_PORTS=3 HARNESS_BUTTONS=7 FAKE_CORE_CORRUPT_AT=150 \
+	NETPLAY_REAL_CORE="$OUT/fake_libretro.so" NETPLAY_SESSION="$OUT/cd.sess" \
+	"$OUT/harness" "$SHIM" 900 5 > "$OUT/gd2.log" 2>&1 &
+P_2=$!
+wait "$P_H" "$P_1" "$P_2" || true
+
+expect "$OUT/gd2.log" "DESYNC at frame 300" "corrupted guest detected desync at frame 300"
+expect "$OUT/hd.log"  "authoritative resync .* committed" "host committed resync for all guests"
+expect "$OUT/gd1.log" "authoritative resync .* committed" "guest 1 committed resync"
+expect "$OUT/gd2.log" "authoritative resync .* committed" "guest 2 committed resync"
+expect "$OUT/gd1.log" "in sync at frame 1200" "guest 1 back in sync after resync"
+expect "$OUT/gd2.log" "in sync at frame 1200" "guest 2 back in sync after resync"
+
+echo
+echo "== 3-player netpacket link routing (broadcast + directed + no echo)"
+PORT=55604
+printf 'role=host\nport=%d\nplayers=3\nmode=link\n' "$PORT" > "$OUT/hl.sess"
+printf 'role=client\npeer=127.0.0.1\nport=%d\nplayers=3\nmode=link\n' "$PORT" > "$OUT/cl.sess"
+
+# Host broadcasts (default), Guest 1 sends directed ONLY to Guest 2 (id=2), Guest 2 broadcasts.
+NETPLAY_REAL_CORE="$OUT/fake_libretro.so" NETPLAY_SESSION="$OUT/hl.sess" \
+	"$OUT/harness" "$SHIM" 120 10 > "$OUT/hl.log" 2>&1 &
+P_H=$!
+sleep 0.1
+FAKE_CORE_DIRECTED_TO=2 \
+	NETPLAY_REAL_CORE="$OUT/fake_libretro.so" NETPLAY_SESSION="$OUT/cl.sess" \
+	"$OUT/harness" "$SHIM" 120 10 > "$OUT/gl1.log" 2>&1 &
+P_1=$!
+sleep 0.05
+NETPLAY_REAL_CORE="$OUT/fake_libretro.so" NETPLAY_SESSION="$OUT/cl.sess" \
+	"$OUT/harness" "$SHIM" 120 10 > "$OUT/gl2.log" 2>&1 &
+P_2=$!
+wait "$P_H" "$P_1" "$P_2" || true
+
+expect "$OUT/hl.log"  "core:np_connected id=1" "host saw guest 1 connect"
+expect "$OUT/hl.log"  "core:np_connected id=2" "host saw guest 2 connect"
+expect "$OUT/gl1.log" "core:np_start id=1"     "guest 1 assigned id=1"
+expect "$OUT/gl2.log" "core:np_start id=2"     "guest 2 assigned id=2"
+expect "$OUT/gl1.log" "core:np_recv from=0 .*data=P0-" "guest 1 received host broadcast"
+expect "$OUT/gl2.log" "core:np_recv from=0 .*data=P0-" "guest 2 received host broadcast"
+expect "$OUT/gl1.log" "core:np_recv from=2 .*data=P2-" "guest 1 received guest 2 broadcast via host relay"
+expect "$OUT/hl.log"  "core:np_recv from=2 .*data=P2-" "host received guest 2 broadcast"
+expect "$OUT/gl2.log" "core:np_recv from=1 .*data=P1-" "guest 2 received guest 1 directed packet"
+forbid "$OUT/hl.log"  "core:np_recv from=1 .*data=P1-" "host did NOT receive packet directed only to guest 2"
+forbid "$OUT/gl2.log" "core:np_recv from=2 .*data=P2-" "guest 2 did NOT receive its own broadcast echo"
+
+echo
+echo "== legacy (2-player-only) peer rejected on 3-player host"
+PORT=55605
+printf 'role=host\nport=%d\nplayers=3\nmode=link\n' "$PORT" > "$OUT/hleg.sess"
+printf 'role=client\npeer=127.0.0.1\nport=%d\nmode=link\n' "$PORT" > "$OUT/cleg.sess"
+
+NETPLAY_REAL_CORE="$OUT/fake_libretro.so" NETPLAY_SESSION="$OUT/hleg.sess" \
+	"$OUT/harness" "$SHIM" 60 15 > "$OUT/hleg.log" 2>&1 &
+P_H=$!
+sleep 0.1
+NETLINK_TEST_FEATURES=legacy \
+	NETPLAY_REAL_CORE="$OUT/fake_libretro.so" NETPLAY_SESSION="$OUT/cleg.sess" \
+	"$OUT/harness" "$SHIM" 60 15 > "$OUT/cleg.log" 2>&1 &
+P_C=$!
+wait "$P_H" "$P_C" || true
+
+expect "$OUT/hleg.log" "peer does not support >2 players" "3-player host rejected legacy peer"
+
+echo
+if [ "$FAIL" -eq 0 ]; then
+	echo "PASS"
+else
+	echo "FAIL"
+	exit 1
+fi
