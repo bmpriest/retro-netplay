@@ -3,8 +3,9 @@
  * for shim/test/session-link.sh: the same Inet_connect loops they run,
  * without the rest of the app.
  *
- *   link_daemon host  plain|sealed STATE NICK PORT
- *   link_daemon guest plain|sealed STATE NICK PORT
+ *   link_daemon host  plain|sealed|tcp STATE NICK PORT
+ *   link_daemon guest plain|sealed|tcp STATE NICK PORT   (tcp: as on a LAN now,
+ *                                       any number of guests)
  *   link_daemon arm   sealed       STATE NICK PORT   an arming exchange, not a link
  *   link_daemon request STATE LINE                   ask STATE's daemon; prints the answer
  *
@@ -14,9 +15,14 @@
 #include "../../app/sessionlink.h"
 #include "../inet.h"
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <pthread.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 static char state[512];
@@ -35,6 +41,40 @@ static void on_end(void) {
 	FILE* f = fopen(path, "w");
 	if (f) fclose(f);
 	ended = true;
+}
+
+static void* tcp_one(void* arg) {
+	int fd = (int)(intptr_t)arg;
+	if (SL_isLink(fd, 3000)) SL_attach(fd);
+	else close(fd);
+	return NULL;
+}
+
+/* The broker's and agent's TCP link (app/internet.c), on loopback. */
+static int tcp_main(bool host, int port) {
+	struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons((uint16_t)port) };
+	inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
+	if (host) {
+		int ls = socket(AF_INET, SOCK_STREAM, 0), on = 1;
+		setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+		if (bind(ls, (struct sockaddr*)&a, sizeof(a)) || listen(ls, 8)) return 1;
+		while (running) {
+			int fd = accept(ls, NULL, NULL);
+			if (fd < 0) continue;
+			pthread_t t;
+			pthread_create(&t, NULL, tcp_one, (void*)(intptr_t)fd);
+			pthread_detach(t);
+		}
+		return 0;
+	}
+	while (running && !ended) {
+		int fd = socket(AF_INET, SOCK_STREAM, 0);
+		if (connect(fd, (struct sockaddr*)&a, sizeof(a)) != 0) { close(fd); sleep(1); continue; }
+		SL_sayLink(fd);
+		SL_attach(fd);
+		if (!ended) sleep(1);
+	}
+	return 0;
 }
 
 int main(int argc, char* argv[]) {
@@ -56,6 +96,15 @@ int main(int argc, char* argv[]) {
 	if (argc != 6) { fprintf(stderr, "usage: see link_daemon.c\n"); return 2; }
 	const char* role = argv[1];
 	bool plain = !strcmp(argv[2], "plain");
+	if (!strcmp(argv[2], "tcp")) {
+		bool host = !strcmp(role, "host");
+		snprintf(state, sizeof(state), "%s", argv[3]);
+		SL_Handlers h = { on_invite, on_end };
+		if (!SL_start(state, host, argv[4], &h)) return 1;
+		int rc = tcp_main(host, atoi(argv[5]));
+		SL_stop();
+		return rc;
+	}
 	bool host = !strcmp(role, "host");
 	snprintf(state, sizeof(state), "%s", argv[3]);
 	int port = atoi(argv[5]);

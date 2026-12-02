@@ -834,6 +834,7 @@ test:
 	@./shim/test/compat.sh
 	@./shim/test/romscan.sh
 	@./shim/test/pipe.sh
+	@./shim/test/session-link.sh
 	@./shim/test/inet.sh
 	@./shim/test/turn.sh
 	@./shim/test/fuzz.sh

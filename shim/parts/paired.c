@@ -14,7 +14,7 @@ static const char* invite_wait_message(void) {
 	msg[0] = '\0';
 	const char* state = getenv("NETPLAY_STATE");
 	if (!state || !state[0]) return NULL;
-	char path[600], line[96], result[16] = "", nick[40] = "";
+	char path[600], line[320], result[16] = "", nick[40] = "", answers[256] = "";
 	long when = 0;
 	snprintf(path, sizeof(path), "%s/invite-result", state);
 	FILE* f = fopen(path, "r");
@@ -24,9 +24,26 @@ static const char* invite_wait_message(void) {
 		if (!strncmp(line, "result=", 7)) snprintf(result, sizeof(result), "%.15s", line + 7);
 		else if (!strncmp(line, "nick=", 5)) snprintf(nick, sizeof(nick), "%.39s", line + 5);
 		else if (!strncmp(line, "time=", 5)) when = atol(line + 5);
+		else if (!strncmp(line, "answers=", 8)) snprintf(answers, sizeof(answers), "%s", line + 8);
 	}
 	fclose(f);
 	if (when < (long)launched) return NULL;
+	/* Several players answered (3-4 players): each, briefly. */
+	if (strchr(answers, ',')) {
+		size_t used = 0;
+		for (char* a = strtok(answers, ","); a && used < sizeof(msg); a = strtok(NULL, ",")) {
+			char* colon = strrchr(a, ':');
+			if (!colon) continue;
+			*colon = '\0';
+			const char* r = colon + 1;
+			const char* says = !strcmp(r, "accepted") ? "is in" : !strcmp(r, "declined") ? "declined"
+			                 : !strcmp(r, "missing") ? "has no game" : !strcmp(r, "busy") ? "is busy" : r;
+			int w = snprintf(msg + used, sizeof(msg) - used, "%s%.12s %s", used ? ", " : "", a, says);
+			if (w < 0 || (size_t)w >= sizeof(msg) - used) break;
+			used += (size_t)w;
+		}
+		return msg[0] ? msg : NULL;
+	}
 	const char* who = nick[0] ? nick : "The other player";
 	if (!strcmp(result, "accepted")) snprintf(msg, sizeof(msg), "%s accepted - waiting for them...", who);
 	else if (!strcmp(result, "declined")) snprintf(msg, sizeof(msg), "%s declined the invitation", who);

@@ -1,10 +1,11 @@
 /*
- * sessionlink - the session's own connection between the two devices. See
+ * sessionlink - the session's own connections between the devices. See
  * sessionlink.h and docs/analysis/session-link.md.
  *
  * One thread serves everything: the local socket (requests from the launcher,
- * invite.sh, the app) and the link's stream when one is attached. SL_attach
- * only hands the stream over and waits for the thread to give it back.
+ * invite.sh, the app) and every attached link's stream. A guest holds one link
+ * (to its host); a host holds one per guest, up to SL_MAX_LINKS. SL_attach
+ * only hands a stream over and waits for the thread to give it back.
  */
 #define _GNU_SOURCE
 #include "sessionlink.h"
@@ -14,6 +15,8 @@
 #include <errno.h>
 #include <stdarg.h>
 #include <fcntl.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -29,9 +32,29 @@
 #define INVITE_WAIT_MS 4000
 #define END_WAIT_MS    2000
 #define MAX_PENDING    8
+#define MAX_RELAYS     8
 #define FIELD          256
 
 enum { PEND_INVITE = 1, PEND_END };
+
+/* One peer: the host, on a guest; a guest, on the host. The record outlives
+ * its stream, so a guest that drops shows as lost (or left) and takes its
+ * record back when it links again under the same nickname. */
+typedef struct {
+	bool     used;
+	int      fd;                /* the stream, -1 while not linked */
+	bool     tcp;               /* a TCP stream (LAN): its own round trip */
+	bool     hello_sent;
+	bool     left;              /* the guest ended its session (LEFT) */
+	bool     acked_end;         /* ENDED heard for the pending END */
+	char     nick[32];
+	/* The peer's NPF_* bits from its HELLO's fifth field; a HELLO without
+	 * one is a build from before it (none). New messages on the link are
+	 * gated on these, as the shim's are (docs/compatibility.md). */
+	uint32_t features;
+	char     rbuf[4096];
+	size_t   rlen;
+} Link;
 
 static struct {
 	char state[512];
@@ -46,17 +69,8 @@ static struct {
 	volatile bool run;
 
 	int  sock;                 /* the local socket (SL_socketName) */
-	int  fd;                   /* the link's stream, -1 with none */
-	bool hello_sent;
 	bool ever;                 /* a link has been up this session */
-	bool peer_left;            /* the guest ended its session (LEFT) */
-	char peer_nick[32];
-	/* The peer's NPF_* bits from its HELLO's fifth field; a HELLO without
-	 * one is a build from before it (none). New messages on the link are
-	 * gated on these, as the shim's are (docs/compatibility.md). */
-	uint32_t peer_features;
-	char rbuf[4096];
-	size_t rlen;
+	Link link[SL_MAX_LINKS];
 
 	struct {
 		int kind;
@@ -65,11 +79,18 @@ static struct {
 		socklen_t fromlen;
 		double deadline;
 	} pend[MAX_PENDING];
+	/* Host: invitations a guest sent, passed on to the others; their answers
+	 * go back to that guest. */
+	struct { char nonce[24]; char origin[32]; } relay[MAX_RELAYS];
+	int  relay_next;
 	char seen[16][24];         /* invitations already acted on */
 	int  seen_next;
+	/* This device's last invitation and the answers to it so far. */
+	char my_nonce[24];
+	char answers[256];
 	double status_at;
-	char status_last[256];
-} sl = { .lock = PTHREAD_MUTEX_INITIALIZER, .cond = PTHREAD_COND_INITIALIZER, .sock = -1, .fd = -1 };
+	char status_last[1024];
+} sl = { .lock = PTHREAD_MUTEX_INITIALIZER, .cond = PTHREAD_COND_INITIALIZER, .sock = -1 };
 
 static void sl_log(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 static void sl_log(const char* fmt, ...) {
@@ -101,10 +122,20 @@ static bool write_all(int fd, const char* p, size_t n) {
 	return true;
 }
 
+static bool linked(const Link* k) { return k->used && k->fd >= 0; }
+
 /* Caller holds the lock. */
-static bool link_send(const char* line) {
-	if (sl.fd < 0) return false;
-	return write_all(sl.fd, line, strlen(line));
+static bool link_send(Link* k, const char* line) {
+	if (!linked(k)) return false;
+	return write_all(k->fd, line, strlen(line));
+}
+
+/* To every linked, named peer but `except` (a guest has one); how many took it. */
+static int send_all(const char* line, const Link* except) {
+	int n = 0;
+	for (int i = 0; i < SL_MAX_LINKS; i++)
+		if (&sl.link[i] != except && sl.link[i].nick[0] && link_send(&sl.link[i], line)) n++;
+	return n;
 }
 
 static void reply_to(const struct sockaddr_un* to, socklen_t tolen, const char* text) {
@@ -122,35 +153,90 @@ static void write_file(const char* name, const char* text) {
 	else remove(tmp);
 }
 
-/* Caller holds the lock. */
+/* Route and round trip of one link: ENet's for a stream from Inet_connect
+ * (one per process), the kernel's for a TCP one. */
+static void link_route(const Link* k, const char** route, unsigned* rtt) {
+	*route = "";
+	*rtt = 0;
+	if (!linked(k)) return;
+	if (k->tcp) {
+		struct tcp_info ti;
+		socklen_t tl = sizeof(ti);
+		*route = "lan";
+		if (getsockopt(k->fd, IPPROTO_TCP, TCP_INFO, &ti, &tl) == 0) *rtt = ti.tcpi_rtt / 1000;
+		return;
+	}
+	if (!Inet_linkInfo(rtt, route)) { *route = ""; *rtt = 0; }
+}
+
+static const char* link_state(const Link* k) {
+	return k->left ? "left" : linked(k) ? "connected" : "lost";
+}
+
+/* Caller holds the lock. The first fields describe the peer (a guest's host,
+ * or the host's first linked guest) as they always have; on the host,
+ * guest_* list every guest. */
 static void status_text(char* out, size_t n) {
-	unsigned rtt = 0;
+	const Link* first = NULL;
+	int known = 0;
+	bool any_up = false, all_left = false;
+	for (int i = 0; i < SL_MAX_LINKS; i++) {
+		const Link* k = &sl.link[i];
+		if (!k->used) continue;
+		if (!first || (linked(k) && !linked(first))) first = k;
+		if (!k->nick[0]) continue;
+		if (!known) all_left = true;
+		known++;
+		if (linked(k)) any_up = true;
+		if (!k->left) all_left = false;
+	}
 	const char* route = "";
-	bool up = sl.fd >= 0 && Inet_linkInfo(&rtt, &route);
-	snprintf(out, n, "link=%s\npeer_nick=%s\nroute=%s\nrtt_ms=%u\npeer_features=%x\n",
-	         sl.peer_left ? "left" : up ? "connected" : sl.ever ? "lost" : "waiting",
-	         sl.peer_nick, up ? route : "", up ? rtt : 0, up ? (unsigned)sl.peer_features : 0u);
+	unsigned rtt = 0;
+	if (first) link_route(first, &route, &rtt);
+	bool up = first && linked(first);
+	size_t w = (size_t)snprintf(out, n, "link=%s\npeer_nick=%s\nroute=%s\nrtt_ms=%u\npeer_features=%x\n",
+	         all_left ? "left" : any_up ? "connected" : sl.ever ? "lost" : "waiting",
+	         first ? first->nick : "", up ? route : "", up ? rtt : 0,
+	         up ? (unsigned)first->features : 0u);
+	if (!sl.host || w >= n) return;
+	w += (size_t)snprintf(out + w, n - w, "guest_count=%d\n", known);
+	int g = 0;
+	for (int i = 0; i < SL_MAX_LINKS && w < n; i++) {
+		const Link* k = &sl.link[i];
+		if (!k->used || !k->nick[0]) continue;
+		link_route(k, &route, &rtt);
+		w += (size_t)snprintf(out + w, n - w, "guest_%d_nick=%s\nguest_%d_link=%s\nguest_%d_route=%s\nguest_%d_rtt_ms=%u\n",
+		                      g, k->nick, g, link_state(k), g, route, g, rtt);
+		g++;
+	}
+}
+
+/* The text with every rtt_ms value blanked: what a rewrite is judged by. */
+static void without_rtt(const char* in, char* out, size_t n) {
+	size_t o = 0;
+	for (const char* p = in; *p && o + 1 < n; p++) {
+		out[o++] = *p;
+		if (*p == '=' && p - in >= 6 && !strncmp(p - 6, "rtt_ms", 6))
+			while (p[1] && p[1] != '\n') p++;
+	}
+	out[o] = '\0';
 }
 
 static void write_status(bool force) {
 	double t = now_ms();
 	if (!force && t < sl.status_at) return;
 	sl.status_at = t + 1000;
-	char text[256];
+	char text[1024];
 	status_text(text, sizeof(text));
 	if (!force && !strcmp(text, sl.status_last)) return;
-	/* Avoid rewriting link.status on the SD card every second when only rtt_ms
-	 * jitters: compare the non-RTT prefix and throttle RTT-only updates to 10s. */
+	/* Avoid rewriting link.status on the SD card every second when only the
+	 * round trips jitter: RTT-only changes are written every 10 s. */
 	static double rtt_write_at;
 	if (!force && sl.status_last[0]) {
-		const char* r1 = strstr(text, "rtt_ms=");
-		const char* r2 = strstr(sl.status_last, "rtt_ms=");
-		if (r1 && r2 && (size_t)(r1 - text) == (size_t)(r2 - sl.status_last) &&
-		    !memcmp(text, sl.status_last, (size_t)(r1 - text))) {
-			const char* e1 = strchr(r1, '\n');
-			const char* e2 = strchr(r2, '\n');
-			if (e1 && e2 && !strcmp(e1, e2) && t < rtt_write_at) return;
-		}
+		char a[1024], b[1024];
+		without_rtt(text, a, sizeof(a));
+		without_rtt(sl.status_last, b, sizeof(b));
+		if (!strcmp(a, b) && t < rtt_write_at) return;
 	}
 	rtt_write_at = t + 10000;
 	snprintf(sl.status_last, sizeof(sl.status_last), "%s", text);
@@ -187,6 +273,13 @@ static void pend_expire(void) {
 		}
 }
 
+/* The END the host sent is answered once every linked guest said ENDED. */
+static void end_check(void) {
+	for (int i = 0; i < SL_MAX_LINKS; i++)
+		if (linked(&sl.link[i]) && sl.link[i].nick[0] && !sl.link[i].acked_end) return;
+	pend_answer(PEND_END, NULL, "ENDED");
+}
+
 static int split(char* line, char* f[], int max) {
 	int n = 0;
 	for (char* p = line; n < max; ) {
@@ -199,81 +292,176 @@ static int split(char* line, char* f[], int max) {
 	return n;
 }
 
-static void detach(const char* why);
+static void detach(Link* k, const char* why);
 
-/* One line from the peer. Caller holds the lock. */
-static void peer_line(char* line) {
+/* An answer to this device's own invitation: the latest in nonce/result/
+ * nick/time, as before, and every answer so far in answers=. */
+static void note_answer(const char* nonce, const char* result, const char* nick) {
+	if (strcmp(sl.my_nonce, nonce)) {
+		snprintf(sl.my_nonce, sizeof(sl.my_nonce), "%s", nonce);
+		sl.answers[0] = '\0';
+	}
+	size_t used = strlen(sl.answers);
+	snprintf(sl.answers + used, sizeof(sl.answers) - used, "%s%s:%s", used ? "," : "", nick, result);
+	char text[512];
+	snprintf(text, sizeof(text), "nonce=%.23s\nresult=%.15s\nnick=%s\ntime=%ld\nanswers=%s\n",
+	         nonce, result, nick, (long)time(NULL), sl.answers);
+	write_file("invite-result", text);
+}
+
+static const char* relay_origin(const char* nonce) {
+	for (int i = 0; i < MAX_RELAYS; i++)
+		if (sl.relay[i].nonce[0] && !strcmp(sl.relay[i].nonce, nonce)) return sl.relay[i].origin;
+	return NULL;
+}
+
+static Link* link_by_nick(const char* nick) {
+	for (int i = 0; i < SL_MAX_LINKS; i++)
+		if (linked(&sl.link[i]) && !strcmp(sl.link[i].nick, nick)) return &sl.link[i];
+	return NULL;
+}
+
+/* Host: a guest named itself. If an earlier record of the same name is not
+ * linked, this is that guest again - the new stream takes the old record. */
+static Link* adopt_record(Link* k) {
+	for (int i = 0; i < SL_MAX_LINKS; i++) {
+		Link* o = &sl.link[i];
+		if (o == k || !o->used || linked(o) || strcmp(o->nick, k->nick)) continue;
+		o->fd = k->fd;
+		o->tcp = k->tcp;
+		o->hello_sent = k->hello_sent;
+		o->features = k->features;
+		o->left = false;
+		o->acked_end = false;
+		memcpy(o->rbuf, k->rbuf, k->rlen);
+		o->rlen = k->rlen;
+		memset(k, 0, sizeof(*k));
+		k->fd = -1;
+		sl_log("%s linked again\n", o->nick);
+		return o;
+	}
+	return k;
+}
+
+/* One line from a peer. Caller holds the lock. */
+static void peer_line(Link* k, char* line) {
 	char* f[8];
 	int n = split(line, f, 8);
 	if (!strcmp(f[0], "HELLO") && n >= 4) {
-		snprintf(sl.peer_nick, sizeof(sl.peer_nick), "%s", f[3]);
-		sl.peer_features = n >= 5 ? (uint32_t)strtoul(f[4], NULL, 16) : 0;
-		sl_log("peer %s (version %s, %s, features %08x)\n", f[3], f[1], f[2], sl.peer_features);
+		snprintf(k->nick, sizeof(k->nick), "%s", f[3]);
+		k->features = n >= 5 ? (uint32_t)strtoul(f[4], NULL, 16) : 0;
+		sl_log("peer %s (version %s, %s, features %08x)\n", f[3], f[1], f[2], k->features);
 		write_status(true);
 	} else if (!strcmp(f[0], "INVITE") && n >= 6) {
 		char got[64];
 		snprintf(got, sizeof(got), "GOT\t%.23s\n", f[1]);
-		link_send(got);
+		link_send(k, got);
 		if (strlen(f[1]) >= sizeof(sl.seen[0]) || strstr(f[3], "..")) return;
 		for (int i = 0; i < 16; i++) if (!strcmp(sl.seen[i], f[1])) return;
 		snprintf(sl.seen[sl.seen_next], sizeof(sl.seen[0]), "%s", f[1]);
 		sl.seen_next = (sl.seen_next + 1) % 16;
 		sl_log("invitation %s from %s: %s with %s\n", f[1], f[5], f[3], f[4]);
+		/* Host: a guest's invitation goes to the other guests too, and
+		 * their answers back to that guest. */
+		if (sl.host) {
+			snprintf(sl.relay[sl.relay_next].nonce, sizeof(sl.relay[0].nonce), "%s", f[1]);
+			snprintf(sl.relay[sl.relay_next].origin, sizeof(sl.relay[0].origin), "%s", k->nick);
+			sl.relay_next = (sl.relay_next + 1) % MAX_RELAYS;
+			char line2[1024];
+			int w = snprintf(line2, sizeof(line2), "INVITE\t%s\t%s\t%s\t%s\t%s\n", f[1], f[2], f[3], f[4], f[5]);
+			if (w > 0 && w < (int)sizeof(line2)) {
+				int sent = send_all(line2, k);
+				if (sent) sl_log("invitation %s passed on to %d other guest(s)\n", f[1], sent);
+			}
+		}
 		if (sl.h.invite) sl.h.invite(f[1], f[2], f[3], f[4], f[5]);
 	} else if (!strcmp(f[0], "GOT") && n >= 2) {
 		char text[64];
 		snprintf(text, sizeof(text), "GOT\t%.23s", f[1]);
 		pend_answer(PEND_INVITE, f[1], text);
 	} else if (!strcmp(f[0], "RESULT") && n >= 3) {
-		char text[256];
-		snprintf(text, sizeof(text), "nonce=%.23s\nresult=%.15s\nnick=%s\ntime=%ld\n",
-		         f[1], f[2], sl.peer_nick, (long)time(NULL));
-		write_file("invite-result", text);
-		sl_log("invitation %s: %s\n", f[1], f[2]);
+		/* Who answered: named in the fourth field (a host passing a guest's
+		 * answer on names that guest), else the peer that sent it. */
+		const char* who = n >= 4 && f[3][0] ? f[3] : k->nick;
+		const char* origin = sl.host ? relay_origin(f[1]) : NULL;
+		if (origin) {
+			Link* o = link_by_nick(origin);
+			char line2[128];
+			snprintf(line2, sizeof(line2), "RESULT\t%.23s\t%.15s\t%s\n", f[1], f[2], who);
+			if (o && o != k) link_send(o, line2);
+			sl_log("invitation %s: %s %s (passed on to %s)\n", f[1], who, f[2], origin);
+			return;
+		}
+		note_answer(f[1], f[2], who);
+		sl_log("invitation %s: %s %s\n", f[1], who, f[2]);
 	} else if (!strcmp(f[0], "END") && !sl.host) {
-		link_send("ENDED\n");
+		link_send(k, "ENDED\n");
 		sl_log("the host ended the session\n");
 		if (sl.h.end) sl.h.end();
 		/* Nothing more to say. Closing still delivers ENDED: the bridge
 		 * sends what the stream holds before it disconnects. */
-		detach("the session is over");
+		detach(k, "the session is over");
 	} else if (!strcmp(f[0], "LEFT") && sl.host) {
-		sl.peer_left = true;
-		sl_log("%s ended their session\n", sl.peer_nick[0] ? sl.peer_nick : "the guest");
+		k->left = true;
+		sl_log("%s ended their session\n", k->nick[0] ? k->nick : "a guest");
 		write_status(true);
 	} else if (!strcmp(f[0], "ENDED")) {
-		pend_answer(PEND_END, NULL, "ENDED");
+		k->acked_end = true;
+		end_check();
 	}
 }
 
 /* Caller holds the lock: the stream is finished with. */
-static void detach(const char* why) {
-	sl_log("link ends: %s\n", why);
-	close(sl.fd);
-	sl.fd = -1;
-	sl.rlen = 0;
-	pend_answer(PEND_INVITE, NULL, "NOLINK");
-	pend_answer(PEND_END, NULL, "NOLINK");
+static void detach(Link* k, const char* why) {
+	sl_log("link%s%s ends: %s\n", k->nick[0] ? " to " : "", k->nick, why);
+	if (k->fd >= 0) close(k->fd);
+	k->fd = -1;
+	k->rlen = 0;
+	/* A record never named holds nothing worth keeping. */
+	if (!k->nick[0]) k->used = false;
+	bool any = false;
+	for (int i = 0; i < SL_MAX_LINKS; i++) if (linked(&sl.link[i])) any = true;
+	if (!any) {
+		pend_answer(PEND_INVITE, NULL, "NOLINK");
+		pend_answer(PEND_END, NULL, "NOLINK");
+	} else {
+		end_check();
+	}
 	write_status(true);
 	pthread_cond_broadcast(&sl.cond);
 }
 
-static void read_link(void) {
-	ssize_t r = recv(sl.fd, sl.rbuf + sl.rlen, sizeof(sl.rbuf) - 1 - sl.rlen, MSG_DONTWAIT);
-	if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return;
-	if (r <= 0) { detach(r == 0 ? "the peer went away" : strerror(errno)); return; }
-	sl.rlen += (size_t)r;
-	sl.rbuf[sl.rlen] = '\0';
-	char* start = sl.rbuf;
-	for (char* nl; (nl = strchr(start, '\n')); start = nl + 1) {
+/* The whole lines in a link's buffer. A host's guest that names itself may
+ * move to its earlier record, and its lines with it. */
+static void drain_lines(Link* k) {
+	for (;;) {
+		char* nl = memchr(k->rbuf, '\n', k->rlen);
+		if (!nl) return;
 		*nl = '\0';
-		peer_line(start);
-		if (sl.fd < 0) return;
+		size_t used = (size_t)(nl + 1 - k->rbuf);
+		char line[sizeof(k->rbuf)];
+		memcpy(line, k->rbuf, used);
+		memmove(k->rbuf, nl + 1, k->rlen - used);
+		k->rlen -= used;
+		bool named = k->nick[0] != '\0';
+		peer_line(k, line);
+		if (!linked(k)) return;
+		if (!named && k->nick[0] && sl.host) {
+			Link* o = adopt_record(k);
+			if (o != k) { k = o; pthread_cond_broadcast(&sl.cond); }
+		}
 	}
-	size_t left = sl.rlen - (size_t)(start - sl.rbuf);
-	if (left == sizeof(sl.rbuf) - 1) { detach("a line too long"); return; }
-	memmove(sl.rbuf, start, left);
-	sl.rlen = left;
+}
+
+static void read_link(Link* k) {
+	ssize_t r = recv(k->fd, k->rbuf + k->rlen, sizeof(k->rbuf) - 1 - k->rlen, MSG_DONTWAIT);
+	if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return;
+	if (r <= 0) { detach(k, r == 0 ? "the peer went away" : strerror(errno)); return; }
+	k->rlen += (size_t)r;
+	drain_lines(k);
+	/* (drain_lines may have moved the stream to another record; this one's
+	 * buffer then is empty) */
+	if (linked(k) && k->rlen == sizeof(k->rbuf) - 1) detach(k, "a line too long");
 }
 
 static void make_nonce(char* out, size_t n) {
@@ -282,33 +470,48 @@ static void make_nonce(char* out, size_t n) {
 	snprintf(out, n, "%lx%05lx%x", (unsigned long)t.tv_sec, (unsigned long)t.tv_usec, (unsigned)getpid() & 0xfff);
 }
 
+static bool anyone_named(void) {
+	for (int i = 0; i < SL_MAX_LINKS; i++) if (linked(&sl.link[i]) && sl.link[i].nick[0]) return true;
+	return false;
+}
+
 /* One local request. Caller holds the lock. */
 static void local_request(char* req, const struct sockaddr_un* from, socklen_t fromlen) {
 	char* f[6];
 	int n = split(req, f, 6);
 	char line[1024];
 	if (!strcmp(f[0], "STATUS")) {
-		char text[256];
+		char text[1024];
 		status_text(text, sizeof(text));
 		reply_to(from, fromlen, text);
 	} else if (!strcmp(f[0], "INVITE") && n >= 4) {
-		if (sl.fd < 0 || !sl.peer_nick[0]) { reply_to(from, fromlen, "NOLINK"); return; }
+		if (!anyone_named()) { reply_to(from, fromlen, "NOLINK"); return; }
 		char nonce[24];
 		make_nonce(nonce, sizeof(nonce));
 		int w = snprintf(line, sizeof(line), "INVITE\t%s\t%s\t%s\t%s\t%s\n", nonce, f[1], f[2], f[3], sl.nick);
-		if (w <= 0 || w >= (int)sizeof(line) || !link_send(line)) { reply_to(from, fromlen, "NOLINK"); return; }
+		if (w <= 0 || w >= (int)sizeof(line) || !send_all(line, NULL)) { reply_to(from, fromlen, "NOLINK"); return; }
 		if (pend_add(PEND_INVITE, nonce, from, fromlen, INVITE_WAIT_MS) < 0) reply_to(from, fromlen, "TIMEOUT");
-		/* So the inviter's game shows this invitation's answer, not an older one. */
+		/* So the inviter's game shows this invitation's answers, not an older one's. */
+		snprintf(sl.my_nonce, sizeof(sl.my_nonce), "%s", nonce);
+		sl.answers[0] = '\0';
 		char path[600];
 		snprintf(path, sizeof(path), "%s/invite-result", sl.state);
 		remove(path);
 	} else if (!strcmp(f[0], "RESULT") && n >= 3) {
-		snprintf(line, sizeof(line), "RESULT\t%.23s\t%.15s\n", f[1], f[2]);
-		reply_to(from, fromlen, link_send(line) ? "OK" : "NOLINK");
+		/* This device's answer, to whoever sent the invitation: on a host,
+		 * the guest it came from; on a guest, the host (which passes an
+		 * answer to a relayed invitation on). */
+		snprintf(line, sizeof(line), "RESULT\t%.23s\t%.15s\t%s\n", f[1], f[2], sl.nick);
+		const char* origin = sl.host ? relay_origin(f[1]) : NULL;
+		Link* o = origin ? link_by_nick(origin) : NULL;
+		bool sent = o ? link_send(o, line) : send_all(line, NULL) > 0;
+		reply_to(from, fromlen, sent ? "OK" : "NOLINK");
 	} else if (!strcmp(f[0], "LEAVE")) {
-		reply_to(from, fromlen, !sl.host && link_send("LEFT\n") ? "OK" : "NOLINK");
+		reply_to(from, fromlen, !sl.host && send_all("LEFT\n", NULL) ? "OK" : "NOLINK");
 	} else if (!strcmp(f[0], "END")) {
-		if (!sl.host || !link_send("END\n")) { reply_to(from, fromlen, "NOLINK"); return; }
+		if (!sl.host) { reply_to(from, fromlen, "NOLINK"); return; }
+		for (int i = 0; i < SL_MAX_LINKS; i++) sl.link[i].acked_end = false;
+		if (!send_all("END\n", NULL)) { reply_to(from, fromlen, "NOLINK"); return; }
 		if (pend_add(PEND_END, "", from, fromlen, END_WAIT_MS) < 0) reply_to(from, fromlen, "TIMEOUT");
 	} else {
 		reply_to(from, fromlen, "BAD");
@@ -318,20 +521,28 @@ static void local_request(char* req, const struct sockaddr_un* from, socklen_t f
 static void* serve(void* arg) {
 	(void)arg;
 	while (sl.run) {
+		struct pollfd p[1 + SL_MAX_LINKS];
+		Link* who[1 + SL_MAX_LINKS];
+		int np = 1;
 		pthread_mutex_lock(&sl.lock);
-		int fd = sl.fd;
-		if (fd >= 0 && !sl.hello_sent) {
-			char hello[96];
-			snprintf(hello, sizeof(hello), "HELLO\t%d\t%s\t%s\t%x\n", SL_VERSION, sl.host ? "host" : "guest",
-			         sl.nick, (unsigned)NPF_LOCAL);
-			sl.hello_sent = true;
-			if (!link_send(hello)) { detach("could not greet the peer"); fd = -1; }
+		for (int i = 0; i < SL_MAX_LINKS; i++) {
+			Link* k = &sl.link[i];
+			if (!linked(k)) continue;
+			if (!k->hello_sent) {
+				char hello[96];
+				snprintf(hello, sizeof(hello), "HELLO\t%d\t%s\t%s\t%x\n", SL_VERSION, sl.host ? "host" : "guest",
+				         sl.nick, (unsigned)NPF_LOCAL);
+				k->hello_sent = true;
+				if (!link_send(k, hello)) { detach(k, "could not greet the peer"); continue; }
+			}
+			p[np] = (struct pollfd){ k->fd, POLLIN, 0 };
+			who[np++] = k;
 		}
 		write_status(false);
 		pthread_mutex_unlock(&sl.lock);
 
-		struct pollfd p[2] = { { sl.sock, POLLIN, 0 }, { fd, POLLIN, 0 } };
-		poll(p, fd >= 0 ? 2 : 1, 200);
+		p[0] = (struct pollfd){ sl.sock, POLLIN, 0 };
+		poll(p, (nfds_t)np, 200);
 
 		pthread_mutex_lock(&sl.lock);
 		if (p[0].revents & POLLIN) {
@@ -344,7 +555,13 @@ static void* serve(void* arg) {
 				local_request(req, &from, fromlen);
 			}
 		}
-		if (fd >= 0 && sl.fd == fd && (p[1].revents & (POLLIN | POLLHUP | POLLERR))) read_link();
+		for (int i = 1; i < np; i++) {
+			if (!(p[i].revents & (POLLIN | POLLHUP | POLLERR))) continue;
+			/* (an earlier line may have moved this stream to another record) */
+			Link* k = NULL;
+			for (int j = 0; j < SL_MAX_LINKS; j++) if (linked(&sl.link[j]) && sl.link[j].fd == p[i].fd) k = &sl.link[j];
+			if (k) read_link(k);
+		}
 		pend_expire();
 		pthread_mutex_unlock(&sl.lock);
 	}
@@ -357,8 +574,8 @@ bool SL_start(const char* state_dir, bool host, const char* nick, const SL_Handl
 	sl.host = host;
 	snprintf(sl.nick, sizeof(sl.nick), "%s", nick && *nick && clean(nick) ? nick : "Player");
 	if (handlers) sl.h = *handlers;
-	sl.ever = sl.peer_left = false;
-	sl.peer_nick[0] = '\0';
+	sl.ever = false;
+	for (int i = 0; i < SL_MAX_LINKS; i++) { memset(&sl.link[i], 0, sizeof(sl.link[i])); sl.link[i].fd = -1; }
 	sl.status_last[0] = '\0';
 
 	struct sockaddr_un a;
@@ -391,7 +608,7 @@ void SL_stop(void) {
 	sl.run = false;
 	pthread_join(sl.thread, NULL);
 	pthread_mutex_lock(&sl.lock);
-	if (sl.fd >= 0) detach("stopped");
+	for (int i = 0; i < SL_MAX_LINKS; i++) if (linked(&sl.link[i])) detach(&sl.link[i], "stopped");
 	pthread_cond_broadcast(&sl.cond);
 	pthread_mutex_unlock(&sl.lock);
 	close(sl.sock);
@@ -402,24 +619,60 @@ void SL_stop(void) {
 	sl.started = false;
 }
 
+static bool is_tcp(int fd) {
+	struct sockaddr_storage a;
+	socklen_t al = sizeof(a);
+	return getsockname(fd, (struct sockaddr*)&a, &al) == 0 && (a.ss_family == AF_INET || a.ss_family == AF_INET6);
+}
+
 void SL_attach(int fd) {
 	pthread_mutex_lock(&sl.lock);
 	if (!sl.started || !sl.run) { pthread_mutex_unlock(&sl.lock); close(fd); return; }
-	if (sl.fd >= 0) detach("replaced");
-	sl.fd = fd;
-	sl.rlen = 0;
-	sl.hello_sent = false;
-	sl.peer_features = 0;
+	/* A guest has one link: a new stream replaces it. A host takes one per
+	 * guest while it has room. */
+	Link* k = NULL;
+	if (!sl.host) {
+		k = &sl.link[0];
+		if (linked(k)) detach(k, "replaced");
+	} else {
+		for (int i = 0; i < SL_MAX_LINKS && !k; i++) if (!sl.link[i].used) k = &sl.link[i];
+		/* Full: a record whose guest left, then one that is lost, makes room. */
+		for (int i = 0; i < SL_MAX_LINKS && !k; i++) if (!linked(&sl.link[i]) && sl.link[i].left) k = &sl.link[i];
+		for (int i = 0; i < SL_MAX_LINKS && !k; i++) if (!linked(&sl.link[i])) k = &sl.link[i];
+		if (!k) {
+			sl_log("no room for another link (%d guests linked)\n", SL_MAX_LINKS);
+			pthread_mutex_unlock(&sl.lock);
+			close(fd);
+			return;
+		}
+	}
+	/* A guest's one record keeps its host's name and features across
+	 * reconnects; a host's new record is named by the guest's HELLO. */
+	bool keep = !sl.host && k->used;
+	char nick[32];
+	uint32_t features = k->features;
+	snprintf(nick, sizeof(nick), "%s", keep ? k->nick : "");
+	memset(k, 0, sizeof(*k));
+	k->used = true;
+	k->fd = fd;
+	k->tcp = is_tcp(fd);
+	if (keep) { snprintf(k->nick, sizeof(k->nick), "%s", nick); k->features = features; }
 	sl.ever = true;
-	sl.peer_left = false;
-	sl_log("link up\n");
-	while (sl.fd == fd && sl.run) pthread_cond_wait(&sl.cond, &sl.lock);
+	sl_log("link up (%s)\n", k->tcp ? "TCP" : "ENet");
+	/* Back when this stream is done with, whichever record holds it then. */
+	for (;;) {
+		bool held = false;
+		for (int i = 0; i < SL_MAX_LINKS; i++) if (sl.link[i].used && sl.link[i].fd == fd) held = true;
+		if (!held || !sl.run) break;
+		pthread_cond_wait(&sl.cond, &sl.lock);
+	}
 	pthread_mutex_unlock(&sl.lock);
 }
 
 bool SL_isConnected(void) {
 	pthread_mutex_lock(&sl.lock);
-	bool up = sl.started && sl.run && sl.fd >= 0;
+	bool up = false;
+	for (int i = 0; sl.started && sl.run && i < SL_MAX_LINKS; i++) if (linked(&sl.link[i])) up = true;
 	pthread_mutex_unlock(&sl.lock);
 	return up;
 }

@@ -1,37 +1,50 @@
 /*
- * sessionlink - one connection between the two devices for the whole of an
- * armed session (docs/analysis/session-link.md): who the other player is,
+ * sessionlink - the connections between the devices for the whole of an
+ * armed session (docs/analysis/session-link.md): who the other players are,
  * whether they are still there, game invitations and their answers, and the
- * end of the session.
+ * end of the session. A guest holds one link, to its host; the host one per
+ * guest (up to SL_MAX_LINKS: four players).
  *
- * The carrier is shim/inet.c: ENet over the sealed pipe for an internet
- * session, plain ENet (inet_plain=1) on LAN, ad hoc and the USB cable. The
- * daemon that holds it - the host's broker, the guest's agent - connects with
- * Inet_connect and hands the stream to SL_attach. Other processes on the
- * device reach the daemon through SL_request (an abstract unix datagram
- * socket named from the state directory).
+ * Carriers: on LAN, ad hoc and the USB cable, plain TCP to SL_LAN_PORT (any
+ * number of guests; a host also keeps plain ENet, inet_plain=1, on the same
+ * port number for a guest from before TCP, and a guest falls back to it
+ * against such a host); over the internet, ENet over the sealed pipe
+ * (shim/inet.c, one guest). The daemon that holds the links - the host's
+ * broker, the guest's agent - hands each connected stream to SL_attach.
+ * Other processes on the device reach the daemon through SL_request (an
+ * abstract unix datagram socket named from the state directory).
  *
  * Messages are lines, fields separated by tabs:
  *   HELLO  <version> <host|guest> <nickname>
  *   INVITE <nonce> <system> <rom under Roms/> <core> <nickname>
  *   GOT    <nonce>
- *   RESULT <nonce> accepted|declined|missing|busy
+ *   RESULT <nonce> accepted|declined|missing|busy [<nickname>]
+ *                                who answered: a host passing on a guest's
+ *                                answer names that guest (older builds send
+ *                                three fields, and the sender answered)
  *   END                          (host) the session is over
  *   ENDED                        (guest) heard
  *   LEFT                         (guest) it ended its own session
  *
  * Local requests (SL_request) and their answers:
  *   INVITE <system> <rom> <core>  -> GOT <nonce> | TIMEOUT | NOLINK
+ *                                    (to every peer; a host also passes a
+ *                                    guest's invitation on to its other
+ *                                    guests, and their answers back)
  *   RESULT <nonce> <result>       -> OK | NOLINK
- *   END                           -> ENDED | TIMEOUT | NOLINK   (host)
+ *   END                           -> ENDED | TIMEOUT | NOLINK   (host; ENDED once
+ *                                    every linked guest acknowledged)
  *   LEAVE                         -> OK | NOLINK                (guest: sends LEFT)
  *   STATUS                        -> the status file's text
  *
  * Files the daemon writes in the state directory, for the app and the shim:
  *   link.status     link=waiting|connected|lost|left, peer_nick, route=lan|direct|
- *                   relay, rtt_ms - rewritten every second
- *   invite-result   the answer to this device's last invitation: nonce,
- *                   result, nick, time (unix seconds)
+ *                   relay, rtt_ms - the peer (a host's first linked guest);
+ *                   on a host also guest_count and guest_N_nick/_link/_route/
+ *                   _rtt_ms for every guest - rewritten every second
+ *   invite-result   the answers to this device's last invitation: the latest
+ *                   as nonce, result, nick, time (unix seconds), and all of
+ *                   them as answers=Nick:result,...
  */
 #ifndef NETPLAY_SESSIONLINK_H
 #define NETPLAY_SESSIONLINK_H
@@ -42,7 +55,8 @@
 #include <sys/un.h>
 
 #define SL_VERSION     1
-#define SL_LAN_PORT    55442           /* UDP: the plain link on a LAN */
+#define SL_MAX_LINKS   3               /* a host's guests: four players */
+#define SL_LAN_PORT    55442           /* TCP and UDP (plain ENet): the link on a LAN */
 #define SL_LINK_MAGIC  "NETPLAY-LINK 1\n"   /* first bytes of a link (vs an arming exchange) */
 
 typedef struct {

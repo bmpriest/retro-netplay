@@ -113,6 +113,62 @@ for mode in plain sealed; do
 	PORT=$((PORT + 3))
 done
 
+# TCP, as on a LAN now: a host with three guests (four players).
+H=$OUT/tcp-host
+mkdir -p "$H"
+"$L" host tcp "$H" Ann $PORT 2> "$H.log" & hpid=$!
+until_ok 3 linked "$H" waiting
+gpids=""
+for g in Bea Cy Dee; do
+	mkdir -p "$OUT/tcp-$g"
+	"$L" guest tcp "$OUT/tcp-$g" $g $PORT 2> "$OUT/tcp-$g.log" & gpids="$gpids $!"
+done
+eval "set -- $gpids"; bea=$1 cy=$2 dee=$3
+until_ok 10 sh -c "[ \"\$(sed -n 's/^guest_count=//p' '$H/link.status')\" = 3 ]"
+[ "$(field "$H/link.status" guest_count)" = 3 ] &&
+	for g in 0 1 2; do [ "$(field "$H/link.status" guest_${g}_link)" = connected ] || exit 1; done &&
+	[ "$(field "$H/link.status" guest_0_route)" = lan ]
+say $? "tcp: the host lists three connected guests ($(sed -n 's/^guest_[0-9]_nick=//p' "$H/link.status" | tr '\n' ' '))"
+
+r=$("$L" request "$H" 'INVITE\tSFC\tSFC/Bomberman 2.zip\tsupafaust')
+nonce=$(printf '%s' "$r" | cut -f2)
+until_ok 3 sh -c "for g in Bea Cy Dee; do grep -q 'SFC/Bomberman 2.zip supafaust Ann\$' '$OUT'/tcp-\$g/invites 2>/dev/null || exit 1; done"
+say $? "tcp: the host's invitation reached all three guests (${r%%	*})"
+"$L" request "$OUT/tcp-Bea" "RESULT\\t$nonce\\taccepted" > /dev/null
+"$L" request "$OUT/tcp-Cy" "RESULT\\t$nonce\\tdeclined" > /dev/null
+"$L" request "$OUT/tcp-Dee" "RESULT\\t$nonce\\tmissing" > /dev/null
+until_ok 3 sh -c "grep -q '^answers=.*Bea:accepted' '$H/invite-result' && grep -q 'Cy:declined' '$H/invite-result' && grep -q 'Dee:missing' '$H/invite-result'"
+say $? "tcp: the host has all three answers ($(field "$H/invite-result" answers))"
+
+r=$("$L" request "$OUT/tcp-Bea" 'INVITE\tGBA\tGBA/Kart.zip\tgpsp')
+gnonce=$(printf '%s' "$r" | cut -f2)
+until_ok 3 sh -c "grep -q 'GBA/Kart.zip gpsp Bea\$' '$H/invites' && grep -q 'GBA/Kart.zip gpsp Bea\$' '$OUT/tcp-Cy/invites' && grep -q 'GBA/Kart.zip gpsp Bea\$' '$OUT/tcp-Dee/invites'"
+say $? "tcp: a guest's invitation reached the host and both other guests"
+"$L" request "$OUT/tcp-Cy" "RESULT\\t$gnonce\\taccepted" > /dev/null
+"$L" request "$H" "RESULT\\t$gnonce\\tbusy" > /dev/null
+until_ok 3 sh -c "grep -q 'Cy:accepted' '$OUT/tcp-Bea/invite-result' && grep -q 'Ann:busy' '$OUT/tcp-Bea/invite-result'"
+say $? "tcp: and the answers came back to it by name ($(field "$OUT/tcp-Bea/invite-result" answers))"
+
+kill -9 $cy; wait $cy 2>/dev/null
+until_ok 5 sh -c "grep -q '^guest_[0-9]_link=lost' '$H/link.status'"
+say $? "tcp: a guest that vanished is shown as lost, the others still connected"
+"$L" guest tcp "$OUT/tcp-Cy" Cy $PORT 2>> "$OUT/tcp-Cy.log" & cy=$!
+until_ok 10 sh -c "! grep -q '^guest_[0-9]_link=lost' '$H/link.status'"
+[ $? -eq 0 ] && [ "$(field "$H/link.status" guest_count)" = 3 ]
+say $? "tcp: it links again into its own place (still three guests)"
+mkdir -p "$OUT/tcp-Eve"
+"$L" guest tcp "$OUT/tcp-Eve" Eve $PORT 2> "$OUT/tcp-Eve.log" & eve=$!
+sleep 2
+grep -q "no room for another link" "$H.log" && [ "$(field "$H/link.status" guest_count)" = 3 ]
+say $? "tcp: a fourth guest finds no room"
+kill $eve 2>/dev/null; wait $eve 2>/dev/null
+
+r=$("$L" request "$H" END)
+until_ok 3 sh -c "for g in Bea Cy Dee; do test -f '$OUT'/tcp-\$g/ended || exit 1; done"
+[ $? -eq 0 ] && [ "$r" = ENDED ]
+say $? "tcp: the host's end reached all three and they all acknowledged (${r:-no answer})"
+kill $hpid $bea $cy $dee 2>/dev/null; wait 2>/dev/null
+
 if [ "$fail" -ne 0 ]; then
 	for f in "$OUT"/*.log; do echo "--- $f"; tail -n 25 "$f"; done
 fi
