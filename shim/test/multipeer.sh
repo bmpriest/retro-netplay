@@ -160,6 +160,35 @@ forbid "$OUT/hl.log"  "core:np_recv from=1 .*data=P1-" "host did NOT receive pac
 forbid "$OUT/gl2.log" "core:np_recv from=2 .*data=P2-" "guest 2 did NOT receive its own broadcast echo"
 
 echo
+echo "== 3-player views: each device shows its own console, by slot"
+three() { # <port> <core name> <tag> [env...]
+	local port="$1" name="$2" tag="$3"; shift 3
+	printf 'role=host\nport=%d\nplayers=3\ninput_delay=4\n' "$port" > "$OUT/$tag-h.sess"
+	printf 'role=client\npeer=127.0.0.1\nport=%d\nplayers=3\ninput_delay=4\n' "$port" > "$OUT/$tag-c.sess"
+	env "$@" FAKE_MULTI_PORTS=3 FAKE_CORE_NAME="$name" HARNESS_EXPECT_CORE_NAME="$name" \
+		NETPLAY_REAL_CORE="$OUT/fake_libretro.so" NETPLAY_SESSION="$OUT/$tag-h.sess" \
+		"$OUT/harness" "$SHIM" 200 5 > "$OUT/$tag-h.log" 2>&1 &
+	local ph=$!
+	sleep 0.1
+	env "$@" FAKE_MULTI_PORTS=3 FAKE_CORE_NAME="$name" HARNESS_EXPECT_CORE_NAME="$name" \
+		NETPLAY_REAL_CORE="$OUT/fake_libretro.so" NETPLAY_SESSION="$OUT/$tag-c.sess" \
+		"$OUT/harness" "$SHIM" 200 5 > "$OUT/$tag-g1.log" 2>&1 &
+	local p1=$!
+	sleep 0.3
+	env "$@" FAKE_MULTI_PORTS=3 FAKE_CORE_NAME="$name" HARNESS_EXPECT_CORE_NAME="$name" \
+		NETPLAY_REAL_CORE="$OUT/fake_libretro.so" NETPLAY_SESSION="$OUT/$tag-c.sess" \
+		"$OUT/harness" "$SHIM" 200 5 > "$OUT/$tag-g2.log" 2>&1 &
+	local p2=$!
+	wait "$ph" "$p1" "$p2" || true
+}
+three 55606 armGBA arm NETPLAY_ARMGBA_LINK_MODE=together
+expect "$OUT/arm-h.log"  "armGBA Together: this device shows and plays player 1" "armGBA Together host plays player 1"
+expect "$OUT/arm-g1.log" "armGBA Together: this device shows and plays player 2" "first guest plays player 2"
+expect "$OUT/arm-g2.log" "armGBA Together: this device shows and plays player 3" "second guest plays player 3 (its assigned slot)"
+three 55607 "Beetle WonderSwan Dual" ws
+expect "$OUT/ws-g2.log" "has 2 consoles and this device is player 3" "a 2-console core says the third player has no console"
+
+echo
 echo "== legacy (2-player-only) peer rejected on 3-player host"
 PORT=55605
 printf 'role=host\nport=%d\nplayers=3\nmode=link\n' "$PORT" > "$OUT/hleg.sess"

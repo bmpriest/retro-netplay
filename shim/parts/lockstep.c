@@ -156,14 +156,12 @@ static void pace_session_frames(void) {
 }
 
 static void netplay_handshake(void) {
-	if (!NetLink_allPeersConnected() || !rom_hash_ready) return;
-	if (!NetLink_idAssigned()) return;
+	if (!roster_ready() || !rom_hash_ready) return;
 	uint32_t generation = NetLink_connectionGeneration();
 	if (generation != connection_generation) {
 		connection_generation = generation;
 		connection_identity_sent = connection_identity_checked = 0;
-		identity_checked_mask = 0;
-		active_players = NetLink_maxPlayers();
+		roster_begin_connection();
 		connection_sync_pending = 1;
 		netplay_synced = 0;
 		recovery_failed = 0;
@@ -176,18 +174,17 @@ static void netplay_handshake(void) {
 		               ? RECOVERY_CLIENT_WAIT_BEGIN : RECOVERY_IDLE;
 		NetLink_resetSync();
 		shim_log("connection %u requires an authoritative sync (%u players)\n",
-		         generation, active_players);
+		         generation, roster.players);
 	}
 	/* A failed barrier stays failed until the next connection; retrying it
 	 * every frame only repeats the same failure. */
 	if (recovery_failed) return;
 
-	bool is_host = (NetLink_getRole() == NETLINK_ROLE_HOST);
-	unsigned max_p = NetLink_maxPlayers();
+	bool is_host = roster_is_host();
 	/* For 3-4 players, host checks all guests' identities first so it can
 	 * adopt the worst-case input_delay and broadcast the final agreed delay
 	 * to every guest. For 2 players, both sides send immediately (unchanged). */
-	bool host_waits_identities = is_host && max_p > 2;
+	bool host_waits_identities = is_host && roster.players > 2;
 
 	if (!connection_identity_sent && (!host_waits_identities || connection_identity_checked)) {
 		if (!NetLink_peerFeaturesKnown()) return;
@@ -201,7 +198,7 @@ static void netplay_handshake(void) {
 		memset(&mine, 0, sizeof(mine));
 		memcpy(mine.rom_sha256, rom_sha256, 32);
 		mine.mode = 1;
-		if (max_p == 2) {
+		if (roster_allows(2)) {
 			rb_consider_offer();
 			rb_delay_from_link();
 			if (rb_offer && !rb_final && rb_peer_reads_offer())
@@ -225,7 +222,7 @@ static void netplay_handshake(void) {
 	}
 
 	if (!connection_identity_checked) {
-		if (host_waits_identities && !input_delay_pinned && !identity_checked_mask) {
+		if (host_waits_identities && !input_delay_pinned && !roster.identities) {
 			if (!NetLink_peerFeaturesKnown() || !rtt_settled(&recovery_started)) return;
 			input_delay = input_delay_floor;
 			delay_changed_at.tv_sec = delay_changed_at.tv_usec = 0;
@@ -238,12 +235,10 @@ static void netplay_handshake(void) {
 				recovery_fail("Peer game or core is incompatible. Exit the game.");
 				return;
 			}
-			identity_checked_mask |= (1u << from_id);
+			roster_note_identity(from_id);
 		}
-		unsigned need_mask = is_host ? (((1u << max_p) - 1u) & ~1u) : 1u;
-		if ((identity_checked_mask & need_mask) != need_mask) return;
+		if (!roster_identities_complete()) return;
 		connection_identity_checked = 1;
-		active_players = max_p;
 		recovery_clock_start();
 		analog_on = NetLink_featureAgreed(NPF_ANALOG);
 		shim_log("analog sticks %s\n", analog_on
@@ -1148,12 +1143,10 @@ static void divergence_host_acks(void) {
 	uint16_t from_id;
 	uint32_t frame, hash;
 	bool matched;
-	unsigned need_mask = ((1u << NetLink_maxPlayers()) - 1u) & ~1u;
 	while (NetLink_takeCheckpointAckFrom(&from_id, &frame, &hash, &matched)) {
 		if (matched && checkpoint_candidate &&
 		    frame == checkpoint_candidate_frame && hash == checkpoint_candidate_hash) {
-			checkpoint_ack_mask |= (1u << from_id);
-			if ((checkpoint_ack_mask & need_mask) == need_mask)
+			if (roster_note_checkpoint_ack(from_id))
 				promote_checkpoint();
 		} else if (!matched) {
 			shim_log("guest %u rejected checkpoint at frame %u\n", from_id, frame);

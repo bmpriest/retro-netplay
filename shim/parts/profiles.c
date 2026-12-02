@@ -212,8 +212,7 @@ static void profile_local_view(void) {
 	if (!p || !p->view[0].key) return;
 	/* armGBA runs Together only when the session agreed it (else Separate). */
 	if (contains_ci(p->label, "armgba") && !armgba_together) return;
-	unsigned slot = NetLink_localClientId();
-	if (slot >= NETLINK_MAX_PLAYERS) slot = 0;
+	unsigned slot = roster_slot();
 	if (p->consoles && slot >= p->consoles) {
 		shim_log("%s: this core has %u consoles and this device is player %u; showing console 1\n",
 		         p->label, p->consoles, slot + 1);
@@ -223,6 +222,8 @@ static void profile_local_view(void) {
 		set_option_override(p->view[i].key, p->view[i].slot[slot]);
 	for (size_t i = 0; i < sizeof(p->forced) / sizeof(p->forced[0]) && p->forced[i].key; i++)
 		set_option_override(p->forced[i].key, p->forced[i].value);
+	/* The count as the session has it (the roster takes it again at the
+	 * handshake, which comes after load). */
 	unsigned players = NetLink_maxPlayers();
 	if (p->players && players > 2) {
 		static const char* const counts[NETLINK_MAX_PLAYERS + 1] = { "2", "2", "2", "3", "4" };

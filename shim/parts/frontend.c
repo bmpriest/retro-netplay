@@ -237,7 +237,7 @@ static int16_t shim_input_state(unsigned port, unsigned device, unsigned index, 
 		return (buttons >> id) & 1;
 	}
 	// Shared-screen netplay drives all active player ports from the synced buffers.
-	if (netplay_mode && netplay_synced && device == RETRO_DEVICE_JOYPAD && index == 0 && port < active_players) {
+	if (netplay_mode && netplay_synced && device == RETRO_DEVICE_JOYPAD && index == 0 && port < roster.players) {
 		uint32_t b = frame_buttons[port];
 		if (id == RETRO_DEVICE_ID_JOYPAD_MASK) return (int16_t)b;
 		return (b >> id) & 1;
@@ -252,7 +252,7 @@ static int16_t shim_input_state(unsigned port, unsigned device, unsigned index, 
 	 * sides is the same on both sides. */
 	/* The sticks themselves, when the session carries them (NPF_ANALOG):
 	 * each player's from the synced input, the same on all devices. */
-	if (netplay_mode && netplay_synced && !dual_link_mode && port < active_players &&
+	if (netplay_mode && netplay_synced && !dual_link_mode && port < roster.players &&
 	    (device & RETRO_DEVICE_MASK) == RETRO_DEVICE_ANALOG &&
 	    index <= RETRO_DEVICE_INDEX_ANALOG_RIGHT && id <= RETRO_DEVICE_ID_ANALOG_Y) {
 		int16_t v = analog_axis(frame_analog[port], index, id);

@@ -358,7 +358,6 @@ static int rb_dual;
 static uint32_t* rb_fp = &netplay_frame;
 #define RB_NOW (*rb_fp)
 static uint32_t frame_buttons[NETLINK_MAX_PLAYERS]; // [0] = host, [1..3] = guests
-static unsigned active_players = 2;    // cached max_players for hot-path shim_input_state
 static uint32_t local_inputs[256];     // our own, kept for the delay window
 /* The analog sticks, beside the buttons, when both sides have NPF_ANALOG:
  * one byte per axis - left X, left Y, right X, right Y - each the frontend's
@@ -475,7 +474,6 @@ static struct timeval recovery_started;
 static uint32_t connection_generation;
 static int connection_identity_sent;
 static int connection_identity_checked;
-static unsigned identity_checked_mask;
 static int connection_sync_pending;
 static int netplay_ever_synced;
 static int solo_mode;
@@ -505,7 +503,6 @@ static void* checkpoint_candidate;
 static size_t checkpoint_candidate_len;
 static uint32_t checkpoint_candidate_frame;
 static uint32_t checkpoint_candidate_hash;
-static unsigned checkpoint_ack_mask;
 
 #define HASH_HISTORY 8
 typedef struct {
@@ -551,6 +548,7 @@ static bool note_input_stall(void) {
 /* The shim is one compilation unit: these parts are included in this
  * order (each may use what an earlier one declares). See parts/README. */
 #include "parts/session.c"
+#include "parts/roster.c"
 #include "parts/profiles.c"
 #include "parts/agree.c"
 #include "parts/core.c"
@@ -751,8 +749,8 @@ void retro_run(void) {
 			rb_note_lockstep_ran(netplay_frame, stall_run);
 		stall_run = 0;
 
-		unsigned me = NetLink_localClientId();
-		for (unsigned p = 0; p < active_players && p < NETLINK_MAX_PLAYERS; p++) {
+		unsigned me = roster_slot();
+		for (unsigned p = 0; p < roster.players; p++) {
 			frame_buttons[p] = (p == me) ? mine : remote_buttons[p];
 			frame_analog[p]  = analog_on ? ((p == me) ? mine_analog : remote_analog[p]) : 0;
 		}

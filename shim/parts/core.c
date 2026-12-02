@@ -181,6 +181,13 @@ static void ensure_loaded(void) {
 			(core_is_mgba() && session_instanced_core(session, "mgba"));
 		bool dual_requested = !netplay_mode && dual_core_enabled &&
 		                      !(dual_disabled && dual_disabled[0] == '1');
+		/* The paired core holds exactly two consoles: three or four players
+		 * take the cable over the network instead. */
+		if (dual_requested && NetLink_maxPlayers() > 2) {
+			shim_log("paired core holds two consoles; %u players use the network link\n",
+			         NetLink_maxPlayers());
+			dual_requested = false;
+		}
 		dual_link_mode = dual_requested && core_has_dual_contract();
 		if (dual_link_mode) {
 			dual_local_console = NetLink_getRole() == NETLINK_ROLE_HOST

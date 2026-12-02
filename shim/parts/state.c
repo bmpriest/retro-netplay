@@ -319,7 +319,7 @@ static void set_checkpoint_candidate(void* data, size_t len, uint32_t frame, uin
 	checkpoint_candidate_len = len;
 	checkpoint_candidate_frame = frame;
 	checkpoint_candidate_hash = hash;
-	checkpoint_ack_mask = 0;
+	roster_checkpoint_reset();
 }
 
 /* A confirmed checkpoint is written off the emulation thread. Hashing and
