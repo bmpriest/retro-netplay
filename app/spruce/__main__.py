@@ -1200,7 +1200,7 @@ def session_lines(status: dict[str, str]) -> tuple[list[str], list[tuple[str, bo
     elif not host and status.get("peer_nick"):
         right += [(f"P1  {status['peer_nick']}", True), ("P2  (you)", True)]
     if host and len(players) <= 1:
-        right.append(("Waiting for players...", False))
+        right.append(("Waiting for a guest" if room else "Waiting for players...", False))
     return left, right
 
 
@@ -1279,7 +1279,7 @@ def session_screen() -> bool:
                 y += step
                 # An internet room's password, under its number, until the
                 # guest is in: two rows of four button badges.
-                if i == 0 and waiting_code:
+                if i == 1 and waiting_code:
                     from . import glyphs
                     Display.render_text("Password", rx, y + 4, Theme.text_color(small), small)
                     y += step + 4
