@@ -115,7 +115,7 @@ static void guest_options_before_load(void) {
 	while (elapsed_ms(&since) < HOST_OPTIONS_WAIT_MS) {
 		if (!got_opts && guest_options_service() >= 0) got_opts = true;
 		if (got_opts && NetLink_idAssigned()) {
-			if (armgba_together) armgba_together_local_view();
+			if (netplay_mode) profile_local_view();
 			shim_log("loading the game with the host's core options (%ldms wait)\n",
 			         elapsed_ms(&since));
 			return;

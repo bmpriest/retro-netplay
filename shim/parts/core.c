@@ -143,10 +143,8 @@ static void ensure_loaded(void) {
 			ra_apply_peer_options();
 		} else {
 			force_builtin_firmware();
-			if (armgba_session && netplay_mode) armgba_together_local_view();
-			if (netplay_mode && core_is_gearsystem()) gearsystem_link_local_view();
-			const char* hlc = netplay_mode ? hlc_dual_prefix() : NULL;
-			if (hlc) hlc_dual_local_view(hlc);
+			if (armgba_session && netplay_mode) armgba_together = 1;
+			if (netplay_mode) profile_local_view();
 		}
 
 		struct retro_system_info info;

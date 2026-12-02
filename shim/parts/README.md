@@ -14,7 +14,7 @@ and give each area its own header so they compile separately.
 |---|---|---|
 | (head) | `../shim.c` | includes, the wrapped `Core`, session-wide state, logging, input-stall counters |
 | 1 | `session.c` | CPU pinning, notices, option overrides, built-in firmware, stale session files, session id and mode |
-| 2 | `profiles.c` | which core this is and its per-core rules: link cores, armGBA modes, Gearsystem / handheld-link-cores dual views |
+| 2 | `profiles.c` | which core this is: `CORE_PROFILES`, one row per core (link path, the console each player slot shows, options forced alike, player count), and armGBA's link mode |
 | 3 | `agree.c` | what both sides settle before play: instanced-core contract, required options, input delay from RTT (also `rb_read_session`, `find_option_override`) |
 | 4 | `core.c` | loading the real core, the netpacket bridge, the environment callback |
 | 5 | `paired_core.c` | paired core options and the shadow (two-copy) pair |

@@ -17,34 +17,6 @@ static int contains_ci(const char* hay, const char* needle) {
 	return 0;
 }
 
-// Cores that emulate a real cable carry their own serial/RFU traffic over the
-// netpacket interface, so they get the link path; everything else gets
-// shared-screen netplay, which needs only serialize/unserialize and therefore
-// works for any core.
-//
-// Matched on library_name rather than the file name: the pak stages cores under
-// cores/override/<platform>/, and the name the core reports is the thing that
-// actually identifies it.
-static int core_wants_link(void) {
-	static const char* LINK_CORES[] = { "gambatte", "gpsp", "mgba dual" };
-
-	struct retro_system_info info;
-	memset(&info, 0, sizeof(info));
-	core.get_system_info(&info);
-	if (!info.library_name) return 0;
-
-	for (size_t i = 0; i < sizeof(LINK_CORES) / sizeof(LINK_CORES[0]); i++) {
-		if (contains_ci(info.library_name, LINK_CORES[i])) return 1;
-	}
-	/* RACE (Neo Geo Pocket): its Ninoh-FOX dual-link build runs both
-	 * consoles on each device and sends only buttons over netpacket, like
-	 * gpSP Plus. Whole name only: "race" is inside too many words. A RACE
-	 * without the dual link has no netpacket interface and plays alone
-	 * here, so it is left to the session to pick shared screen for it. */
-	if (!strcmp(info.library_name, "RACE")) return 1;
-	return 0;
-}
-
 static int core_is_gambatte(void) {
 	struct retro_system_info info;
 	memset(&info, 0, sizeof(info));
@@ -124,81 +96,138 @@ static const char* armgba_link_mode(const char* session_path) {
 	return "separate";
 }
 
-/* armGBA Together runs every console on every device; the client index
- * (GET_NETPLAY_CLIENT_INDEX: host 0, guest 1) tells it which is this
- * device's. Show only that console, and keep it that way: R2 and L2 change
- * the layout mid-game, so they never leave this device (GBA and Game Boy
- * have no such buttons), and the controller-switch combo is off on both.
- * Screens are this device's own business - nothing here is host-decided -
- * but the switch combo moves inputs between consoles, so both run it off. */
-static int armgba_session;
-static int armgba_together;
-static void armgba_together_local_view(void) {
-	armgba_together = 1;
-	static const char* const screens[NETLINK_MAX_PLAYERS] = {
-		"player 1", "player 2", "player 3", "player 4"
-	};
-	unsigned slot = NetLink_localClientId();
-	if (slot >= NETLINK_MAX_PLAYERS) slot = 0;
-	const char* screen = screens[slot];
-	set_option_override("armgba_link_screens", screen);
-	if (NetLink_maxPlayers() > 2) {
-		static const char* const counts[NETLINK_MAX_PLAYERS + 1] = { "2", "2", "2", "3", "4" };
-		set_option_override("armgba_link_players", counts[NetLink_maxPlayers()]);
-	}
-	set_option_override("armgba_r2_follows", "auto");
-	set_option_override("armgba_switch_controller", "off");
-	shim_log("armGBA Together: this device shows and plays %s only; L2/R2 layout "
-	         "changes and controller switching are off\n", screen);
-}
+/* ---------------------------------------------------------------------------
+ * Per-core profiles
+ *
+ * What the shim does differently for particular cores, as data: one row per
+ * core, matched on the library_name it reports (the pak stages cores under
+ * other file names, so the name is what identifies one).
+ *
+ *   link     the core carries its own cable over the netpacket interface, so
+ *            it takes the link path; every other core gets shared screen,
+ *            which needs only serialize/unserialize and works for any core.
+ *            A session line mode=link / mode=netplay overrides it; armGBA's
+ *            path follows its agreed link mode instead (armgba_link_mode).
+ *   view     cores that run every console in one core (Gearsystem's
+ *            Gear-to-Gear, armGBA Together, handheld-link-cores' WS/NGP
+ *            Dual): on shared screen all devices run all consoles in
+ *            lockstep and differ only in which one they show, hear and
+ *            play. One value per player slot (host 0, guests 1-3); applied
+ *            at load and again once the host has assigned this device its
+ *            slot (3-4 players).
+ *   forced   options every device of a session runs alike.
+ *   players  an option told the player count when there are more than two.
+ * ------------------------------------------------------------------------- */
 
-static int core_is_gearsystem(void) {
-	struct retro_system_info info;
-	memset(&info, 0, sizeof(info));
-	core.get_system_info(&info);
-	return info.library_name && contains_ci(info.library_name, "gearsystem");
-}
+typedef struct { const char* key; const char* slot[NETLINK_MAX_PLAYERS]; } ProfileView;
+typedef struct { const char* key; const char* value; } ProfileForced;
 
-/* Gear-to-Gear. Gearsystem 3.9.20+ runs two Game Gears and the cable between
- * them inside one core: pad 1 plays console 1, pad 2 console 2, and one state
- * holds both. So a shared-screen session already carries a real link game -
- * both devices run both consoles in lockstep - and all that differs per
- * device is which console it shows and hears: the host console 1, the guest
- * console 2. The link switch itself is the same on both (the core only links
- * native Game Gear games; a Master System game runs as one console). Older
- * Gearsystems have none of these options and never ask. */
-static void gearsystem_link_local_view(void) {
-	const char* screen = NetLink_getRole() == NETLINK_ROLE_CLIENT ? "Screen 2" : "Screen 1";
-	set_option_override("gearsystem_link_enable", "Enabled");
-	set_option_override("gearsystem_link_screen", screen);
-	set_option_override("gearsystem_link_audio", screen);
-	set_option_override("gearsystem_link_switch", "Disabled");
-	shim_log("Gearsystem Gear-to-Gear: both consoles run here; this device shows and hears %s\n",
-	         screen);
-}
+typedef struct {
+	const char*   label;      /* for the log */
+	const char*   exact;      /* library_name equals this, or */
+	const char*   contains;   /* library_name contains this (any case) */
+	int           link;       /* takes the link path */
+	unsigned      consoles;   /* consoles in one core, for views */
+	ProfileView   view[2];
+	ProfileForced forced[3];
+	const char*   players;
+	const char*   note;       /* appended to the view's log line */
+} CoreProfile;
 
-/* Squirbie's handheld-link-cores dual cores (Beetle WonderSwan Dual, Beetle
- * NeoPop Dual): like Gearsystem's, two consoles and the cable in one core, pad
- * 1 on console 1P and pad 2 on 2P, so shared screen carries the link game and
- * only the console shown and heard differs: host 1P, guest 2P. The link is
- * forced on: a device with it off runs one console and a different game. */
-static const char* hlc_dual_prefix(void) {
+static const CoreProfile CORE_PROFILES[] = {
+	/* Game Boy Link over netpacket (our Gambatte, and gambatte-dual). */
+	{ "Gambatte", NULL, "gambatte", 1 },
+	/* GBA link cable and RFU (gpSP, and Ninoh-FOX gpSP Plus's dual cable). */
+	{ "gpSP", NULL, "gpsp", 1 },
+	/* Our paired mGBA (its dual ABI). handheld-link-cores' "mGBA Dual" is a
+	 * shared-screen core and needs mode=netplay in the session. */
+	{ "mGBA Dual", NULL, "mgba dual", 1 },
+	/* RACE (Neo Geo Pocket): Ninoh-FOX's dual-link build runs both consoles
+	 * on each device and sends only buttons over netpacket, like gpSP Plus.
+	 * Whole name only: "race" is inside too many words. A stock RACE has no
+	 * netpacket interface and so plays alone on this path. */
+	{ "RACE", "RACE", NULL, 1 },
+	/* Gearsystem 3.9.20+: two Game Gears and the cable in one core, pad 1 on
+	 * console 1 and pad 2 on console 2. The link switch is the same on all
+	 * (the core links only native Game Gear games). Older Gearsystems have
+	 * none of these options and never ask. */
+	{ "Gearsystem Gear-to-Gear", NULL, "gearsystem", 0, 2,
+	  { { "gearsystem_link_screen", { "Screen 1", "Screen 2" } },
+	    { "gearsystem_link_audio",  { "Screen 1", "Screen 2" } } },
+	  { { "gearsystem_link_enable", "Enabled" }, { "gearsystem_link_switch", "Disabled" } } },
+	/* handheld-link-cores (Squirbie): two consoles and the cable in one core,
+	 * pad 1 on 1P and pad 2 on 2P. The link is forced on: a device with it
+	 * off runs one console, a different game. */
+	{ "Beetle WonderSwan Dual", "Beetle WonderSwan Dual", NULL, 0, 2,
+	  { { "wswan_dual_screen", { "1P", "2P" } } },
+	  { { "wswan_dual_link", "on" } } },
+	{ "Beetle NeoPop Dual", "Beetle NeoPop Dual", NULL, 0, 2,
+	  { { "ngp_dual_screen", { "1P", "2P" } } },
+	  { { "ngp_dual_link", "on" } } },
+	/* armGBA Together (the view applies only when the session runs it shared
+	 * screen): every console on every device; GET_NETPLAY_CLIENT_INDEX tells
+	 * it which is this device's. R2 and L2 change the layout mid-game, so they
+	 * never leave this device (armgba_together masks them; GBA and Game Boy
+	 * have no such buttons), and the controller-switch combo, which moves
+	 * inputs between consoles, is off on all. */
+	{ "armGBA Together", NULL, "armgba", 0, 4,
+	  { { "armgba_link_screens", { "player 1", "player 2", "player 3", "player 4" } } },
+	  { { "armgba_r2_follows", "auto" }, { "armgba_switch_controller", "off" } },
+	  "armgba_link_players", " only; L2/R2 layout changes and controller switching are off" },
+};
+
+static const CoreProfile* core_profile(void) {
+	static const CoreProfile* cached;
+	static int looked;
+	if (looked) return cached;
 	struct retro_system_info info;
 	memset(&info, 0, sizeof(info));
 	core.get_system_info(&info);
 	if (!info.library_name) return NULL;
-	if (!strcmp(info.library_name, "Beetle WonderSwan Dual")) return "wswan";
-	if (!strcmp(info.library_name, "Beetle NeoPop Dual"))     return "ngp";
-	return NULL;
+	looked = 1;
+	for (size_t i = 0; i < sizeof(CORE_PROFILES) / sizeof(CORE_PROFILES[0]); i++) {
+		const CoreProfile* p = &CORE_PROFILES[i];
+		if ((p->exact && !strcmp(info.library_name, p->exact)) ||
+		    (p->contains && contains_ci(info.library_name, p->contains))) {
+			cached = p;
+			break;
+		}
+	}
+	return cached;
 }
 
-static void hlc_dual_local_view(const char* prefix) {
-	const char* screen = NetLink_getRole() == NETLINK_ROLE_CLIENT ? "2P" : "1P";
-	char key[48];
-	snprintf(key, sizeof(key), "%s_dual_screen", prefix);
-	set_option_override(key, screen);
-	snprintf(key, sizeof(key), "%s_dual_link", prefix);
-	set_option_override(key, "on");
-	shim_log("%s dual: both consoles run here; this device shows and hears %s\n",
-	         prefix, screen);
+static int core_wants_link(void) {
+	const CoreProfile* p = core_profile();
+	return p && p->link;
+}
+
+static int armgba_session;
+static int armgba_together;
+
+/* Shared screen with a core that runs every console: show, hear and play
+ * this device's own. Screens are this device's business - nothing here is
+ * host-decided - but the forced options are the same on every device. */
+static void profile_local_view(void) {
+	const CoreProfile* p = core_profile();
+	if (!p || !p->view[0].key) return;
+	/* armGBA runs Together only when the session agreed it (else Separate). */
+	if (contains_ci(p->label, "armgba") && !armgba_together) return;
+	unsigned slot = NetLink_localClientId();
+	if (slot >= NETLINK_MAX_PLAYERS) slot = 0;
+	if (p->consoles && slot >= p->consoles) {
+		shim_log("%s: this core has %u consoles and this device is player %u; showing console 1\n",
+		         p->label, p->consoles, slot + 1);
+		slot = 0;
+	}
+	for (size_t i = 0; i < sizeof(p->view) / sizeof(p->view[0]) && p->view[i].key; i++)
+		set_option_override(p->view[i].key, p->view[i].slot[slot]);
+	for (size_t i = 0; i < sizeof(p->forced) / sizeof(p->forced[0]) && p->forced[i].key; i++)
+		set_option_override(p->forced[i].key, p->forced[i].value);
+	unsigned players = NetLink_maxPlayers();
+	if (p->players && players > 2) {
+		static const char* const counts[NETLINK_MAX_PLAYERS + 1] = { "2", "2", "2", "3", "4" };
+		set_option_override(p->players, counts[players <= NETLINK_MAX_PLAYERS ? players : 2]);
+	}
+	shim_log("%s: this device shows and plays %s%s\n", p->label, p->view[0].slot[slot],
+	         p->note ? p->note : "");
 }

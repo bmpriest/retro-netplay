@@ -116,6 +116,31 @@ grep -q "armGBA link mode=together -> shared-screen (Together)" "$OUT/armgba-tog
 	|| { echo "  MISS armGBA Together"; cat "$OUT/armgba-together"; fail=1; }
 
 echo
+echo "== per-core profiles: path and the console each device shows"
+printf 'role=client\npeer=127.0.0.1\nport=55994\n' > "$OUT/guest.session"
+profile_run() { # <out> <session> <core name>
+	NETPLAY_REAL_CORE="$OUT/fake_libretro.so" NETPLAY_SESSION="$2" \
+		FAKE_CORE_NAME="$3" HARNESS_EXPECT_CORE_NAME="$3" \
+		"$OUT/harness" "$SHIM" 30 > "$OUT/$1" 2>&1 || true
+}
+profile_expect() { # <out> <pattern> <label>
+	grep -q "$2" "$OUT/$1" && echo "  ok   $3" || { echo "  MISS $3"; tail -20 "$OUT/$1"; fail=1; }
+}
+profile_run race "$OUT/armgba.session" RACE
+profile_expect race "mode=link-cable for RACE" "RACE (exact name) takes the link path"
+profile_run trace "$OUT/armgba.session" "Trace Core"
+profile_expect trace "mode=shared-screen for Trace Core" "a name merely containing race does not"
+profile_run ws-host "$OUT/armgba.session" "Beetle WonderSwan Dual"
+profile_expect ws-host "mode=shared-screen for Beetle WonderSwan Dual" "WonderSwan Dual plays shared screen"
+profile_expect ws-host "Beetle WonderSwan Dual: this device shows and plays 1P" "host shows WonderSwan console 1P"
+profile_run ws-guest "$OUT/guest.session" "Beetle WonderSwan Dual"
+profile_expect ws-guest "Beetle WonderSwan Dual: this device shows and plays 2P" "guest shows WonderSwan console 2P"
+profile_run ngp-guest "$OUT/guest.session" "Beetle NeoPop Dual"
+profile_expect ngp-guest "Beetle NeoPop Dual: this device shows and plays 2P" "guest shows NeoPop console 2P"
+profile_run gg-guest "$OUT/guest.session" "Gearsystem"
+profile_expect gg-guest "Gearsystem Gear-to-Gear: this device shows and plays Screen 2" "guest shows Game Gear console 2"
+
+echo
 echo "== fails loudly with no real core"
 if NETPLAY_REAL_CORE= "$OUT/harness" "$SHIM" >"$OUT/nocore" 2>&1; then
 	echo "  MISS expected non-zero exit"
