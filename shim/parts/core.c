@@ -144,8 +144,8 @@ static void ensure_loaded(void) {
 		} else {
 			force_builtin_firmware();
 			if (armgba_session && netplay_mode) armgba_together = 1;
+			profile_players();
 			if (netplay_mode) profile_local_view();
-			else profile_players();
 		}
 
 		struct retro_system_info info;

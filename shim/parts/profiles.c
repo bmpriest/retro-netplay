@@ -116,6 +116,8 @@ static const char* armgba_link_mode(const char* session_path) {
  *            at load and again once the host has assigned this device its
  *            slot (3-4 players).
  *   forced   options every device of a session runs alike.
+ *   multi    options a 3-4 player session needs, on either path (the SNES's
+ *            Super Multitap).
  *   players  an option told the player count when there are more than two,
  *            on either path (gpSP Plus's dual cable takes it on the link
  *            path; armGBA Together on shared screen).
@@ -133,6 +135,7 @@ typedef struct {
 	ProfileView   view[2];
 	ProfileForced forced[3];
 	const char*   players;
+	ProfileForced multi[2];   /* options for 3-4 players only (a multitap) */
 	const char*   note;       /* appended to the view's log line */
 } CoreProfile;
 
@@ -151,6 +154,10 @@ static const CoreProfile CORE_PROFILES[] = {
 	 * Whole name only: "race" is inside too many words. A stock RACE has no
 	 * netpacket interface and so plays alone on this path. */
 	{ .label = "RACE", .exact = "RACE", .link = 1 },
+	/* Supafaust (SNES): players 3-4 come through a Super Multitap in port 2,
+	 * which also opens libretro ports 3-5 (read at load). */
+	{ .label = "Supafaust", .contains = "supafaust",
+	  .multi = { { "supafaust_multitap", "port2" } } },
 	/* Gearsystem 3.9.20+: two Game Gears and the cable in one core, pad 1 on
 	 * console 1 and pad 2 on console 2. The link switch is the same on all
 	 * (the core links only native Game Gear games). Older Gearsystems have
@@ -214,7 +221,12 @@ static int armgba_together;
 static void profile_players(void) {
 	const CoreProfile* p = core_profile();
 	unsigned players = NetLink_maxPlayers();
-	if (!p || !p->players || players <= 2) return;
+	if (!p || players <= 2) return;
+	for (size_t i = 0; i < sizeof(p->multi) / sizeof(p->multi[0]) && p->multi[i].key; i++) {
+		set_option_override(p->multi[i].key, p->multi[i].value);
+		shim_log("%s: %s=%s for %u players\n", p->label, p->multi[i].key, p->multi[i].value, players);
+	}
+	if (!p->players) return;
 	static const char* const counts[NETLINK_MAX_PLAYERS + 1] = { "2", "2", "2", "3", "4" };
 	set_option_override(p->players, counts[players <= NETLINK_MAX_PLAYERS ? players : 2]);
 	shim_log("%s: %u players\n", p->label, players);
@@ -238,7 +250,6 @@ static void profile_local_view(void) {
 		set_option_override(p->view[i].key, p->view[i].slot[slot]);
 	for (size_t i = 0; i < sizeof(p->forced) / sizeof(p->forced[0]) && p->forced[i].key; i++)
 		set_option_override(p->forced[i].key, p->forced[i].value);
-	profile_players();
 	shim_log("%s: this device shows and plays %s%s\n", p->label, p->view[0].slot[slot],
 	         p->note ? p->note : "");
 }

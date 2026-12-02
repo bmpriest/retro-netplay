@@ -187,6 +187,9 @@ expect "$OUT/arm-g1.log" "armGBA Together: this device shows and plays player 2"
 expect "$OUT/arm-g2.log" "armGBA Together: this device shows and plays player 3" "second guest plays player 3 (its assigned slot)"
 three 55607 "Beetle WonderSwan Dual" ws
 expect "$OUT/ws-g2.log" "has 2 consoles and this device is player 3" "a 2-console core says the third player has no console"
+three 55609 Supafaust snes FAKE_CORE_REPORT_OPTIONS=supafaust_multitap
+expect "$OUT/snes-h.log" "Supafaust: supafaust_multitap=port2 for 3 players" "SNES with 3 players plugs the multitap"
+expect "$OUT/snes-h.log" "all 3 players use the standard pad on ports 1-3" "every player's port gets the standard pad"
 three 55608 gpSP gpsp
 expect "$OUT/gpsp-h.log" "mode=link-cable for gpSP" "gpSP takes the link path with 3 players"
 expect "$OUT/gpsp-h.log" "gpSP: 3 players" "gpSP Plus's dual cable is told 3 players (gpsp_cable_players)"
