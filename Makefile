@@ -1,5 +1,5 @@
 .PHONY: corecmp cores-gearsystem app-spruce dist-spruce udhcpd check-udhcpd cores-dsp check-dsp cores-nds check-nds drastic-radio dist dist-base dist-compatibility dist-full shim cores core-sources compatibility compatibility-sources compatibility-armv7 compatibility-aarch64 compatibility-spruce32 compatibility-spruce32-sources check-compatibility check-netplay-cores cores-gambatte cores-gambatte-dual cores-gpsp cores-mgba cores-mgba-dual mgba-pak gblc-pak app test test-gambatte-dual clean help nds-pak nds-wifi-hooks nds-wifi-paks nds-wifi-a30-pak varnish check-varnish
-.PHONY: dist-complete rollback-sources rollback-cores
+.PHONY: dist-complete rollback-sources rollback-cores cores-race cores-wswan-dual
 
 # Set BETA=1 to stage side-by-side beta packages (Netplay-Beta.pak / App/Netplay-Beta)
 # that coexist on the SD card alongside a release Netplay install.
@@ -47,6 +47,8 @@ help:
 	@echo "make cores   build the patched gambatte + gpsp cores (needs docker)"
 	@echo "make cores-gambatte-dual  build the experimental in-process dual Gambatte core"
 	@echo "make cores-gearsystem     build Gearsystem 3.9.25 for Game Gear link (Gear-to-Gear) sessions"
+	@echo "make cores-race           build RACE with the dual link and resync for Neo Geo Pocket link sessions"
+	@echo "make cores-wswan-dual     build Beetle WonderSwan Dual (handheld-link-cores) for WonderSwan link sessions"
 	@echo "make gblc-pak  build a standalone my282 GBLC emulator test pak"
 	@echo "make nds-pak   build a standalone DraStic NDS pak for my282 (Miyoo A30)"
 	@echo "make nds-wifi-paks  build trace-hook NDS paks for A30 and TrimUI Brick"
@@ -267,6 +269,67 @@ cores-gearsystem: $(GEARSYSTEM_STAMP)
 		printf "   %s  %s  link=%s\n" "$$c" "$$(strings -n 6 $$c | grep -m1 -E '^3\.9\.[0-9]+')" \
 			"$$(strings $$c | grep -c gearsystem_link_enable)"; \
 	done
+
+# RACE (Neo Geo Pocket) with Ninoh-FOX's dual link plus Netplay's resync:
+# both consoles on each device, buttons over netpacket (the link path).
+RACE_SRC         := $(CORE_SRC_ROOT)/race
+RACE_REPO        := https://github.com/Ninoh-FOX/RACE.git
+RACE_REV         := 08f40c769de928edf4f16bf017ea2fa8da943b21
+RACE_PATCH       := cores/patches/race-001-dual-resync.patch
+RACE_STAMP       := $(RACE_SRC)/.netplay-patched-$(RACE_REV)
+RACE_DUAL_CORE   := dist/cores-experimental/aarch64/race_dual_libretro.so
+RACE_DUAL_CORE32 := dist/cores-experimental/armv7/race_dual_libretro.so
+
+$(RACE_STAMP): $(RACE_PATCH)
+	@rm -rf "$(RACE_SRC)"
+	@mkdir -p "$(CORE_SRC_ROOT)"
+	@git clone -q "$(RACE_REPO)" "$(RACE_SRC)"
+	@git -C "$(RACE_SRC)" checkout -q "$(RACE_REV)"
+	@patch -d "$(RACE_SRC)" -p1 < $(RACE_PATCH)
+	@touch "$@"
+
+cores-race: $(RACE_STAMP)
+	@echo "== race-dual aarch64"
+	@$(MAKE) -s -C "$(BUILDER)" build PLATFORM=tg5040 PROJECT="$$PWD" \
+		CMD="sh cores/build-race.sh aarch64 $(RACE_SRC) $(RACE_DUAL_CORE)"
+	@echo "== race-dual armv7"
+	@$(MAKE) -s -C "$(BUILDER)" build PLATFORM=my282 PROJECT="$$PWD" \
+		CMD="sh cores/build-race.sh armv7 $(RACE_SRC) $(RACE_DUAL_CORE32)"
+	@for c in $(RACE_DUAL_CORE) $(RACE_DUAL_CORE32); do \
+		printf "   %s  %s  resync=%s\n" "$$c" "$$(strings $$c | grep -m1 -E 'netplay[0-9]')" \
+			"$$(strings $$c | grep -c 'back in sync')"; \
+	done
+
+# Beetle WonderSwan Dual (Squirbie's handheld-link-cores 1.9-os4): two
+# WonderSwans and the cable in one core, played shared screen. Their patches
+# are fetched at a pinned commit and applied in name order, as their README
+# says; aarch64 only (tier 3: two consoles cost ~6.6 ms a frame on a Brick).
+WSWAN_DUAL_SRC   := $(CORE_SRC_ROOT)/beetle-wswan-dual
+WSWAN_DUAL_REPO  := https://github.com/libretro/beetle-wswan-libretro.git
+WSWAN_DUAL_REV   := 4b01295838ea89e3f1355bbe4cb5cf98aa6108cd
+HLC_SRC          := $(CORE_SRC_ROOT)/handheld-link-cores
+HLC_REPO         := https://github.com/Squirbie/handheld-link-cores.git
+HLC_REV          := db00c5f
+WSWAN_DUAL_STAMP := $(WSWAN_DUAL_SRC)/.netplay-patched-$(WSWAN_DUAL_REV)-$(HLC_REV)
+WSWAN_DUAL_CORE  := dist/cores-experimental/aarch64/mednafen_wswan_dual_libretro.so
+
+$(WSWAN_DUAL_STAMP):
+	@rm -rf "$(WSWAN_DUAL_SRC)" "$(HLC_SRC)"
+	@mkdir -p "$(CORE_SRC_ROOT)"
+	@git clone -q "$(HLC_REPO)" "$(HLC_SRC)"
+	@git -C "$(HLC_SRC)" checkout -q "$(HLC_REV)"
+	@git clone -q "$(WSWAN_DUAL_REPO)" "$(WSWAN_DUAL_SRC)"
+	@git -C "$(WSWAN_DUAL_SRC)" checkout -q "$(WSWAN_DUAL_REV)"
+	@for p in "$(HLC_SRC)"/cores/wswan-mednafen-dual/patches/*.patch; do \
+		patch -s -d "$(WSWAN_DUAL_SRC)" -p1 < "$$p" || exit 1; \
+	done
+	@touch "$@"
+
+cores-wswan-dual: $(WSWAN_DUAL_STAMP)
+	@echo "== wswan-dual aarch64"
+	@$(MAKE) -s -C "$(BUILDER)" build PLATFORM=tg5040 PROJECT="$$PWD" \
+		CMD="sh cores/build-wswan-dual.sh aarch64 $(WSWAN_DUAL_SRC) $(WSWAN_DUAL_CORE)"
+	@printf "   %s  %s\n" "$(WSWAN_DUAL_CORE)" "$$(strings $(WSWAN_DUAL_CORE) | grep -m1 'netplay1')"
 
 $(MGBA_STAMP): $(MGBA_PATCHES) $(MGBA_DUAL_FRONTEND) shim/include/gambatte_dual.h
 	@rm -rf "$(MGBA_SRC)"
@@ -721,6 +784,9 @@ dist-spruce: $(foreach p,$(SPRUCE_PLATFORMS),check-shim-$(if $(filter my285,$(p)
 		   dist/cores-experimental/$$p/gambatte_dual_libretro.so "$$D/cores/override/$$p/" || exit 1; \
 		case $$p in my282) gs=$(GEARSYSTEM_LINK_CORE32) ;; *) gs=$(GEARSYSTEM_LINK_CORE) ;; esac; \
 		cp $$gs "$$D/cores/override/$$p/" || exit 1; \
+		case $$p in my282) rc=$(RACE_DUAL_CORE32) ;; *) rc=$(RACE_DUAL_CORE) ;; esac; \
+		cp $$rc "$$D/cores/override/$$p/" || exit 1; \
+		case $$p in my282) ;; *) cp $(WSWAN_DUAL_CORE) "$$D/cores/override/$$p/" || exit 1 ;; esac; \
 		case " $(MGBA_PLATFORMS) " in *" $$p "*) \
 			cp dist/cores-experimental/$$p/mgba_dual_libretro.so "$$D/cores/override/$$p/" || exit 1 ;; \
 		esac; \
@@ -855,6 +921,9 @@ dist-base: $(BASE_DIST_CHECKS)
 		   "$(BASE_STAGE)/$(PAK)/cores/override/$$p/"; \
 		case $$p in my282|my285) gs=$(GEARSYSTEM_LINK_CORE32) ;; *) gs=$(GEARSYSTEM_LINK_CORE) ;; esac; \
 		cp $$gs "$(BASE_STAGE)/$(PAK)/cores/override/$$p/"; \
+		case $$p in my282|my285) rc=$(RACE_DUAL_CORE32) ;; *) rc=$(RACE_DUAL_CORE) ;; esac; \
+		cp $$rc "$(BASE_STAGE)/$(PAK)/cores/override/$$p/"; \
+		case $$p in my282|my285) ;; *) cp $(WSWAN_DUAL_CORE) "$(BASE_STAGE)/$(PAK)/cores/override/$$p/" ;; esac; \
 	done
 	@for p in $(MGBA_PLATFORMS); do \
 		mkdir -p "$(BASE_STAGE)/$(PAK)/cores/mgba/$$p/MGBA.pak" \
@@ -921,6 +990,9 @@ check-netplay-cores:
 	done
 	@for c in $(GEARSYSTEM_LINK_CORE) $(GEARSYSTEM_LINK_CORE32); do test -f $$c || { \
 		echo "missing $$c - run 'make cores-gearsystem' first"; exit 1; }; done
+	@for c in $(RACE_DUAL_CORE) $(RACE_DUAL_CORE32); do test -f $$c || { \
+		echo "missing $$c - run 'make cores-race' first"; exit 1; }; done
+	@test -f $(WSWAN_DUAL_CORE) || { echo "missing $(WSWAN_DUAL_CORE) - run 'make cores-wswan-dual' first"; exit 1; }
 	@for p in $(MGBA_PLATFORMS); do \
 		test -f dist/cores/$$p/mgba_libretro.so || { echo "missing mGBA core $$p"; exit 1; }; \
 		test -f dist/cores-experimental/$$p/mgba_dual_libretro.so || { echo "missing mGBA dual core $$p"; exit 1; }; \

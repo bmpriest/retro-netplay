@@ -20,6 +20,10 @@ A note after `/` is the advice shown when a gpSP game is not linkable.
 | GB | gambatte-dual |
 | GBC | gambatte-dual |
 | GBA | armgba-together |
+| NGP | race-dual |
+| NGPC | race-dual |
+| WS | wswan-dual |
+| WSC | wswan-dual |
 | PS | pcsx_rearmed |
 
 ## spruce 64-bit + spruce A30
@@ -37,6 +41,10 @@ A note after `/` is the advice shown when a gpSP game is not linkable.
 | GB | gambatte-dual |
 | GBC | gambatte-dual |
 | GBA | armgba-together |
+| NGP | race-dual |
+| NGPC | race-dual |
+| WS | - |
+| WSC | - |
 | PS | pcsx_rearmed |
 
 ## spruce 64-bit + spruce Mini
@@ -54,6 +62,10 @@ A note after `/` is the advice shown when a gpSP game is not linkable.
 | GB | gambatte-dual |
 | GBC | gambatte-dual |
 | GBA | armgba-separate |
+| NGP | race-dual |
+| NGPC | race-dual |
+| WS | - |
+| WSC | - |
 | PS | pcsx_rearmed |
 
 ## spruce 64-bit + NextUI 64-bit
@@ -71,6 +83,10 @@ A note after `/` is the advice shown when a gpSP game is not linkable.
 | GB | gambatte-dual |
 | GBC | gambatte-dual |
 | GBA | gpsp-link / install-mgba:guest |
+| NGP | race-dual |
+| NGPC | race-dual |
+| WS | wswan-dual |
+| WSC | wswan-dual |
 | PS | pcsx_rearmed |
 
 ## spruce 64-bit + NextUI 64-bit + mGBA
@@ -88,6 +104,10 @@ A note after `/` is the advice shown when a gpSP game is not linkable.
 | GB | gambatte-dual |
 | GBC | gambatte-dual |
 | GBA | mgba-dual |
+| NGP | race-dual |
+| NGPC | race-dual |
+| WS | wswan-dual |
+| WSC | wswan-dual |
 | PS | pcsx_rearmed |
 
 ## spruce 64-bit + NextUI A30
@@ -105,6 +125,10 @@ A note after `/` is the advice shown when a gpSP game is not linkable.
 | GB | gambatte-dual |
 | GBC | gambatte-dual |
 | GBA | gpsp-link |
+| NGP | race-dual |
+| NGPC | race-dual |
+| WS | - |
+| WSC | - |
 | PS | pcsx_rearmed |
 
 ## spruce A30 + spruce A30
@@ -122,6 +146,10 @@ A note after `/` is the advice shown when a gpSP game is not linkable.
 | GB | gambatte-dual |
 | GBC | gambatte-dual |
 | GBA | armgba-together |
+| NGP | race-dual |
+| NGPC | race-dual |
+| WS | - |
+| WSC | - |
 | PS | pcsx_rearmed |
 
 ## spruce A30 + spruce Mini
@@ -139,6 +167,10 @@ A note after `/` is the advice shown when a gpSP game is not linkable.
 | GB | gambatte-dual |
 | GBC | gambatte-dual |
 | GBA | armgba-separate |
+| NGP | race-dual |
+| NGPC | race-dual |
+| WS | - |
+| WSC | - |
 | PS | pcsx_rearmed |
 
 ## spruce A30 + NextUI 64-bit
@@ -156,6 +188,10 @@ A note after `/` is the advice shown when a gpSP game is not linkable.
 | GB | gambatte-dual |
 | GBC | gambatte-dual |
 | GBA | gpsp-link |
+| NGP | - |
+| NGPC | - |
+| WS | - |
+| WSC | - |
 | PS | - |
 
 ## spruce A30 + NextUI 64-bit + mGBA
@@ -173,6 +209,10 @@ A note after `/` is the advice shown when a gpSP game is not linkable.
 | GB | gambatte-dual |
 | GBC | gambatte-dual |
 | GBA | gpsp-link |
+| NGP | - |
+| NGPC | - |
+| WS | - |
+| WSC | - |
 | PS | - |
 
 ## spruce A30 + NextUI A30
@@ -190,6 +230,10 @@ A note after `/` is the advice shown when a gpSP game is not linkable.
 | GB | gambatte-dual |
 | GBC | gambatte-dual |
 | GBA | gpsp-link |
+| NGP | race-dual |
+| NGPC | race-dual |
+| WS | - |
+| WSC | - |
 | PS | pcsx_rearmed |
 
 ## spruce Mini + spruce Mini
@@ -207,6 +251,10 @@ A note after `/` is the advice shown when a gpSP game is not linkable.
 | GB | gambatte-dual |
 | GBC | gambatte-dual |
 | GBA | armgba-separate |
+| NGP | race-dual |
+| NGPC | race-dual |
+| WS | - |
+| WSC | - |
 | PS | pcsx_rearmed |
 
 ## spruce Mini + NextUI 64-bit
@@ -224,6 +272,10 @@ A note after `/` is the advice shown when a gpSP game is not linkable.
 | GB | gambatte-dual |
 | GBC | gambatte-dual |
 | GBA | gpsp-link |
+| NGP | - |
+| NGPC | - |
+| WS | - |
+| WSC | - |
 | PS | - |
 
 ## spruce Mini + NextUI 64-bit + mGBA
@@ -241,6 +293,10 @@ A note after `/` is the advice shown when a gpSP game is not linkable.
 | GB | gambatte-dual |
 | GBC | gambatte-dual |
 | GBA | gpsp-link |
+| NGP | - |
+| NGPC | - |
+| WS | - |
+| WSC | - |
 | PS | - |
 
 ## spruce Mini + NextUI A30
@@ -258,6 +314,10 @@ A note after `/` is the advice shown when a gpSP game is not linkable.
 | GB | gambatte-dual |
 | GBC | gambatte-dual |
 | GBA | gpsp-link |
+| NGP | race-dual |
+| NGPC | race-dual |
+| WS | - |
+| WSC | - |
 | PS | pcsx_rearmed |
 
 ## NextUI 64-bit + NextUI 64-bit
@@ -275,6 +335,10 @@ A note after `/` is the advice shown when a gpSP game is not linkable.
 | GB | gambatte-dual |
 | GBC | gambatte-dual |
 | GBA | gpsp-link / install-mgba:both |
+| NGP | race-dual |
+| NGPC | race-dual |
+| WS | wswan-dual |
+| WSC | wswan-dual |
 | PS | pcsx_rearmed |
 
 ## NextUI 64-bit + NextUI 64-bit + mGBA
@@ -292,6 +356,10 @@ A note after `/` is the advice shown when a gpSP game is not linkable.
 | GB | gambatte-dual |
 | GBC | gambatte-dual |
 | GBA | gpsp-link / install-mgba:host |
+| NGP | race-dual |
+| NGPC | race-dual |
+| WS | wswan-dual |
+| WSC | wswan-dual |
 | PS | pcsx_rearmed |
 
 ## NextUI 64-bit + NextUI A30
@@ -309,6 +377,10 @@ A note after `/` is the advice shown when a gpSP game is not linkable.
 | GB | gambatte-dual |
 | GBC | gambatte-dual |
 | GBA | gpsp-link |
+| NGP | - |
+| NGPC | - |
+| WS | - |
+| WSC | - |
 | PS | - |
 
 ## NextUI 64-bit + mGBA + NextUI 64-bit + mGBA
@@ -326,6 +398,10 @@ A note after `/` is the advice shown when a gpSP game is not linkable.
 | GB | gambatte-dual |
 | GBC | gambatte-dual |
 | GBA | mgba-dual |
+| NGP | race-dual |
+| NGPC | race-dual |
+| WS | wswan-dual |
+| WSC | wswan-dual |
 | PS | pcsx_rearmed |
 
 ## NextUI 64-bit + mGBA + NextUI A30
@@ -343,6 +419,10 @@ A note after `/` is the advice shown when a gpSP game is not linkable.
 | GB | gambatte-dual |
 | GBC | gambatte-dual |
 | GBA | gpsp-link |
+| NGP | - |
+| NGPC | - |
+| WS | - |
+| WSC | - |
 | PS | - |
 
 ## NextUI A30 + NextUI A30
@@ -360,4 +440,8 @@ A note after `/` is the advice shown when a gpSP game is not linkable.
 | GB | gambatte-dual |
 | GBC | gambatte-dual |
 | GBA | gpsp-link |
+| NGP | race-dual |
+| NGPC | race-dual |
+| WS | - |
+| WSC | - |
 | PS | pcsx_rearmed |

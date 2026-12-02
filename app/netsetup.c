@@ -1596,9 +1596,16 @@ static int engine_device_tier(void) {
 static bool engine_local_core(const NS_Engine* e, char* out, int len, bool* installable) {
 	char p[512];
 	if (installable) *installable = false;
-	/* The Game Gear link core is Netplay's own build on every firmware. */
-	if (!strcmp(e->name, "gearsystem-link")) {
-		snprintf(out, len, "%s/cores/override/%s/gearsystem_link_libretro.so", ns_pak, shared_platform());
+	/* Link cores that are Netplay's own builds on every firmware: the device
+	 * has one when the pak carries it for this platform. */
+	static const struct { const char* engine; const char* file; } SHIPPED[] = {
+		{ "gearsystem-link", "gearsystem_link_libretro.so" },
+		{ "race-dual",       "race_dual_libretro.so" },
+		{ "wswan-dual",      "mednafen_wswan_dual_libretro.so" },
+	};
+	for (size_t k = 0; k < sizeof(SHIPPED) / sizeof(SHIPPED[0]); k++) {
+		if (strcmp(e->name, SHIPPED[k].engine)) continue;
+		snprintf(out, len, "%s/cores/override/%s/%s", ns_pak, shared_platform(), SHIPPED[k].file);
 		return file_exists(out);
 	}
 	bool dual_ok = true;

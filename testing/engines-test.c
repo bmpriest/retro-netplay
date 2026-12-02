@@ -27,12 +27,14 @@ typedef struct {
 #define NEXTUI_CORES "fceumm,snes9x,supafaust,picodrive,gambatte-dual,gambatte-link,gpsp-link,pcsx_rearmed"
 
 static const Profile PROFILES[] = {
-	{ "spruce 64-bit",          3, "64+32", SPRUCE_CORES ",gearsystem-link", "" },
-	{ "spruce A30",             2, "32",    SPRUCE_CORES ",gearsystem-link", "" },
-	{ "spruce Mini",            1, "32",    SPRUCE_CORES ",gearsystem-link", "" },
-	{ "NextUI 64-bit",          3, "64",    NEXTUI_CORES ",gearsystem-link", "mgba-dual" },
-	{ "NextUI 64-bit + mGBA",   3, "64",    NEXTUI_CORES ",gearsystem-link,mgba-dual", "" },
-	{ "NextUI A30",             2, "32",    "fceumm,supafaust,picodrive,gambatte-dual,gambatte-link,gpsp-link,pcsx_rearmed,gearsystem-link", "" },
+	/* Netplay's own link cores: gearsystem-link and race-dual for every word
+	 * size, wswan-dual for 64-bit devices. */
+	{ "spruce 64-bit",          3, "64+32", SPRUCE_CORES ",gearsystem-link,race-dual,wswan-dual", "" },
+	{ "spruce A30",             2, "32",    SPRUCE_CORES ",gearsystem-link,race-dual", "" },
+	{ "spruce Mini",            1, "32",    SPRUCE_CORES ",gearsystem-link,race-dual", "" },
+	{ "NextUI 64-bit",          3, "64",    NEXTUI_CORES ",gearsystem-link,race-dual,wswan-dual", "mgba-dual" },
+	{ "NextUI 64-bit + mGBA",   3, "64",    NEXTUI_CORES ",gearsystem-link,race-dual,wswan-dual,mgba-dual", "" },
+	{ "NextUI A30",             2, "32",    "fceumm,supafaust,picodrive,gambatte-dual,gambatte-link,gpsp-link,pcsx_rearmed,gearsystem-link,race-dual", "" },
 };
 #define PROFILE_COUNT ((int)(sizeof(PROFILES) / sizeof(PROFILES[0])))
 
@@ -108,6 +110,17 @@ int main(int argc, char** argv) {
 	expect("spruce Mini", "spruce Mini", "SFC", "supafaust", "");
 	expect("spruce Mini", "spruce A30", "GB", "gambatte-dual", "");
 	expect("spruce 64-bit", "spruce A30", "PS", "pcsx_rearmed", "");
+
+	/* Neo Geo Pocket: RACE's dual link everywhere, except where a 32-bit
+	 * build would face a 64-bit one (not measured yet). WonderSwan: the
+	 * dual core on 64-bit pairs only. */
+	expect("spruce 64-bit", "spruce 64-bit", "NGPC", "race-dual", "");
+	expect("spruce 64-bit", "spruce A30", "NGP", "race-dual", "");
+	expect("spruce Mini", "spruce A30", "NGPC", "race-dual", "");
+	expect("NextUI 64-bit", "NextUI A30", "NGPC", "-", "");
+	expect("spruce 64-bit", "NextUI 64-bit", "WSC", "wswan-dual", "");
+	expect("NextUI 64-bit", "NextUI 64-bit", "WS", "wswan-dual", "");
+	expect("spruce 64-bit", "spruce A30", "WSC", "-", "");
 
 	printf("== spruce and NextUI\n");
 	expect("spruce 64-bit", "NextUI 64-bit + mGBA", "GBA", "mgba-dual", "");

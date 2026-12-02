@@ -44,6 +44,17 @@ static const NS_Engine ENGINES[] = {
 	{ "GBA",    "armgba-separate", "armgba",             "separate", 1, true,  ENG_GATE_NONE },
 	{ "GBA",    "mgba-dual",       "mgba",               "paired",   3, true,  ENG_GATE_NONE },
 	{ "GBA",    "gpsp-link",       "gpsp",               "link",     1, true,  ENG_GATE_GPSP_GAMES },
+	/* Neo Geo Pocket: Netplay's RACE dual link (Ninoh-FOX's, with Netplay's
+	 * resync): both consoles on each device, buttons over netpacket. Light
+	 * enough for every tier; its 32-bit and 64-bit builds are not yet
+	 * measured against each other. No fallback: a stock core links nothing. */
+	{ "NGP",    "race-dual",       "race",               "link",     1, false, ENG_GATE_NONE },
+	{ "NGPC",   "race-dual",       "race",               "link",     1, false, ENG_GATE_NONE },
+	/* WonderSwan: Beetle WonderSwan Dual (handheld-link-cores), both consoles
+	 * and the cable in one core, played shared screen; two WonderSwans cost
+	 * ~6.6 ms a frame on a Brick, so 64-bit devices only. */
+	{ "WS",     "wswan-dual",      "mednafen_wswan",     "together", 3, false, ENG_GATE_NONE },
+	{ "WSC",    "wswan-dual",      "mednafen_wswan",     "together", 3, false, ENG_GATE_NONE },
 	{ "PS",     "pcsx_rearmed",    "pcsx_rearmed",       NULL,       1, false, ENG_GATE_NONE },
 };
 #define ROWS ((int)(sizeof(ENGINES) / sizeof(ENGINES[0])))
