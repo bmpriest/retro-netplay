@@ -16,7 +16,9 @@ grep -q '^role=client$' "$_s" 2>/dev/null || exit 0
 grep -q '^host_multipeer=1$' "$_s" 2>/dev/null || exit 0
 _bin="$NETPLAY_PAK/bin/$PLATFORM/netplay.elf"
 [ -x "$_bin" ] || exit 0
-: "${LOGS_PATH:=${NETPLAY_LOGS:-$NETPLAY_STATE/logs}}"
+# Netplay's own log folder first: in spruce's RetroArch launch LOGS_PATH is
+# spruce's.
+LOGS_PATH=${NETPLAY_LOGS:-${LOGS_PATH:-$NETPLAY_STATE/logs}}
 : "${HOME:=$NETPLAY_STATE/home}"
 export LOGS_PATH HOME
 mkdir -p "$LOGS_PATH"
