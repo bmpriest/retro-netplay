@@ -66,6 +66,13 @@ const char* NS_engineSystemAt(int i);
 int NS_engineResolve(const char* system, const NS_EngineCaps* host,
                      const NS_EngineCaps* guest, char* hint, size_t hint_len);
 
+/* The same for a session of `count` devices (2-4), the host first: every
+ * device must have the engine, the slowest tier decides, and a 32-bit device
+ * facing a 64-bit one that cannot drop to 32-bit rules out what is not
+ * cross_arch. A hint's "guest" is any guest. */
+int NS_engineResolveN(const char* system, const NS_EngineCaps* const* caps, int count,
+                      char* hint, size_t hint_len);
+
 /* A pin (ctl engine, for testing): the named engine for a system when it is
  * one of that system's rows and both devices have it, whatever its rank, tier
  * or word size; else -1. */

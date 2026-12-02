@@ -59,6 +59,29 @@ static int find(const char* name) {
 
 static int failures;
 
+/* A session of several devices, host first: "a,b,c". */
+static void expect_n(const char* devices, const char* system, const char* engine, const char* hint) {
+	NS_EngineCaps caps[4];
+	const NS_EngineCaps* ptr[4];
+	char list[160], got_hint[64];
+	int n = 0;
+	snprintf(list, sizeof(list), "%s", devices);
+	for (char* tok = strtok(list, ","); tok && n < 4; tok = strtok(NULL, ",")) {
+		caps[n] = caps_of(&PROFILES[find(tok)]);
+		ptr[n] = &caps[n];
+		n++;
+	}
+	int e = NS_engineResolveN(system, ptr, n, got_hint, sizeof(got_hint));
+	const char* got = e < 0 ? "-" : NS_engineAt(e)->name;
+	bool ok = !strcmp(got, engine) && (!hint || !strcmp(got_hint, hint));
+	printf("  %s %s, %s: %s%s%s\n", ok ? "ok  " : "FAIL", devices, system, got,
+	       got_hint[0] ? " / " : "", got_hint);
+	if (!ok) {
+		printf("       want %s%s%s\n", engine, hint && hint[0] ? " / " : "", hint ? hint : "");
+		failures++;
+	}
+}
+
 static void expect(const char* host, const char* guest, const char* system,
                    const char* engine, const char* hint) {
 	char got_hint[64];
@@ -121,6 +144,19 @@ int main(int argc, char** argv) {
 	expect("spruce 64-bit", "NextUI 64-bit", "WSC", "wswan-dual", "");
 	expect("NextUI 64-bit", "NextUI 64-bit", "WS", "wswan-dual", "");
 	expect("spruce 64-bit", "spruce A30", "WSC", "-", "");
+
+	printf("== three and four devices\n");
+	/* Everyone must have it; the slowest tier and any 32-bit device narrow it. */
+	expect_n("spruce 64-bit,NextUI 64-bit,spruce 64-bit", "WSC", "wswan-dual", "");
+	expect_n("spruce 64-bit,NextUI 64-bit,spruce A30", "WSC", "-", "");
+	/* NextUI 64-bit cannot drop to 32-bit: with an A30 the session is mixed,
+	 * and RACE's two word sizes are not measured against each other yet. */
+	expect_n("spruce 64-bit,NextUI 64-bit,spruce A30", "NGPC", "-", "");
+	expect_n("spruce 64-bit,spruce A30,spruce Mini", "NGPC", "race-dual", "");
+	expect_n("spruce 64-bit,spruce A30,spruce Mini,spruce 64-bit", "GBA", "armgba-separate", "");
+	expect_n("spruce 64-bit,spruce 64-bit,spruce 64-bit", "GBA", "armgba-together", "");
+	expect_n("spruce 64-bit,NextUI 64-bit + mGBA,NextUI 64-bit", "GBA", "gpsp-link", "install-mgba:guest");
+	expect_n("NextUI 64-bit,NextUI A30,NextUI 64-bit", "NGPC", "-", "");
 
 	printf("== spruce and NextUI\n");
 	expect("spruce 64-bit", "NextUI 64-bit + mGBA", "GBA", "mgba-dual", "");

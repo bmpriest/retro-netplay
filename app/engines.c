@@ -123,30 +123,47 @@ static bool mixed_arch(const NS_EngineCaps* a, const NS_EngineCaps* b) {
 	return !wide->has_ra32;
 }
 
-int NS_engineResolve(const char* system, const NS_EngineCaps* host,
-                     const NS_EngineCaps* guest, char* hint, size_t hint_len) {
+int NS_engineResolveN(const char* system, const NS_EngineCaps* const* caps, int count,
+                      char* hint, size_t hint_len) {
 	if (hint && hint_len) hint[0] = '\0';
-	if (!system || !host || !guest) return -1;
-	int tier = host->tier < guest->tier ? host->tier : guest->tier;
-	bool mixed = mixed_arch(host, guest);
+	if (!system || !caps || count < 2) return -1;
+	int tier = caps[0]->tier;
+	bool mixed = false;
+	for (int d = 1; d < count; d++) {
+		if (caps[d]->tier < tier) tier = caps[d]->tier;
+		for (int e = 0; e < d; e++) if (mixed_arch(caps[e], caps[d])) mixed = true;
+	}
 	bool hinted = false;
 	for (int r = 0; r < ROWS; r++) {
 		const NS_Engine* e = &ENGINES[r];
 		if (strcmp(e->system, system)) continue;
 		if (e->min_tier > tier || (mixed && !e->cross_arch)) continue;
 		int i = NS_engineIndex(e->name);
-		bool h = host->have[i], g = guest->have[i];
-		if (h && g) return i;
+		bool all = true, could = true, host_lacks = false, guest_lacks = false;
+		for (int d = 0; d < count; d++) {
+			if (caps[d]->have[i]) continue;
+			all = false;
+			if (!caps[d]->installable[i]) could = false;
+			if (d == 0) host_lacks = true; else guest_lacks = true;
+		}
+		if (all) return i;
 		/* Missed only because a device lacks what it could install: say so,
 		 * for the first such engine, and keep looking for what runs now. */
-		if (!hinted && hint && hint_len &&
-		    (h || host->installable[i]) && (g || guest->installable[i])) {
+		if (!hinted && hint && hint_len && could) {
 			snprintf(hint, hint_len, "install-%s:%s", e->core,
-			         !h && !g ? "both" : !h ? "host" : "guest");
+			         host_lacks && guest_lacks ? "both" : host_lacks ? "host" : "guest");
 			hinted = true;
 		}
 	}
 	return -1;
+}
+
+int NS_engineResolve(const char* system, const NS_EngineCaps* host,
+                     const NS_EngineCaps* guest, char* hint, size_t hint_len) {
+	const NS_EngineCaps* both[2] = { host, guest };
+	if (hint && hint_len) hint[0] = '\0';
+	if (!host || !guest) return -1;
+	return NS_engineResolveN(system, both, 2, hint, hint_len);
 }
 
 int NS_enginePinned(const char* system, const char* name,
