@@ -391,15 +391,21 @@ static bool controllers_fixed;
 
 static void force_same_controllers(void) {
 	if (!same_controllers() || !core.set_controller_port_device) return;
-	for (unsigned port = 0; port < 2; port++)
+	/* Every player's port (the session's count; the roster takes it again at
+	 * the handshake, after load). */
+	unsigned players = NetLink_maxPlayers();
+	if (players < 2) players = 2;
+	if (players > NETLINK_MAX_PLAYERS) players = NETLINK_MAX_PLAYERS;
+	for (unsigned port = 0; port < players; port++)
 		core.set_controller_port_device(port, RETRO_DEVICE_JOYPAD);
 	controllers_fixed = true;
-	shim_log("both players use the standard pad on ports 1-2 (shared screen)\n");
+	shim_log("all %u players use the standard pad on ports 1-%u (shared screen)\n", players, players);
 }
 
 void retro_set_controller_port_device(unsigned port, unsigned device) {
 	if (!core.handle) return;
-	/* Ports beyond the two players are the core's own default on both sides:
+	/* Ports beyond the players (two, or the session's 3-4) are the core's own
+	 * default on both sides:
 	 * the synced input never reaches them, and a frontend's choice there is
 	 * local. Taking it would be worse than useless - PCSX-ReARMed's load_game
 	 * makes all 8 ports standard pads, and RetroArch then sets ports 3-8 on a
@@ -407,12 +413,14 @@ void retro_set_controller_port_device(unsigned port, unsigned device) {
 	 * the savestate does not carry, so the guest's first pad poll after the
 	 * sync read "no controller" and CTR desynced at frame 129 of every
 	 * NextUI-spruce session (2026-11-14). */
-	if (same_controllers() && port >= 2) {
+	unsigned players = NetLink_maxPlayers();
+	if (players < 2) players = 2;
+	if (same_controllers() && port >= players) {
 		shim_log("frontend asked for device %u on port %u; kept the core's default\n",
 		         device, port + 1);
 		return;
 	}
-	if (same_controllers() && port < 2) {
+	if (same_controllers() && port < players) {
 		/* Once the game is loaded, the pads stay as set. Even a request for
 		 * the pad already plugged in makes PCSX-ReARMed reinitialise it, and
 		 * a frontend sends one whenever a joypad is (re)connected - on one

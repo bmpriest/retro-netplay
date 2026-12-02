@@ -233,17 +233,25 @@ static int delay_for_rtt(uint32_t us) {
 	return (int)delay;
 }
 
+static bool rtt_wants_percentile(void) {
+	return NetLink_isInternet() || roster.players > 2;
+}
+
 static int rtt_proposed_delay(void) {
 	uint32_t max_us = 0, median_us = 0;
 	unsigned samples = 0;
 	if (!NetLink_rttStats(&median_us, &max_us, &samples)) return 0;
-	if (NetLink_isInternet()) {
+	/* Internet sessions, and 3-4 players (the host measures just after a
+	 * guest joined the network, when one probe can take 200 ms): a
+	 * percentile of more samples, not the worst of three. */
+	if (rtt_wants_percentile()) {
 		uint32_t p90 = 0;
 		NetLink_rttPercentile(90, &p90, NULL);
 		int d = delay_for_rtt(p90);
-		shim_log("link rtt over %u samples: median %u.%ums, p90 %u.%ums, max %u.%ums -> delay %d (internet: from p90)\n",
+		shim_log("link rtt over %u samples: median %u.%ums, p90 %u.%ums, max %u.%ums -> delay %d (%s: from p90)\n",
 		         samples, median_us / 1000, (median_us % 1000) / 100, p90 / 1000, (p90 % 1000) / 100,
-		         max_us / 1000, (max_us % 1000) / 100, d);
+		         max_us / 1000, (max_us % 1000) / 100, d,
+		         NetLink_isInternet() ? "internet" : "3-4 players");
 		return d;
 	}
 	long frames = ((long)max_us + 16700 - 1) / 16700;
@@ -272,7 +280,7 @@ static bool rtt_settled(const struct timeval* since) {
 	unsigned samples = 0;
 	NetLink_rttStats(NULL, NULL, &samples);
 	long ms = elapsed_ms(since);
-	if (NetLink_isInternet())
+	if (rtt_wants_percentile())
 		return samples >= RTT_MIN_SAMPLES_INET || ms >= RTT_SETTLE_MS_INET;
 	return samples >= RTT_MIN_SAMPLES || ms >= RTT_SETTLE_MS;
 }

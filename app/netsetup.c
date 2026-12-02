@@ -2090,6 +2090,26 @@ static bool write_link_options_file(const char* path, const char* agreed) {
 	return true;
 }
 
+/* Replace (or add) one key's line in a link-options text. */
+static void set_link_value(char* text, size_t cap, const char* key, int value) {
+	char out[LINKOPTS_MAX + 1];
+	size_t n = 0, kl = strlen(key);
+	out[0] = '\0';
+	for (const char* p = text; *p; ) {
+		const char* end = strchr(p, '\n');
+		size_t len = end ? (size_t)(end - p) + 1 : strlen(p);
+		if (!(len > kl && !strncmp(p, key, kl) && p[kl] == '=') && n + len < sizeof(out)) {
+			memcpy(out + n, p, len);
+			n += len;
+			out[n] = '\0';
+		}
+		p += len;
+	}
+	int w = snprintf(out + n, sizeof(out) - n, "%s=%d\n", key, value);
+	if (w > 0 && (size_t)w < sizeof(out) - n) n += (size_t)w;
+	snprintf(text, cap, "%s", out);
+}
+
 static bool settle_link_options(bool we_host) {
 	char agreed[LINKOPTS_MAX + 1];
 	const char* use = NULL;
@@ -2097,6 +2117,9 @@ static bool settle_link_options(bool we_host) {
 		agree_link_options(we_host ? local_link_opts : peer_link_opts,
 		                   we_host ? peer_link_opts : local_link_opts,
 		                   agreed, sizeof(agreed));
+		/* armGBA's player count is the session's, not either player's
+		 * setting: a 3-player session must not run 2 GBAs, nor a pair 4. */
+		set_link_value(agreed, sizeof(agreed), "armgba_link_players", session_players);
 		use = agreed;
 		char mode[64] = "separate";
 		link_opt_value(agreed, "armgba_link_mode", mode, sizeof(mode));

@@ -141,10 +141,14 @@ int main(void) {
 	CHECK(has_line(host_live, "rollback=1") && has_line(g1, "rollback=1"),
 	      "rollback on, the host's choice");
 	CHECK(has_line(g1, "host_multipeer=1"), "the guest knows its host takes more players");
+	CHECK(has_line(host_live, "option.armgba_link_players=2") && has_line(g1, "option.armgba_link_players=2"),
+	      "a pair's armGBA is told 2 players");
 
 	printf("== a second guest: three players\n");
 	CHECK(guest_sync(2, "10.0.0.3") == 0, "guest 2 joins");
 	CHECK(has_line(host_live, "players=3") && has_line(g2, "players=3"), "host and guest 2 have 3 players");
+	CHECK(has_line(host_live, "option.armgba_link_players=3") && has_line(g2, "option.armgba_link_players=3"),
+	      "armGBA is told 3 players, whatever either player's setting");
 	CHECK(has_line(host_live, "rollback=0") && has_line(g2, "rollback=0"), "rollback off past two players");
 	CHECK(!has_prefix(g1, "players="), "guest 1 has not heard yet");
 	CHECK(guest_sync(1, "10.0.0.2") == 0 && has_line(g1, "players=3"),
