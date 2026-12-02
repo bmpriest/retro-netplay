@@ -68,6 +68,13 @@ if [ -r /tmp/netplay/override-core ]; then
 	if [ -f "$_oc" ]; then
 		echo "[netplay] experimental override core $_oc in place of $CORE" >&2
 		CORE="$_oc"
+		# Test only, with the override: lines of override-core.env
+		# (NAME=VALUE) are exported for it, e.g. a core's fault switch.
+		if [ -r /tmp/netplay/override-core.env ]; then
+			while IFS= read -r _kv; do
+				case "$_kv" in [A-Z_]*=*) export "$_kv" ;; esac
+			done < /tmp/netplay/override-core.env
+		fi
 	fi
 fi
 

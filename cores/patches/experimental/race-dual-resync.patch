@@ -1,0 +1,519 @@
+RACE dual link (Ninoh-FOX/RACE 08f40c7) resyncs on a failed check instead of ending the link
+
+Base: https://github.com/Ninoh-FOX/RACE at 08f40c7 (v2.16-dual_link, branch
+dual-link). Apply with `git apply` (or patch -p1) in a checkout of that commit.
+
+The dual link compares both Neo Geo Pockets every 120 frames and used to end
+the link when two checks in a row differed. Now the host picks a frame R about
+a second ahead (60 frames: the client cannot be there yet, it needs the host's
+buttons for every frame), saves both machines when it gets there - each one's
+state and its cartridge flash as a diff from the ROM - and sends them in 16 KB
+chunks; the client stops at R until they are in, loads them and runs on. The
+buttons never stop, so nothing else is agreed again. Checks of frames before R
+are ignored. Three resyncs within 30 s and the link still ends.
+- ngp_dual.cpp: DPK_RESYNC / DPK_SYNC / DPK_SYNCED, DUAL_VERSION 2 (a
+  version-1 build is told the games differ and plays alone).
+- libretro.c: save_all / load_all hooks; dual_pack_machine (capture without
+  the restart); a resync loads each machine's flash onto a fresh ROM first.
+- GEARSYSTEM_DUAL_FAULT=N repeats the test fault every N frames.
+- tools/dualtest: "back in sync" counts as linked.
+
+Tested 2026-12-01: dualtest (SvC) - one fault resyncs and plays on, a fault
+every 400 frames ends the link at the fourth; two spruce Bricks over ad hoc
+through Netplay's link path - a normal fight (2 frames of delay, ~1% frames
+held) and one with the fault at boot (resynced in 1.1 s, then in sync).
+Build for the Brick: build-platforms tg5040, make platform=unix
+CC=${CROSS_COMPILE}gcc CXX=${CROSS_COMPILE}g++ AR=${CROSS_COMPILE}ar.
+
+diff --git a/libretro/libretro.c b/libretro/libretro.c
+index a965552..536a80e 100755
+--- a/libretro/libretro.c
++++ b/libretro/libretro.c
+@@ -732,18 +732,13 @@ static uint32_t get32le(const uint8_t *p)
+ /* The machine sent to the other console: its state, then its save (the
+  * bytes of the cartridge flash that differ from the ROM as loaded), as
+  * runs of (offset, length, bytes). */
+-static bool dual_hook_capture(uint8_t **blob, size_t *size)
++static bool dual_pack_machine(int hidden, uint8_t **blob, size_t *size)
+ {
+-   const size_t ss = ngpm_state_size();
+-   const uint8_t *rom = ngpm_rom();
++   const size_t ss = hidden ? ngpb_ngpm_state_size() : ngpm_state_size();
++   const uint8_t *rom = hidden ? ngpb_ngpm_rom() : ngpm_rom();
+    size_t cap = 16 + ss + 64, len, i;
+    uint8_t *out;
+ 
+-   /* The game restarts (games look for the cable at boot), save kept */
+-   system_sound_chipreset(RETRO_SAMPLE_RATE);
+-   mainemuinit();
+-   ngp_sio_reset();
+-
+    for (i = 0; i < MAINROM_SIZE_MAX; )
+    {
+       size_t j = i;
+@@ -756,7 +751,7 @@ static bool dual_hook_capture(uint8_t **blob, size_t *size)
+     * it aligned) */
+    put32le(out, (uint32_t)ss);
+    put32le(out + 4, 0);
+-   if (!ngpm_save(out + 8))
++   if (!(hidden ? ngpb_ngpm_save(out + 8) : ngpm_save(out + 8)))
+    {
+       free(out);
+       return false;
+@@ -782,8 +777,20 @@ static bool dual_hook_capture(uint8_t **blob, size_t *size)
+    return true;
+ }
+ 
+-/* A machine from a captured blob: its save onto the ROM, then its state */
+-static bool dual_apply_blob(int hidden, const uint8_t *blob, size_t size)
++static bool dual_hook_capture(uint8_t **blob, size_t *size)
++{
++   /* The game restarts (games look for the cable at boot), save kept */
++   system_sound_chipreset(RETRO_SAMPLE_RATE);
++   mainemuinit();
++   ngp_sio_reset();
++   return dual_pack_machine(0, blob, size);
++}
++
++/* A machine from a captured blob: its save onto the ROM, then its state.
++ * With `fresh` the ROM is first put back as loaded, so the save is exactly
++ * the blob's (a resync of a running machine); at link time only the hidden
++ * machine needs it, and its ROM is fresh already. */
++static bool dual_apply_blob_fresh(int hidden, const uint8_t *blob, size_t size, int fresh)
+ {
+    uint32_t ss;
+    size_t pos;
+@@ -791,7 +798,9 @@ static bool dual_apply_blob(int hidden, const uint8_t *blob, size_t size)
+    if (size < 8 || (ss = get32le(blob)) > size - 8)
+       return false;
+    pos = 8 + ss;
+-   if (hidden)
++   if (fresh)
++      memcpy(rom, dual_rom, MAINROM_SIZE_MAX);
++   if (hidden || fresh)
+    {
+       while (pos + 8 <= size)
+       {
+@@ -801,9 +810,13 @@ static bool dual_apply_blob(int hidden, const uint8_t *blob, size_t size)
+          memcpy(rom + off, blob + pos + 8, n);
+          pos += 8 + n;
+       }
+-      return ngpb_ngpm_load(blob + 8) != 0;
+    }
+-   return ngpm_load(blob + 8) != 0;
++   return (hidden ? ngpb_ngpm_load(blob + 8) : ngpm_load(blob + 8)) != 0;
++}
++
++static bool dual_apply_blob(int hidden, const uint8_t *blob, size_t size)
++{
++   return dual_apply_blob_fresh(hidden, blob, size, 0);
+ }
+ 
+ static bool dual_hook_link(unsigned my_slot, const uint8_t *own, size_t own_size,
+@@ -869,6 +882,60 @@ static uint32_t dual_hook_hash(unsigned slot)
+    return dual_is_own(slot) ? ngpm_hash() : ngpb_ngpm_hash();
+ }
+ 
++/* Both machines as they are now (a resync): slot 0's, then slot 1's, each
++ * after its length. */
++static bool dual_hook_save_all(uint8_t **blob, size_t *size)
++{
++   uint8_t *part[2] = { NULL, NULL }, *out;
++   size_t len[2] = { 0, 0 };
++   unsigned s;
++   for (s = 0; s < 2; s++)
++      if (!dual_pack_machine(!dual_is_own(s), &part[s], &len[s]))
++      {
++         free(part[0]);
++         return false;
++      }
++   if (!(out = (uint8_t*)malloc(8 + len[0] + len[1])))
++   {
++      free(part[0]); free(part[1]);
++      return false;
++   }
++   put32le(out, (uint32_t)len[0]);
++   memcpy(out + 4, part[0], len[0]);
++   put32le(out + 4 + len[0], (uint32_t)len[1]);
++   memcpy(out + 8 + len[0], part[1], len[1]);
++   free(part[0]); free(part[1]);
++   *blob = out;
++   *size = 8 + len[0] + len[1];
++   return true;
++}
++
++/* ...and back: both machines become exactly what the blob holds. The
++ * serial lines and their bytes in flight are in each state. */
++static bool dual_hook_load_all(const uint8_t *blob, size_t size)
++{
++   size_t pos = 0;
++   unsigned s;
++   for (s = 0; s < 2; s++)
++   {
++      uint32_t n;
++      /* (copied: the states hold 64 bit fields and want them aligned) */
++      uint8_t *copy;
++      bool ok;
++      if (size - pos < 4 || (n = get32le(blob + pos)) > size - pos - 4)
++         return false;
++      if (!(copy = (uint8_t*)malloc(n ? n : 1)))
++         return false;
++      memcpy(copy, blob + pos + 4, n);
++      ok = dual_apply_blob_fresh(!dual_is_own(s), copy, n, 1);
++      free(copy);
++      if (!ok)
++         return false;
++      pos += 4 + n;
++   }
++   return pos == size;
++}
++
+ static void dual_hook_message(const char *text, unsigned ms)
+ {
+    struct retro_message msg;
+@@ -920,6 +987,8 @@ static void dual_register(void)
+       dual_hook_reset_all,
+       dual_hook_hash,
+       dual_hook_message,
++      dual_hook_save_all,
++      dual_hook_load_all,
+    };
+    dual_set_hooks(&hooks);
+    dual_game_loaded(dual_fnv(2166136261u, dual_rom, dual_rom_size),
+diff --git a/libretro/ngp_dual.cpp b/libretro/ngp_dual.cpp
+index 33e44b6..49b6e75 100644
+--- a/libretro/ngp_dual.cpp
++++ b/libretro/ngp_dual.cpp
+@@ -30,6 +30,9 @@
+ //     READY (input delay)    -------->
+ //     INPUT (frame, buttons) <-------->   INPUT, every frame
+ //     HASH (both Neo Geo Pockets) <-------->   HASH: the copies must agree
++//     RESYNC (at frame R)    -------->   when they did not: from frame R
++//     SYNC (both machines at R) ----->   both run the host's copies
++//     SYNCED                 <--------
+ //
+ // Both games restart once when the link starts (games look for the cable at
+ // boot), each one keeping its own save. The buttons for frame N are sent at
+@@ -37,6 +40,13 @@
+ // both Neo Geo Pockets. A console that does not have the other's buttons yet
+ // shows the last frame again and tries later.
+ //
++// When a check differs, the host picks a frame R about a second ahead (the
++// client cannot be there yet: it needs the host's buttons for every frame),
++// saves both Neo Geo Pockets as they are when it gets there and sends them;
++// the client stops at R until they are in and runs on from them. The buttons
++// never stop flowing, so nothing else has to be agreed again. A link that
++// keeps going out of sync (DUAL_RESYNC_MAX in DUAL_RESYNC_WINDOW_US) ends.
++//
+ // Both consoles also show frame N at the same time, so that the screens
+ // (and the speakers) go together: each one tells the other how far ahead it
+ // thinks it is, and the one that is ahead waits a frame now and then.
+@@ -59,7 +69,7 @@ typedef int32_t s32;
+ typedef int64_t s64;
+ 
+ #define DUAL_HEADER        0x4E474431   // NGD1 (Neo Geo Pocket, Dual)
+-#define DUAL_VERSION       1
++#define DUAL_VERSION       2   // 2: resync instead of ending the link
+ 
+ // Packets: header, type | sender's slot << 8 (FF: none yet), words, data.
+ #define DPK_HELLO          1   // version, rom, settings, host
+@@ -73,6 +83,9 @@ typedef int64_t s64;
+ #define DPK_START          9   // client id of each slot
+ #define DPK_GO             10  // the states can go
+ #define DPK_GIVEUP         11  // no dual link in this session
++#define DPK_RESYNC         12  // frame the host's machines are sent for
++#define DPK_SYNC           13  // frame, offset, total (coded) size, data
++#define DPK_SYNCED         14  // frame: the client runs on from them
+ 
+ #define NP                 2           // Neo Geo Pockets on the cable
+ #define DUAL_NO_SLOT       0xFF
+@@ -95,6 +108,10 @@ typedef int64_t s64;
+ #define DUAL_DELAY_MORE    4           // Most frames added to the input delay
+ #define DUAL_DELAY_CALM_US 60000000    // Peer happy this long: one frame less
+ #define DUAL_DELAY_CALM_MAX 600000000  // (twice as long each time that was wrong)
++#define DUAL_RESYNC_AHEAD  60          // Frames from a bad check to the resync
++#define DUAL_RESYNC_US     10000000    // Client: longest wait for the machines
++#define DUAL_RESYNC_MAX    3           // Resyncs that may follow each other...
++#define DUAL_RESYNC_WINDOW_US 30000000 // ...this closely before the link ends
+ 
+ #define DUAL_MSG_DIFFER  "NGP link: games or settings differ, no link"
+ 
+@@ -165,6 +182,15 @@ static struct
+     u32 peer_pos_n;
+     s32 peer_lead;                // How far ahead of us the peer says it is
+     u32 sync_next;                // No waiting before this frame
++
++    // Resync: both machines replaced by the host's at frame resync_at.
++    u32 resync_at;                // + 1; 0: none planned
++    u32 synced_at;                // + 1: checks of earlier frames are stale
++    std::vector<u8> sync_pack;    // Client: the host's machines, coded, as they come
++    u32 sync_len, sync_rcvd;
++    u64 t_resync_wait;            // Client: since it stopped at resync_at
++    u64 t_resync[DUAL_RESYNC_MAX];// Host: when the last ones were planned
++    u32 resyncs;
+ } ds;
+ 
+ /* ---- helpers --------------------------------------------------------------- */
+@@ -306,6 +332,7 @@ static void dual_free_states(void)
+     std::vector<u8>().swap(ds.own);
+     std::vector<u8>().swap(ds.own_pack);
+     std::vector<u8>().swap(ds.peer_pack);
++    std::vector<u8>().swap(ds.sync_pack);
+ }
+ 
+ // Back to a single Neo Geo Pocket: the player's one goes on, unplugged.
+@@ -404,6 +431,9 @@ static void dual_session_reset(void)
+     memset(ds.my_hash, 0, sizeof(ds.my_hash));
+     memset(ds.peer_hash, 0, sizeof(ds.peer_hash));
+     ds.hash_done = ds.hash_bad = 0;
++    ds.resync_at = ds.synced_at = 0;
++    ds.sync_len = ds.sync_rcvd = 0;
++    ds.resyncs = 0;
+     ds.peer_pos_n = 0;
+     ds.peer_lead = 0;
+     for (s = 0; s < NP; s++)
+@@ -435,6 +465,8 @@ static void dual_start_running(void)
+     ds.calm_us = DUAL_DELAY_CALM_US;
+     ds.sync_next = DUAL_SYNC_GAP;
+     ds.reset_wanted = false;
++    ds.resync_at = ds.synced_at = 0;
++    ds.sync_len = ds.sync_rcvd = 0;
+     ds.t_heard[0] = ds.t_heard[1] = now_us();
+     snprintf(msg, sizeof(msg), "NGP link: both Neo Geo Pockets connected (%u frames of delay)",
+              (unsigned)ds.delay);
+@@ -688,6 +720,17 @@ static s32 dual_lead(u64 now)
+     return (s32)((s64)ds.frame * ds.frame_us - (s64)now - best);
+ }
+ 
++// Client: run on from the host's machines.
++static bool dual_load_sync(void)
++{
++    std::vector<u8> raw;
++    bool ok = ds.sync_len && rle_unpack(raw, &ds.sync_pack[0], ds.sync_len) &&
++              hk.load_all && hk.load_all(raw.empty() ? NULL : &raw[0], raw.size());
++    std::vector<u8>().swap(ds.sync_pack);
++    ds.sync_len = ds.sync_rcvd = 0;
++    return ok;
++}
++
+ int dual_frame_begin(uint32_t local_keys)
+ {
+     const u32 f = ds.frame;
+@@ -731,6 +774,43 @@ int dual_frame_begin(uint32_t local_keys)
+         ds.sent_upto++;
+     }
+ 
++    // Client: the host's machines for this frame, before it runs.
++    if (!ds.is_host && ds.resync_at == f + 1)
++    {
++        if (!ds.t_resync_wait)
++            ds.t_resync_wait = t0;
++        while (!(ds.sync_len && ds.sync_rcvd >= ds.sync_len))
++        {
++            if (ds.state != DS_RUN)
++                return DUAL_FRAME_WAIT;
++            if (now_us() - ds.t_resync_wait > DUAL_RESYNC_US)
++            {
++                dual_send_peer(DPK_BYE, NULL, 0, NULL, 0);
++                dual_stop("NGP link: the resync did not arrive");
++                return DUAL_FRAME_WAIT;
++            }
++            if (now_us() - t0 > DUAL_STALL_US)
++                return DUAL_FRAME_WAIT;
++            poll_receive();
++            if (!(ds.sync_len && ds.sync_rcvd >= ds.sync_len))
++                usleep(250);
++        }
++        if (!dual_load_sync())
++        {
++            dual_send_peer(DPK_BYE, NULL, 0, NULL, 0);
++            dual_stop("NGP link: could not take the host's machines");
++            return DUAL_FRAME_WAIT;
++        }
++        {
++            u32 w[1] = { f };
++            dual_send_peer(DPK_SYNCED, w, 1, NULL, 0);
++        }
++        ds.synced_at = f + 1;
++        ds.resync_at = 0;
++        ds.t_resync_wait = 0;
++        dual_msg("NGP link: back in sync");
++    }
++
+     // The peer's for frame f.
+     while (ds.frame_ok[fi] != f + 1)
+     {
+@@ -762,8 +842,15 @@ int dual_frame_begin(uint32_t local_keys)
+     hk.set_keys(peer, ds.keys[fi] & ~DUAL_KEY_RESET);
+     // Test of the agreement check: the copy of the other Neo Geo Pocket gets other
+     // buttons for a while.
+-    if (getenv("GEARSYSTEM_DUAL_FAULT") && ds.my_slot == 0 && f >= 300 && f < 330)
+-        hk.set_keys(peer, (ds.keys[fi] & ~DUAL_KEY_RESET) ^ DUAL_KEY_UP);
++    // GEARSYSTEM_DUAL_FAULT=N repeats it every N frames (else once, at 300).
++    {
++        const char* fault = getenv("GEARSYSTEM_DUAL_FAULT");
++        const u32 every = fault ? (u32)atoi(fault) : 0;
++        const u32 at = every > 30 ? f % every : f;
++        if (fault && ds.my_slot == 0 && (every > 30 ? f >= every : true) &&
++            at >= (every > 30 ? 0u : 300u) && at < (every > 30 ? 30u : 330u))
++            hk.set_keys(peer, (ds.keys[fi] & ~DUAL_KEY_RESET) ^ DUAL_KEY_UP);
++    }
+     return DUAL_FRAME_RUN;
+ }
+ 
+@@ -776,24 +863,75 @@ static void dual_check_hash(u32 f)
+     const u32* theirs = ds.peer_hash[i];
+     if (mine[0] != f + 1 || theirs[0] != f + 1 || ds.hash_done >= f + 1)
+         return;
++    // From before the last resync: those machines are gone.
++    if (f + 1 < ds.synced_at)
++        return;
+     ds.hash_done = f + 1;
+     if (getenv("GEARSYSTEM_DUAL_DEBUG"))
+         fprintf(stderr, "[dual] slot %u frame %u: ours %08x %08x, theirs %08x %08x\n",
+                 ds.my_slot, (unsigned)f, mine[1], mine[2], theirs[1], theirs[2]);
+     if (mine[1] == theirs[1] && mine[2] == theirs[2])
+         return;
+-    if (f >= DUAL_HASH_EVERY && ds.hash_bad == f + 1 - DUAL_HASH_EVERY)
++    ds.hash_bad = f + 1;
++    // The host decides (the client sees the same two hashes): one resync
++    // at a time, and not without end.
++    if (!ds.is_host || ds.resync_at)
++        return;
+     {
++        const u64 now = now_us();
++        const u32 at = ds.frame + DUAL_RESYNC_AHEAD;
++        u32 w[1] = { at };
++        if (ds.resyncs >= DUAL_RESYNC_MAX &&
++            now - ds.t_resync[ds.resyncs % DUAL_RESYNC_MAX] < DUAL_RESYNC_WINDOW_US)
++        {
++            dual_send_peer(DPK_BYE, NULL, 0, NULL, 0);
++            dual_stop("NGP link: the consoles keep going out of sync");
++            return;
++        }
++        ds.t_resync[ds.resyncs++ % DUAL_RESYNC_MAX] = now;
++        ds.resync_at = at + 1;
++        dual_send_peer(DPK_RESYNC, w, 1, NULL, 0);
++        dual_msg("NGP link: out of sync, resyncing");
++    }
++}
++
++// Host, at the resync frame: both machines as they are, to the client.
++static void dual_send_sync(u32 at)
++{
++    uint8_t* blob = NULL;
++    size_t size = 0;
++    std::vector<u8> raw, pack;
++    u32 off;
++    if (!hk.save_all || !hk.save_all(&blob, &size))
++    {
++        free(blob);
+         dual_send_peer(DPK_BYE, NULL, 0, NULL, 0);
+-        dual_stop("NGP link: the consoles went out of sync");
++        dual_stop("NGP link: could not take the machines to resync");
+         return;
+     }
+-    ds.hash_bad = f + 1;
++    raw.assign(blob, blob + size);
++    free(blob);
++    rle_pack(pack, raw);
++    for (off = 0; off < pack.size(); off += DUAL_CHUNK)
++    {
++        u32 w[3] = { at, off, (u32)pack.size() };
++        const u32 len = MIN((u32)DUAL_CHUNK, (u32)pack.size() - off);
++        dual_send_peer(DPK_SYNC, w, 3, &pack[off], len);
++    }
++    ds.synced_at = at + 1;
+ }
+ 
+ void dual_frame_end(void)
+ {
+     const u32 f = ds.frame++;
++    // The resync frame is next: the machines as they are now go out.
++    if (ds.is_host && ds.resync_at == ds.frame + 1)
++    {
++        dual_send_sync(ds.frame);
++        ds.resync_at = 0;
++        if (ds.state != DS_RUN)
++            return;
++    }
+     if (f % DUAL_HASH_EVERY == 0)
+     {
+         u32 w[1 + NP];
+@@ -966,6 +1104,48 @@ void dual_net_receive(const void* buf, size_t len, uint16_t client_id)
+         }
+         break;
+ 
++    case DPK_RESYNC:
++        if (len >= 12 && !ds.is_host && from == 0 && ds.state == DS_RUN)
++        {
++            const u32 at = word(buf, 2);
++            if (at < ds.frame)
++            {
++                // Already past it (cannot happen: it needs the host's buttons)
++                dual_send_peer(DPK_BYE, NULL, 0, NULL, 0);
++                dual_stop("NGP link: too far ahead to resync");
++                break;
++            }
++            ds.resync_at = at + 1;
++            ds.sync_len = ds.sync_rcvd = 0;
++            ds.t_resync_wait = 0;
++            dual_msg("NGP link: out of sync, resyncing");
++        }
++        break;
++
++    case DPK_SYNC:
++        if (len > 20 && !ds.is_host && from == 0 && ds.state == DS_RUN &&
++            ds.resync_at == word(buf, 2) + 1)
++        {
++            const u32 off = word(buf, 3);
++            const u32 total = word(buf, 4);
++            const u32 dlen = (u32)len - 20;
++            if (total <= 2 * (DUAL_STATE_MAX + DUAL_STATE_MAX / 64) && off <= total &&
++                dlen <= total - off)
++            {
++                if (ds.sync_pack.size() != total)
++                    ds.sync_pack.resize(total);
++                memcpy(&ds.sync_pack[off], (const u8*)buf + 20, dlen);
++                ds.sync_len = total;
++                ds.sync_rcvd += dlen;
++            }
++        }
++        break;
++
++    case DPK_SYNCED:
++        if (len >= 12 && ds.is_host && from == 1)
++            dual_msg("NGP link: back in sync");
++        break;
++
+     case DPK_GIVEUP:
+         if (!ds.is_host && client_id == 0)
+             dual_stop(DUAL_MSG_DIFFER);
+diff --git a/libretro/ngp_dual.h b/libretro/ngp_dual.h
+index 56bf566..6bac0ce 100644
+--- a/libretro/ngp_dual.h
++++ b/libretro/ngp_dual.h
+@@ -45,6 +45,10 @@ struct dual_hooks
+     // What the game of a slot can see, hashed.
+     uint32_t (*hash)(unsigned slot);
+     void (*message)(const char* text, unsigned ms);
++    // Both machines as they are, and back (a resync): a malloc'd buffer
++    // the session frees.
++    bool (*save_all)(uint8_t** blob, size_t* size);
++    bool (*load_all)(const uint8_t* blob, size_t size);
+ };
+ 
+ void dual_set_hooks(const struct dual_hooks* hooks);
+diff --git a/tools/dualtest/dualtest.c b/tools/dualtest/dualtest.c
+index c5eaa77..51a8b7e 100644
+--- a/tools/dualtest/dualtest.c
++++ b/tools/dualtest/dualtest.c
+@@ -422,7 +422,7 @@ int main(int argc, char** argv)
+             printf("  FAIL: %s\n", c->last_msg);
+             fail = 1;
+         }
+-        if (!getenv("DUAL_OFF") && !strstr(c->last_msg, "connected"))
++        if (!getenv("DUAL_OFF") && !strstr(c->last_msg, "connected") && !strstr(c->last_msg, "back in sync"))
+         {
+             printf("  FAIL: never linked\n");
+             fail = 1;
