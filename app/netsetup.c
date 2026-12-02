@@ -1350,6 +1350,10 @@ static bool scan_core_file_cached(const char* path, NS_CoreInfo* out,
 }
 
 int NS_coreManifest(NS_CoreInfo* out, int max) {
+#ifdef NS_TEST_MANIFEST
+	/* Tests that include this file supply the cores (testing/test-multi-guest.c). */
+	return NS_TEST_MANIFEST(out, max);
+#endif
 	int n = 0;
 	for (size_t i = 0; i < sizeof(MANIFEST_CORES)/sizeof(MANIFEST_CORES[0]) && n < max; i++) {
 		memset(&out[n], 0, sizeof(out[n]));
@@ -1406,6 +1410,7 @@ typedef struct __attribute__((packed)) {
 
 static int core_listen_fd = -1;
 static char core_last_peer[NS_IP_LEN];
+
 
 /* One monotonic deadline covers the complete manifest exchange. Nonblocking
  * I/O plus poll keeps it enforceable even on accepted blocking sockets. */
@@ -1481,7 +1486,11 @@ static uint32_t instanced_available_mask(void);
  * mask, which an older build ignores (it masks the bits it knows), and a
  * block follows the manifest only from a sender that set the bit. */
 #define INST_CAP_LINKOPTS (1u << 31)
-#define LINKOPTS_MAX 1024
+/* Received link-options block. A 2-player session's block stays under 1024
+ * (what older builds accept); the lines for 3-4 players only go to builds
+ * with NPF_MULTIPEER, which take this much. */
+#define LINKOPTS_MAX 4096
+#define LINKOPTS_LEGACY_MAX 1024
 
 static const char* const LINK_KEYS[] = {
 	"armgba_link_mode", "armgba_link_players", "armgba_link_port",
@@ -1493,6 +1502,27 @@ static const char* const LINK_KEYS[] = {
 static char local_link_opts[LINKOPTS_MAX + 1];
 static char peer_link_opts[LINKOPTS_MAX + 1];
 static bool peer_link_opts_present;
+
+/* Host: every guest admitted to this session (up to three: four players),
+ * with what it sent, so each later guest's arrival decides again for all of
+ * them. The session has 1 + host_guest_count players; a guest picks up a
+ * later decision by syncing again (it does before each game). */
+#define NS_MAX_GUESTS 3
+typedef struct {
+	char        ip[NS_IP_LEN];
+	NS_CoreInfo cores[NS_MAX_MANIFEST];
+	int         n;
+	bool        compat_enabled, force_compat;
+	uint32_t    instanced;
+	char        link_opts[LINKOPTS_MAX + 1];
+	bool        link_opts_present;
+} HostGuest;
+static HostGuest host_guests[NS_MAX_GUESTS];
+static int host_guest_count;
+static int session_players = 2;   /* host: 1 + guests; guest: as the host said */
+/* Host, 3-4 players: the merged compatibility decision it sends (see
+ * compat_merge_guests), worked out before its manifest goes back. */
+static char host_multi_lines[LINKOPTS_MAX];
 
 /* key = "value" lines, as RetroArch writes core options. */
 static bool opt_file_value(const char* path, const char* key, char* out, size_t cap) {
@@ -1732,26 +1762,41 @@ void NS_enginePinsClear(void) {
 
 bool NS_enginePinGet(const char* sys, char* name, size_t cap) { return engine_pin(sys, name, cap); }
 
-/* Host: the guest's capabilities came with its manifest. */
+/* Host: every admitted guest's capabilities came with its manifest; the
+ * session runs what all of them and the host share (a later guest that
+ * lacks an engine narrows that system for everyone). */
 static void decide_engines(void) {
 	engine_choice[0] = engine_hints[0] = '\0';
 	char text[512];
-	NS_EngineCaps host, guest;
-	if (!peer_link_opts_present ||
-	    !link_opt_value(peer_link_opts, "netplay_engines", text, sizeof(text)) ||
-	    !NS_engineCapsDecode(text, &guest)) {
-		ns_log("engines: the guest sent none (older build); each device runs its own cores\n");
-		return;
+	NS_EngineCaps all[1 + NS_MAX_GUESTS];
+	const NS_EngineCaps* ptr[1 + NS_MAX_GUESTS];
+	engine_local_caps(&all[0]);
+	ptr[0] = &all[0];
+	int count = 1;
+	for (int g = 0; g < host_guest_count; g++) {
+		if (!host_guests[g].link_opts_present ||
+		    !link_opt_value(host_guests[g].link_opts, "netplay_engines", text, sizeof(text)) ||
+		    !NS_engineCapsDecode(text, &all[count])) {
+			ns_log("engines: guest %s sent none (older build); each device runs its own cores\n",
+			       host_guests[g].ip);
+			return;
+		}
+		ptr[count] = &all[count];
+		count++;
 	}
-	engine_local_caps(&host);
+	if (count < 2) return;
+	NS_EngineCaps host = all[0], guest = all[1];
 	size_t n = 0, h = 0;
 	for (int s = 0; s < NS_engineSystemCount(); s++) {
 		const char* sys = NS_engineSystemAt(s);
 		char hint[64];
-		int e = NS_engineResolve(sys, &host, &guest, hint, sizeof(hint));
+		int e = NS_engineResolveN(sys, ptr, count, hint, sizeof(hint));
 		char pin[48];
 		if (engine_pin(sys, pin, sizeof(pin))) {
+			/* A pin must hold for every device. */
 			int p = NS_enginePinned(sys, pin, &host, &guest);
+			for (int d = 2; p >= 0 && d < count; d++)
+				if (NS_enginePinned(sys, pin, &host, ptr[d]) < 0) p = -1;
 			if (p >= 0) {
 				ns_log("engines: %s pinned to %s (table: %s)\n", sys, pin, e >= 0 ? NS_engineAt(e)->name : "none");
 				e = p;
@@ -1772,8 +1817,8 @@ static void decide_engines(void) {
 		engine_choice[0] = engine_hints[0] = '\0';
 		return;
 	}
-	ns_log("engines: tiers host=%d guest=%d -> %s%s%s\n", host.tier, guest.tier, engine_choice,
-	       engine_hints[0] ? " | hints " : "", engine_hints);
+	ns_log("engines: %d players, tiers host=%d guest=%d%s -> %s%s%s\n", count, host.tier, guest.tier,
+	       count > 2 ? " (and more)" : "", engine_choice, engine_hints[0] ? " | hints " : "", engine_hints);
 }
 
 /* Guest: take the host's decision, keeping only engines this device has. */
@@ -1884,8 +1929,12 @@ static bool rollback_decided;   /* the host's manifest carries rollback_chosen *
 
 static void decide_rollback(void) {
 	bool peer_knows = (peer_features() & NPF_ROLLBACK) != 0;
-	rollback_chosen = NS_settings()->rollback && peer_knows;
+	rollback_chosen = NS_settings()->rollback && peer_knows && host_guest_count <= 1;
 	rollback_decided = true;
+	if (host_guest_count > 1) {
+		ns_log("rollback: off for %d players (two only)\n", host_guest_count + 1);
+		return;
+	}
 	if (NS_settings()->rollback && !peer_knows)
 		ns_log("rollback: the guest's build cannot take part (features %08x); lockstep\n",
 		       peer_features());
@@ -2097,6 +2146,13 @@ static bool send_manifest_to(int fd, NS_CoreInfo* m, int n, int64_t deadline) {
 		w = snprintf(local_link_opts + used, sizeof(local_link_opts) - used,
 		             "netplay_features=%x\n", (unsigned)NPF_LOCAL);
 	if (w <= 0 || (size_t)w >= sizeof(local_link_opts) - used) local_link_opts[used] = '\0';
+	else used += (size_t)w;
+	/* Host of 3-4 players: the session's count and its merged decision (only
+	 * NPF_MULTIPEER builds take part, and they read a block this long). */
+	if (host_multi_lines[0]) {
+		w = snprintf(local_link_opts + used, sizeof(local_link_opts) - used, "%s", host_multi_lines);
+		if (w <= 0 || (size_t)w >= sizeof(local_link_opts) - used) local_link_opts[used] = '\0';
+	}
 	uint32_t hdr[5] = { htonl(CORE_MAGIC), htonl((uint32_t)n),
 	                    htonl(NS_settings()->compatibility_cores ? 1u : 0u),
 	                    htonl(NS_settings()->force_compatibility ? 1u : 0u),
@@ -2276,13 +2332,23 @@ static uint32_t instanced_available_mask(void) {
 	return mask;
 }
 
-static int select_compatibility(NS_CoreInfo* mine, int mn, NS_CoreInfo* theirs, int tn,
-								bool peer_enabled, bool peer_force,
-								uint32_t peer_instanced) {
-	char selected[NS_MAX_MANIFEST][32];
-	char mismatched[NS_MAX_MANIFEST][32];
-	int count = 0;
-	int mismatch_count = 0;
+/* What one pair of devices needs, from their manifests: the packaged
+ * compatibility cores both must run, the cores that differ with none to fall
+ * back on, the paired cores both can run, and whether the peer runs 32-bit
+ * cores only (an A30). */
+typedef struct {
+	char     selected[NS_MAX_MANIFEST][32];
+	int      count;
+	char     mismatched[NS_MAX_MANIFEST][32];
+	int      mismatch_count;
+	uint32_t instanced;
+	bool     peer32_only;
+} CompatPair;
+
+static void compat_pair(NS_CoreInfo* mine, int mn, NS_CoreInfo* theirs, int tn,
+                        bool peer_enabled, bool peer_force, uint32_t peer_instanced,
+                        CompatPair* out) {
+	memset(out, 0, sizeof(*out));
 	bool enabled = NS_settings()->compatibility_cores && peer_enabled;
 	bool forced = enabled && (NS_settings()->force_compatibility || peer_force);
 
@@ -2291,7 +2357,7 @@ static int select_compatibility(NS_CoreInfo* mine, int mn, NS_CoreInfo* theirs, 
 		NS_CoreInfo* b = find_core(theirs, tn, MANIFEST_CORES[i]);
 		if (forced && (a || b)) {
 			if (compatibility_builds_match(a, b)) {
-				snprintf(selected[count++], sizeof(selected[0]), "%s", MANIFEST_CORES[i]);
+				snprintf(out->selected[out->count++], sizeof(out->selected[0]), "%s", MANIFEST_CORES[i]);
 				ns_log("%s: testing override selected the packaged compatibility core\n",
 				       MANIFEST_CORES[i]);
 			} else {
@@ -2305,34 +2371,39 @@ static int select_compatibility(NS_CoreInfo* mine, int mn, NS_CoreInfo* theirs, 
 			continue;
 		}
 		if (enabled && compatibility_builds_match(a, b)) {
-			snprintf(selected[count++], sizeof(selected[0]), "%s", MANIFEST_CORES[i]);
+			snprintf(out->selected[out->count++], sizeof(out->selected[0]), "%s", MANIFEST_CORES[i]);
 			ns_log("%s: installed builds differ; both will use compatibility cores\n",
 			       MANIFEST_CORES[i]);
 		} else if (a && b && (a->installed || b->installed)) {
-			snprintf(mismatched[mismatch_count++], sizeof(mismatched[0]), "%s",
+			snprintf(out->mismatched[out->mismatch_count++], sizeof(out->mismatched[0]), "%s",
 			         MANIFEST_CORES[i]);
 			ns_log("%s: installed builds differ and no common compatibility core is enabled\n",
 			       MANIFEST_CORES[i]);
 		}
 	}
 	uint32_t local_instanced = instanced_available_mask();
-	uint32_t instanced = local_instanced & peer_instanced;
+	out->instanced = local_instanced & peer_instanced;
 	ns_log("paired cores: here=0x%x peer=0x%x agreed=0x%x (gambatte=%d mgba=%d)\n",
-	       local_instanced, peer_instanced, instanced,
-	       (instanced & INST_CAP_GAMBATTE) ? 1 : 0,
-	       (instanced & INST_CAP_MGBA) ? 1 : 0);
+	       local_instanced, peer_instanced, out->instanced,
+	       (out->instanced & INST_CAP_GAMBATTE) ? 1 : 0,
+	       (out->instanced & INST_CAP_MGBA) ? 1 : 0);
 
-	/* Word size agreement. The manifest already carries each core's ELF
-	 * machine, so a 32-bit peer (EM_ARM, an A30 that can only run
-	 * RetroArch32) is visible without new wire fields. Only the 64-bit
-	 * side acts: it drops to its 32-bit RetroArch and cores at launch. */
-	bool local_32 = !strcmp(compatibility_arch(), "armv7");
+	/* The manifest carries each core's ELF machine, so a 32-bit peer
+	 * (EM_ARM, an A30 that can only run RetroArch32) is visible without new
+	 * wire fields. */
 	bool peer_32 = false, peer_64 = false;
 	for (int i = 0; i < tn; i++) {
 		if (theirs[i].machine == 40) peer_32 = true;        /* EM_ARM */
 		if (theirs[i].machine == 183) peer_64 = true;       /* EM_AARCH64 */
 	}
-	bool ra32 = !local_32 && peer_32 && !peer_64;
+	out->peer32_only = peer_32 && !peer_64;
+}
+
+/* Word size agreement: only the 64-bit side acts, dropping to its 32-bit
+ * RetroArch and cores at launch when the session holds a 32-bit-only device. */
+static bool compat_ra32_for(bool session_has32) {
+	bool local_32 = !strcmp(compatibility_arch(), "armv7");
+	bool ra32 = !local_32 && session_has32;
 	/* Test override: keep this 64-bit device on its own word size against a
 	 * 32-bit peer, to measure native 64<->32 play (pairs with the shim's
 	 * relaxed_core_identity). A hand-written native_word_size=1 line in
@@ -2349,24 +2420,155 @@ static int select_compatibility(NS_CoreInfo* mine, int mn, NS_CoreInfo* theirs, 
 			}
 		if (f) fclose(f);
 	}
-	ns_log("word size: local=%s peer32=%d peer64=%d -> compat_ra32=%d\n",
-	       local_32 ? "armv7" : "aarch64", peer_32, peer_64, ra32);
+	ns_log("word size: local=%s session32=%d -> compat_ra32=%d\n",
+	       local_32 ? "armv7" : "aarch64", session_has32, ra32);
+	return ra32;
+}
 
+static int write_compat_selection(const CompatPair* c, bool ra32) {
 	char path[512];
 	snprintf(path, sizeof(path), "%s/session.conf", ns_state);
-	if (!write_compat_file(path, selected, count, mismatched, mismatch_count, instanced, ra32)) {
+	if (!write_compat_file(path, c->selected, c->count, c->mismatched, c->mismatch_count,
+	                       c->instanced, ra32)) {
 		ns_log("cannot update compatibility selections in session.conf\n");
 		return -1;
 	}
 	snprintf(path, sizeof(path), "%s/session", ns_state);
-	if (!write_compat_file(path, selected, count, mismatched, mismatch_count, instanced, ra32)) {
+	if (!write_compat_file(path, c->selected, c->count, c->mismatched, c->mismatch_count,
+	                       c->instanced, ra32)) {
 		ns_log("cannot update compatibility selections in active session\n");
 		/* Do not leave a durable selection that disagrees with the active file. */
 		snprintf(path, sizeof(path), "%s/session.conf", ns_state);
-		write_compat_file(path, selected, 0, mismatched, 0, false, false);
+		write_compat_file(path, c->selected, 0, c->mismatched, 0, false, false);
 		return -1;
 	}
-	return count;
+	return c->count;
+}
+
+static int select_compatibility(NS_CoreInfo* mine, int mn, NS_CoreInfo* theirs, int tn,
+								bool peer_enabled, bool peer_force,
+								uint32_t peer_instanced) {
+	CompatPair c;
+	compat_pair(mine, mn, theirs, tn, peer_enabled, peer_force, peer_instanced, &c);
+	return write_compat_selection(&c, compat_ra32_for(c.peer32_only));
+}
+
+static bool name_in(char list[][32], int n, const char* name) {
+	for (int i = 0; i < n; i++) if (!strcmp(list[i], name)) return true;
+	return false;
+}
+
+/* Host, 3-4 players: every pair with a guest, merged. A packaged core any
+ * pair needs, all run; a core that differs somewhere with nothing to fall
+ * back on stays marked; paired cores only where every guest has them; the
+ * 64-bit devices drop to 32-bit if any guest is 32-bit only. */
+static void compat_merge_guests(NS_CoreInfo* mine, int mn, CompatPair* merged, bool* any32) {
+	memset(merged, 0, sizeof(*merged));
+	merged->instanced = ~0u;
+	*any32 = false;
+	for (int g = 0; g < host_guest_count; g++) {
+		HostGuest* hg = &host_guests[g];
+		CompatPair c;
+		compat_pair(mine, mn, hg->cores, hg->n, hg->compat_enabled, hg->force_compat,
+		            hg->instanced, &c);
+		for (int i = 0; i < c.count; i++)
+			if (!name_in(merged->selected, merged->count, c.selected[i]))
+				snprintf(merged->selected[merged->count++], 32, "%s", c.selected[i]);
+		for (int i = 0; i < c.mismatch_count; i++)
+			if (!name_in(merged->mismatched, merged->mismatch_count, c.mismatched[i]))
+				snprintf(merged->mismatched[merged->mismatch_count++], 32, "%s", c.mismatched[i]);
+		merged->instanced &= c.instanced;
+		if (c.peer32_only) *any32 = true;
+	}
+	if (!host_guest_count) merged->instanced = 0;
+	/* A core selected for one pair is not a mismatch for the session. */
+	int keep = 0;
+	for (int i = 0; i < merged->mismatch_count; i++)
+		if (!name_in(merged->selected, merged->count, merged->mismatched[i]))
+			memmove(merged->mismatched[keep++], merged->mismatched[i], 32);
+	merged->mismatch_count = keep;
+}
+
+static void list_join(char list[][32], int n, char* out, size_t cap) {
+	size_t used = 0;
+	out[0] = '\0';
+	for (int i = 0; i < n && used < cap; i++) {
+		int w = snprintf(out + used, cap - used, "%s%s", i ? "," : "", list[i]);
+		if (w < 0 || (size_t)w >= cap - used) break;
+		used += (size_t)w;
+	}
+}
+
+static int list_split(const char* text, char out[][32], int max) {
+	int n = 0;
+	for (const char* p = text; p && *p && n < max; ) {
+		const char* end = strchr(p, ',');
+		size_t len = end ? (size_t)(end - p) : strlen(p);
+		if (len && len < 32) { memcpy(out[n], p, len); out[n][len] = '\0'; n++; }
+		p = end ? end + 1 : NULL;
+	}
+	return n;
+}
+
+/* players= in both session files: the shim's netlink waits for this many. */
+static bool write_players_file(const char* path, int players) {
+	char tmp[560];
+	snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+	FILE* in = fopen(path, "r");
+	if (!in) return false;
+	FILE* out = fopen(tmp, "w");
+	if (!out) { fclose(in); return false; }
+	char line[700];
+	while (fgets(line, sizeof(line), in))
+		if (strncmp(line, "players=", 8)) fputs(line, out);
+	/* Two is the default: a two-player session's files stay as they were. */
+	if (players > 2) fprintf(out, "players=%d\n", players);
+	fclose(in);
+	if (fclose(out) != 0 || rename(tmp, path) != 0) {
+		remove(tmp);
+		return false;
+	}
+	return true;
+}
+
+static bool write_host_multipeer_file(const char* path, bool on) {
+	char tmp[560];
+	snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+	FILE* in = fopen(path, "r");
+	if (!in) return false;
+	FILE* out = fopen(tmp, "w");
+	if (!out) { fclose(in); return false; }
+	char line[700];
+	while (fgets(line, sizeof(line), in))
+		if (strncmp(line, "host_multipeer=", 15)) fputs(line, out);
+	if (on) fprintf(out, "host_multipeer=1\n");
+	fclose(in);
+	if (fclose(out) != 0 || rename(tmp, path) != 0) {
+		remove(tmp);
+		return false;
+	}
+	return true;
+}
+
+static bool settle_host_multipeer(bool on) {
+	char path[512];
+	bool ok = true;
+	snprintf(path, sizeof(path), "%s/session.conf", ns_state);
+	ok &= write_host_multipeer_file(path, on);
+	snprintf(path, sizeof(path), "%s/session", ns_state);
+	ok &= write_host_multipeer_file(path, on);
+	return ok;
+}
+
+static bool settle_players(int players) {
+	char path[512];
+	bool ok = true;
+	snprintf(path, sizeof(path), "%s/session.conf", ns_state);
+	ok &= write_players_file(path, players);
+	snprintf(path, sizeof(path), "%s/session", ns_state);
+	ok &= write_players_file(path, players);
+	if (!ok) ns_log("cannot write the session's player count\n");
+	return ok;
 }
 
 //////////////////////////////////////////////////////////////////////////////
@@ -2427,11 +2629,16 @@ void NS_compatServeTick(void) {
  * not close fd. */
 void NS_compatServeFd(int fd, const char* peer_ip) {
 	core_socket_deadline(fd, CORE_SERVE_IO_MS);
-	if (core_last_peer[0] && strcmp(core_last_peer, peer_ip)) {
+	/* A guest already here syncs again (before each of its games); a new one
+	 * takes a free place while there is one (four players at most). */
+	int slot = -1;
+	for (int g = 0; g < host_guest_count; g++)
+		if (!strcmp(host_guests[g].ip, peer_ip)) slot = g;
+	if (slot < 0 && host_guest_count >= NS_MAX_GUESTS) {
 		uint32_t busy[5] = { htonl(CORE_BUSY), 0, 0, 0, 0 };
 		io_all_to(fd, busy, sizeof(busy), true, CORE_SERVE_IO_MS);
-		ns_log("core compatibility negotiation: %s rejected BUSY; admitted peer is %s\n",
-		       peer_ip, core_last_peer);
+		ns_log("core compatibility negotiation: %s rejected BUSY; %d guests already\n",
+		       peer_ip, host_guest_count);
 		return;
 	}
 
@@ -2446,15 +2653,54 @@ void NS_compatServeFd(int fd, const char* peer_ip) {
 	int tn = recv_manifest_to(fd, theirs, NS_MAX_MANIFEST, deadline,
 	                          &peer_compat_enabled, &peer_force_compatibility,
 	                          &peer_instanced);
-	if (tn >= 0) { decide_engines(); decide_rollback(); }
-	if (tn < 0 ||
-	    !send_manifest_to(fd, mine, n, deadline)) {
+	if (tn < 0) {
 		ns_log("core compatibility negotiation: manifest failed "
 		       "(peer %s went quiet or spoke nonsense)\n", peer_ip);
 		return;
 	}
-	snprintf(core_last_peer, sizeof(core_last_peer), "%s", peer_ip);
-	int selected = select_compatibility(mine, n, theirs, tn,
+	/* What this guest sent, kept for every later decision. */
+	bool added = slot < 0;
+	if (added) slot = host_guest_count;
+	HostGuest* hg = &host_guests[slot];
+	snprintf(hg->ip, sizeof(hg->ip), "%s", peer_ip);
+	memcpy(hg->cores, theirs, sizeof(theirs[0]) * (size_t)tn);
+	hg->n = tn;
+	hg->compat_enabled = peer_compat_enabled;
+	hg->force_compat = peer_force_compatibility;
+	hg->instanced = peer_instanced;
+	snprintf(hg->link_opts, sizeof(hg->link_opts), "%s", peer_link_opts);
+	hg->link_opts_present = peer_link_opts_present;
+	if (added) host_guest_count++;
+	session_players = 1 + host_guest_count;
+	if (added)
+		ns_log("guest %s admitted: %d players\n", peer_ip, session_players);
+
+	decide_engines();
+	decide_rollback();
+	CompatPair merged;
+	bool any32 = false;
+	host_multi_lines[0] = '\0';
+	if (session_players > 2) {
+		compat_merge_guests(mine, n, &merged, &any32);
+		bool local_32 = !strcmp(compatibility_arch(), "armv7");
+		char sel[400], mis[400];
+		list_join(merged.selected, merged.count, sel, sizeof(sel));
+		list_join(merged.mismatched, merged.mismatch_count, mis, sizeof(mis));
+		snprintf(host_multi_lines, sizeof(host_multi_lines),
+		         "session_players=%d\ncompat_selected=%s\ncompat_mismatched=%s\n"
+		         "compat_instanced=%x\nsession_has32=%d\n",
+		         session_players, sel[0] ? sel : "-", mis[0] ? mis : "-",
+		         (unsigned)merged.instanced, (any32 || local_32) ? 1 : 0);
+	}
+	if (!send_manifest_to(fd, mine, n, deadline)) {
+		ns_log("core compatibility negotiation: manifest failed "
+		       "(peer %s went quiet or spoke nonsense)\n", peer_ip);
+		return;
+	}
+	if (!core_last_peer[0]) snprintf(core_last_peer, sizeof(core_last_peer), "%s", peer_ip);
+	int selected = session_players > 2
+	             ? write_compat_selection(&merged, compat_ra32_for(any32))
+	             : select_compatibility(mine, n, theirs, tn,
 	                                    peer_compat_enabled, peer_force_compatibility,
 	                                    peer_instanced);
 	if (selected < 0)
@@ -2464,6 +2710,15 @@ void NS_compatServeFd(int fd, const char* peer_ip) {
 	settle_link_options(true);
 	settle_engines();
 	settle_rollback();
+	settle_players(session_players);
+}
+
+/* Host: the guests admitted so far, first first (the broker lists them). */
+int NS_compatPeers(char ips[][NS_IP_LEN], int max) {
+	int n = 0;
+	for (int g = 0; g < host_guest_count && n < max; g++)
+		snprintf(ips[n++], NS_IP_LEN, "%s", host_guests[g].ip);
+	return n;
 }
 
 //////////////////////////////////////////////////////////////////////////////
@@ -2542,9 +2797,38 @@ int NS_compatSyncFd(int fd, char* err, int errlen) {
 
 	accept_host_engines();
 	accept_host_rollback();
-	int selected = select_compatibility(mine, n, theirs, tn,
-	                                    peer_compat_enabled, peer_force_compatibility,
-	                                    peer_instanced);
+	/* 3-4 players: the host's merged decision for the whole session (it alone
+	 * sees every guest), else this pair's, worked out here as on the host. */
+	char v[400];
+	session_players = 2;
+	if (peer_link_opts_present && link_opt_value(peer_link_opts, "session_players", v, sizeof(v))) {
+		int p = atoi(v);
+		session_players = p >= 2 && p <= 1 + NS_MAX_GUESTS ? p : 2;
+	}
+	int selected;
+	if (session_players > 2) {
+		CompatPair c;
+		memset(&c, 0, sizeof(c));
+		if (link_opt_value(peer_link_opts, "compat_selected", v, sizeof(v)) && strcmp(v, "-"))
+			c.count = list_split(v, c.selected, NS_MAX_MANIFEST);
+		if (link_opt_value(peer_link_opts, "compat_mismatched", v, sizeof(v)) && strcmp(v, "-"))
+			c.mismatch_count = list_split(v, c.mismatched, NS_MAX_MANIFEST);
+		if (link_opt_value(peer_link_opts, "compat_instanced", v, sizeof(v)))
+			c.instanced = (uint32_t)strtoul(v, NULL, 16) & instanced_available_mask();
+		bool has32 = link_opt_value(peer_link_opts, "session_has32", v, sizeof(v)) && !strcmp(v, "1");
+		ns_log("%d players: the host's decision - %d compatibility core(s), paired 0x%x, 32-bit %d\n",
+		       session_players, c.count, (unsigned)c.instanced, has32);
+		selected = write_compat_selection(&c, compat_ra32_for(has32));
+	} else {
+		selected = select_compatibility(mine, n, theirs, tn,
+		                                peer_compat_enabled, peer_force_compatibility,
+		                                peer_instanced);
+	}
+	if (selected >= 0 && !settle_players(session_players)) selected = -1;
+	/* Whether this host takes 3-4 players: then this guest syncs again before
+	 * each game (launcher/guest-sync.sh), to pick up later guests' arrival. */
+	if (selected >= 0 && !settle_host_multipeer((peer_features() & NPF_MULTIPEER) != 0))
+		selected = -1;
 	if (selected == -2)
 		snprintf(err, errlen, "forced compatibility core unavailable");
 	else if (selected < 0)

@@ -43,13 +43,16 @@ static void publish_status(const char* status_path, const NS_SessionInfo* sessio
 	int count = session->psk[0] ? NS_hotspotClients(clients, NS_MAX_CLIENTS) : 0;
 
 	/* LAN hosts do not have a station table owned by hostapd. Compatibility
-	 * negotiation still gives us the admitted peer's address. */
-	const char* negotiated = NS_compatLastPeer();
-	if (count == 0 && negotiated && negotiated[0]) {
-		memset(&clients[0], 0, sizeof(clients[0]));
-		snprintf(clients[0].ip, sizeof(clients[0].ip), "%s", negotiated);
-		snprintf(clients[0].mac, sizeof(clients[0].mac), "compatibility peer");
-		count = 1;
+	 * negotiation still gives us the admitted guests' addresses. */
+	if (count == 0) {
+		char ips[NS_MAX_CLIENTS][NS_IP_LEN];
+		int n = NS_compatPeers(ips, NS_MAX_CLIENTS);
+		for (int i = 0; i < n; i++) {
+			memset(&clients[i], 0, sizeof(clients[i]));
+			snprintf(clients[i].ip, sizeof(clients[i].ip), "%s", ips[i]);
+			snprintf(clients[i].mac, sizeof(clients[i].mac), "compatibility peer");
+		}
+		count = n;
 	}
 
 	char buf[1024];

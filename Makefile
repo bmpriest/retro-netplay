@@ -821,6 +821,7 @@ test:
 	@sh ./shim/test/regressions.sh
 	@sh ./testing/test-compat-deadline.sh
 	@sh ./testing/test-rollback-agree.sh
+	@sh ./testing/test-multi-guest.sh
 	@./testing/test-announce-features.sh
 	@./testing/test-whats-new.sh
 	@sh ./testing/test-save-backup.sh

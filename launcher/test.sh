@@ -717,5 +717,26 @@ rm -f "$ROOT/gambatte_libretro.so" "$ROOT/armgba_libretro.so"
 if [ -n "$SESSION_BEFORE" ]; then printf '%s\n' "$SESSION_BEFORE" > "$STATE/session"; else rm -f "$STATE/session"; fi
 
 echo
+echo "== a guest syncs with its host before a game, when the host takes 3-4 players"
+GS=$(mktemp -d)
+mkdir -p "$GS/pak/bin/tg5040" "$GS/pak/launcher" "$GS/state"
+cp "$FLAT/guest-sync.sh" "$GS/pak/launcher/"
+printf '#!/bin/sh\necho "$*" >> "%s/ran"\nexit ${FAKE_RC:-0}\n' "$GS" > "$GS/pak/bin/tg5040/netplay.elf"
+chmod +x "$GS/pak/bin/tg5040/netplay.elf"
+gs() { NETPLAY_PAK="$GS/pak" NETPLAY_STATE="$GS/state" PLATFORM=tg5040 LOGS_PATH="$GS/logs" \
+	sh "$GS/pak/launcher/guest-sync.sh" 2>/dev/null; echo "rc=$?"; }
+printf 'role=client\npeer=10.0.0.1\n' > "$GS/state/session"
+check "a guest of an older (2-player) host does not sync" "$(gs; cat "$GS/ran" 2>/dev/null)" "rc=0"
+printf 'role=client\npeer=10.0.0.1\nhost_multipeer=1\n' > "$GS/state/session"
+check "a guest of a 3-4 player host syncs" "$(gs; cat "$GS/ran" 2>/dev/null)" "rc=0
+--ctl sync"
+rm -f "$GS/ran"
+check "a failed sync still lets the game launch" "$(FAKE_RC=1 gs)" "rc=0"
+rm -f "$GS/ran"
+printf 'role=host\nhost_multipeer=1\n' > "$GS/state/session"
+check "the host does not sync" "$(gs; cat "$GS/ran" 2>/dev/null)" "rc=0"
+rm -rf "$GS"
+
+echo
 [ "$fail" -eq 0 ] && echo "PASS" || echo "FAIL"
 exit $fail

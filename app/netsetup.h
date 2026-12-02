@@ -419,6 +419,8 @@ bool NS_compatServeStart(void);
 void NS_compatServeTick(void);
 void NS_compatServeStop(void);
 const char* NS_compatLastPeer(void);
+/* Host: every guest admitted to the session, first first; how many. */
+int NS_compatPeers(char ips[][NS_IP_LEN], int max);
 
 /* Client: compare manifests with the host. Returns the number of compatibility
  * fallbacks selected on both devices, or -1 on failure. */
