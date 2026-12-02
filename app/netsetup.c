@@ -1389,6 +1389,15 @@ int NS_coreManifest(NS_CoreInfo* out, int max) {
 
 #define CORE_MAGIC 0x4E504333u   /* 'NPC3': metadata-only compatibility protocol */
 #define CORE_BUSY  0x42555359u   /* 'BUSY': this session already admitted a peer */
+/* 'OLD!': a third (or fourth) player cannot join, because a device already in
+ * the session runs a build that plays two only (no NPF_MULTIPEER). Sent only
+ * to a guest that would understand it; an older one is told BUSY. */
+#define CORE_OLD   0x4f4c4421u
+/* The features this build announces at arming; a test can stand in an
+ * older build's. */
+#ifndef NS_SENT_FEATURES
+#define NS_SENT_FEATURES NPF_LOCAL
+#endif
 #define CORE_IO_MS   30000
 /* The host serves this from its render loop, so its budget is a frozen UI, not
  * merely a slow transfer. The exchange is a few KB on a LAN: a healthy peer is
@@ -2233,11 +2242,11 @@ static bool send_manifest_to(int fd, NS_CoreInfo* m, int n, int64_t deadline) {
 	 * decision (a guest's manifest goes first). */
 	if (rollback_decided)
 		w = snprintf(local_link_opts + used, sizeof(local_link_opts) - used,
-		             "netplay_features=%x\nrollback_chosen=%d\n", (unsigned)NPF_LOCAL,
+		             "netplay_features=%x\nrollback_chosen=%d\n", (unsigned)NS_SENT_FEATURES,
 		             rollback_chosen ? 1 : 0);
 	else
 		w = snprintf(local_link_opts + used, sizeof(local_link_opts) - used,
-		             "netplay_features=%x\n", (unsigned)NPF_LOCAL);
+		             "netplay_features=%x\n", (unsigned)NS_SENT_FEATURES);
 	if (w <= 0 || (size_t)w >= sizeof(local_link_opts) - used) local_link_opts[used] = '\0';
 	else used += (size_t)w;
 	/* Host of 3-4 players: the session's count and its merged decision (only
@@ -2277,6 +2286,7 @@ static int recv_manifest_to(int fd, NS_CoreInfo* out, int max, int64_t deadline,
 	uint32_t hdr[5];
 	if (!io_all_until(fd, hdr, sizeof(hdr), false, deadline)) return -1;
 	if (ntohl(hdr[0]) == CORE_BUSY) return -2;
+	if (ntohl(hdr[0]) == CORE_OLD) return -3;
 	if (ntohl(hdr[0]) != CORE_MAGIC) return -1;
 	int n = (int)ntohl(hdr[1]);
 	*peer_compat_enabled = ntohl(hdr[2]) != 0;
@@ -2751,6 +2761,31 @@ void NS_compatServeFd(int fd, const char* peer_ip) {
 		       "(peer %s went quiet or spoke nonsense)\n", peer_ip);
 		return;
 	}
+	/* Past two players every device must be a build that plays more
+	 * (NPF_MULTIPEER): an older one would show "joined" and never link. */
+	if (slot < 0 && host_guest_count >= 1) {
+		bool newcomer = (peer_features() & NPF_MULTIPEER) != 0;
+		const char* old = NULL;
+		for (int g = 0; g < host_guest_count && !old; g++) {
+			char v[16];
+			uint32_t f = host_guests[g].link_opts_present &&
+			             link_opt_value(host_guests[g].link_opts, "netplay_features", v, sizeof(v))
+			           ? (uint32_t)strtoul(v, NULL, 16) : 0;
+			if (!(f & NPF_MULTIPEER)) old = host_guests[g].ip;
+		}
+		if (!newcomer || old) {
+			uint32_t no[5] = { htonl(newcomer ? CORE_OLD : CORE_BUSY), 0, 0, 0, 0 };
+			io_all_to(fd, no, sizeof(no), true, CORE_SERVE_IO_MS);
+			if (!newcomer)
+				ns_log("core compatibility negotiation: %s refused - its build plays two only "
+				       "(features %08x) and the session has %d already\n", peer_ip, peer_features(),
+				       1 + host_guest_count);
+			else
+				ns_log("core compatibility negotiation: %s refused - guest %s runs a build that "
+				       "plays two only\n", peer_ip, old);
+			return;
+		}
+	}
 	/* What this guest sent, kept for every later decision. */
 	bool added = slot < 0;
 	if (added) slot = host_guest_count;
@@ -2881,6 +2916,10 @@ int NS_compatSyncFd(int fd, char* err, int errlen) {
 	                       &peer_instanced);
 	if (tn == -2) {
 		snprintf(err, errlen, "host is busy with another guest");
+		return -1;
+	}
+	if (tn == -3) {
+		snprintf(err, errlen, "a device in this session has an older Netplay that plays two only - update it to play with more");
 		return -1;
 	}
 	if (tn < 0) {

@@ -16,7 +16,13 @@ import threading
 from pathlib import Path
 
 CARD = Path(os.environ.get("SDCARD_PATH", "/mnt/SDCARD"))
-PAK = Path(os.environ.get("NETPLAY_PAK", CARD / "App/Netplay"))
+# The pak this front end belongs to: the folder holding spruce_ui/. Opened
+# from the Apps menu it runs inside PyUI's process, where nothing sets
+# NETPLAY_PAK; a fixed App/Netplay then drove another install's engine (Netplay
+# Beta's screens over the stable app's netplay.elf and broker).
+_HERE = Path(__file__).resolve().parent.parent
+PAK = Path(os.environ.get("NETPLAY_PAK") or
+           (_HERE if (_HERE / "launch.sh").is_file() else CARD / "App/Netplay"))
 PLATFORM = os.environ.get("PLATFORM", "")
 ENGINE = PAK / "bin" / PLATFORM / "netplay.elf"
 # In PyUI's process: netplay.elf's environment, as launch.sh --env prints it.

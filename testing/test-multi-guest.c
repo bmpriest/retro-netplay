@@ -19,6 +19,9 @@ static int test_manifest(NS_CoreInfo* out, int max) {
 	return 1;
 }
 #define NS_TEST_MANIFEST test_manifest
+/* What a guest announces: this build's bits, or an older build's. */
+static unsigned test_features = 0x7f;
+#define NS_SENT_FEATURES test_features
 #include "../app/netsetup.c"
 
 static void put(const char* path, const char* text) {
@@ -162,6 +165,12 @@ int main(void) {
 	CHECK(NS_setSessionLinkOption("gba_link_port", "wireless"), "and back to the Wireless Adapter");
 	CHECK(!NS_setSessionLinkOption("not_a_link_key", "x"), "a key the session never agreed cannot be set");
 
+	printf("== a build that plays two only cannot be the third player\n");
+	test_features = 0x0f;
+	CHECK(guest_sync(4, "10.0.0.9") == 1, "an older build's guest is turned away (it would show joined and never link)");
+	test_features = 0x7f;
+	CHECK(host_guest_count == 1, "still one guest");
+
 	printf("== a second guest: three players\n");
 	CHECK(guest_sync(2, "10.0.0.3") == 0, "guest 2 joins");
 	CHECK(has_line(host_live, "players=3") && has_line(g2, "players=3"), "host and guest 2 have 3 players");
@@ -189,6 +198,15 @@ int main(void) {
 	printf("== a fifth device: the session is full\n");
 	CHECK(guest_sync(4, "10.0.0.5") == 1, "guest 4 is refused (busy)");
 	CHECK(host_guest_count == 3, "still three guests");
+
+	printf("== an older build already in: no third player\n");
+	host_guest_count = 0;
+	session_files(ns_state, "host");
+	test_features = 0x0f;
+	CHECK(guest_sync(1, "10.0.0.2") == 0 && host_guest_count == 1, "an older build joins as the only guest");
+	test_features = 0x7f;
+	CHECK(guest_sync(2, "10.0.0.3") == 1 && host_guest_count == 1,
+	      "a third player is turned away and told why (an older Netplay in the session)");
 
 	snprintf(cmd, sizeof(cmd), "rm -rf %s", root);
 	system(cmd);
