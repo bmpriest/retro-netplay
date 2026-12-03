@@ -180,6 +180,13 @@ static const CoreProfile CORE_PROFILES[] = {
 	/* handheld-link-cores (Squirbie): two consoles and the cable in one core,
 	 * pad 1 on 1P and pad 2 on 2P. The link is forced on: a device with it
 	 * off runs one console, a different game. */
+	/* TGB Dual (Game Boy): two Game Boys and the cable in one core, pad 1 on
+	 * Game Boy #1 and pad 2 on #2; each device shows and hears its own. The
+	 * link switch is read at load, so it is forced before the game loads. */
+	{ .label = "TGB Dual", .contains = "tgb dual", .consoles = 2,
+	  .view = { { "tgbdual_single_screen_mp", { "player 1 only", "player 2 only" } },
+	            { "tgbdual_audio_output",     { "Game Boy #1", "Game Boy #2" } } },
+	  .forced = { { "tgbdual_gblink_enable", "enabled" }, { "tgbdual_switch_screens", "normal" } } },
 	{ .label = "Beetle WonderSwan Dual", .exact = "Beetle WonderSwan Dual", .consoles = 2,
 	  .view = { { "wswan_dual_screen", { "1P", "2P" } } },
 	  .forced = { { "wswan_dual_link", "on" } } },

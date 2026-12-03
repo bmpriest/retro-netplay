@@ -10,7 +10,8 @@
 #   --port N        SSH port for both devices (default 22)
 #   --identity KEY  SSH key (default ~/.ssh/id_ed25519)
 #   --user USER     SSH user for both devices (default root; spruce: spruce).
-#                   With $DEVBRIDGE_PASSWORD set, log in with that password.
+#                   With $DEVBRIDGE_PASSWORD set (even empty, as Onion's
+#                   root), log in with that password.
 #                   A device given as USER@ADDR logs in as USER instead, with
 #                   $DEVBRIDGE_PASSWORD_USER if that is set (e.g. an A30 as
 #                   root and a Mini Flip as spruce@ADDR in one run).
@@ -66,7 +67,8 @@ host=$1 guest=$2; shift 2
 [ -f "$DEVBRIDGE/tools/devbridge.py" ] || { echo "DevBridge not found at $DEVBRIDGE (set DEVBRIDGE)" >&2; exit 2; }
 
 askpass=
-if [ -n "${DEVBRIDGE_PASSWORD:-}" ]; then
+# Set, even to nothing: Onion's root account has an empty password.
+if [ -n "${DEVBRIDGE_PASSWORD+set}" ]; then
 	askpass=$(mktemp "${TMPDIR:-/tmp}/netplay-askpass.XXXXXX")
 	# ssh's prompt is "USER@HOST's password: ": a per-user password wins.
 	cat > "$askpass" <<'ASKPASS'
@@ -107,16 +109,19 @@ sshd() {
 }
 
 # NextUI: the Tools/<platform> holding Netplay.pak. spruce: spruce-<the
-# platform its App/Netplay build runs as>.
+# platform its App/Netplay build runs as>. Onion: onion-<the same>.
 platform_of() {
 	p=$(sshd "$1" '
 		for d in /mnt/SDCARD/Tools/*/Netplay.pak /mnt/SDCARD/Tools/*/Netplay-Beta.pak; do
 			[ -d "$d" ] && basename "$(dirname "$d")"
 		done
-		for fw in /mnt/SDCARD/App/Netplay/launcher/firmware.sh /mnt/SDCARD/App/Netplay-Beta/launcher/firmware.sh; do
-			if [ -f "$fw" ]; then
+		for a in Netplay Netplay-Beta; do
+			if [ -d /mnt/SDCARD/.tmp_update ] && [ -f /mnt/SDCARD/App/$a/launcher/keymap.sh ]; then
+				echo "onion-$(sh /mnt/SDCARD/App/$a/launch.sh --env | sed -n "s/^PLATFORM=//p")"
+				break
+			elif [ -f /mnt/SDCARD/App/$a/launcher/firmware.sh ]; then
 				. /mnt/SDCARD/spruce/scripts/helperFunctions.sh >/dev/null 2>&1
-				. "$fw"
+				. /mnt/SDCARD/App/$a/launcher/firmware.sh
 				echo "spruce-$(np_spruce_platform "$PLATFORM")"
 				break
 			fi
@@ -131,8 +136,9 @@ platform_of() {
 #     for steps spruce's RetroArch needs done differently.
 spruce_roms() {
 	roles=
-	case $host_platform in spruce-*) roles="$roles host" ;; esac
-	case $guest_platform in spruce-*) roles="$roles guest" ;; esac
+	# Onion keeps its roms in the same TAG/ folders and runs RetroArch too.
+	case $host_platform in spruce-*|onion-*) roles="$roles host" ;; esac
+	case $guest_platform in spruce-*|onion-*) roles="$roles guest" ;; esac
 	case "$roles" in " host guest") roles="$roles all" ;; esac
 	awk -v roles="$roles" '
 		function spruce(line,   r) { r = line; sub(/:.*/, "", r); return index(roles " ", " " r " ") > 0 }
@@ -192,7 +198,7 @@ pair_refs() {
 	platforms=$(cd "$HERE/refs" && for d in */; do printf '%s ' "${d%/}"; done)
 	awk -v refs="$HERE/refs" -v hp="$host_platform" -v gp="$guest_platform" -v platforms="$platforms" '
 		function exists(f,   line) { if ((getline line < f) > 0) { close(f); return 1 } return 0 }
-		function family(p) { return p ~ /^spruce-/ ? "spruce" : "nextui" }
+		function family(p) { return p ~ /^(spruce|onion)-/ ? "spruce" : "nextui" }
 		BEGIN { np = split(platforms, plist, " ") }
 		{
 			out = ""; rest = $0

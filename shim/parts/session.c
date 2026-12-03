@@ -244,6 +244,10 @@ static const char* const host_decided_options[] = {
 	 * buffers), so this is emulation, not just sound: NextUI's simple
 	 * against spruce's gaussian desynced Crash Team Racing at every check. */
 	"pcsx_rearmed_spu_interpolation",
+	/* Reverb's work area is SPU RAM too, and dithering changes what the GPU
+	 * writes to VRAM: a Mini Flip (reverb off, dithering off) against spruce's
+	 * RG35XXH (both on) desynced CTR every 900 frames. */
+	"pcsx_rearmed_spu_reverb", "pcsx_rearmed_dithering",
 	"gambatte_gb_hwmode", "gambatte_up_down_allowed", "gambatte_turbo_period",
 	"gpsp_boot_mode", "gpsp_rtc", "gpsp_rtc_time_source", "gpsp_turbo_period",
 	"mgba_gb_model", "mgba_idle_optimization", "mgba_allow_opposing_directions",

@@ -1,5 +1,6 @@
 .PHONY: corecmp cores-gearsystem app-spruce dist-spruce udhcpd check-udhcpd cores-dsp check-dsp cores-nds check-nds drastic-radio dist dist-base dist-compatibility dist-full shim cores core-sources compatibility compatibility-sources compatibility-armv7 compatibility-aarch64 compatibility-spruce32 compatibility-spruce32-sources check-compatibility check-netplay-cores cores-gambatte cores-gambatte-dual cores-gpsp cores-mgba cores-mgba-dual mgba-pak gblc-pak app test test-gambatte-dual clean help nds-pak nds-wifi-hooks nds-wifi-paks nds-wifi-a30-pak varnish check-varnish
 .PHONY: dist-complete rollback-sources rollback-cores cores-race cores-wswan-dual
+.PHONY: cores-tgbdual drastic-radio-armv7 cores-dsp-spruce app-onion dist-onion check-onion-app check-onion-cores
 
 # Set BETA=1 to stage side-by-side beta packages (Netplay-Beta.pak / App/Netplay-Beta)
 # that coexist on the SD card alongside a release Netplay install.
@@ -49,6 +50,7 @@ help:
 	@echo "make cores-gearsystem     build Gearsystem 3.9.25 for Game Gear link (Gear-to-Gear) sessions"
 	@echo "make cores-race           build RACE with the dual link and resync for Neo Geo Pocket link sessions"
 	@echo "make cores-wswan-dual     build Beetle WonderSwan Dual (handheld-link-cores) for WonderSwan link sessions"
+	@echo "make cores-tgbdual        build TGB Dual for Game Boy link sessions (both consoles in one core)"
 	@echo "make gblc-pak  build a standalone my282 GBLC emulator test pak"
 	@echo "make nds-pak   build a standalone DraStic NDS pak for my282 (Miyoo A30)"
 	@echo "make nds-wifi-paks  build trace-hook NDS paks for A30 and TrimUI Brick"
@@ -58,6 +60,8 @@ help:
 	@echo "make app     build the session-setup app (needs docker + NEXTUI)"
 	@echo "make app-spruce  build the app for spruce ($(SPRUCE_PLATFORMS))"
 	@echo "make dist-spruce  create Spruce-Netplay-Complete.zip (App/Netplay)"
+	@echo "make app-onion  build the engine and Miyoo-UI front end for Onion/RedOnion (MUI_DIR=Miyoo-UI checkout)"
+	@echo "make dist-onion  create Onion-Netplay.zip (App/Netplay)"
 	@echo "make dist-complete  build and validate both firmware Complete archives"
 	@echo "make cores-dsp  build DSP.pak (DSperate, NDS local wireless) for $(DSP_PLATFORMS)"
 	@echo "make cores-nds  build the NDS.pak (DraStic) local wireless overlay for $(NDS_PLATFORMS)"
@@ -339,6 +343,36 @@ cores-wswan-dual: $(WSWAN_DUAL_STAMP)
 		printf "   %s  %s\n" "$$c" "$$(strings $$c | grep -m1 'netplay1')"; \
 	done
 
+TGBDUAL_SRC   := $(CORE_SRC_ROOT)/tgbdual
+TGBDUAL_REPO  := https://github.com/libretro/tgbdual-libretro.git
+TGBDUAL_REV   := 0392c9c4
+TGBDUAL_PATCH := cores/patches/tgbdual-001-vframe-overrun.patch
+TGBDUAL_STAMP := $(TGBDUAL_SRC)/.netplay-patched-$(TGBDUAL_REV)
+
+# TGB Dual: two Game Boys and the link cable inside one core.
+$(TGBDUAL_STAMP): $(TGBDUAL_PATCH)
+	@rm -rf "$(TGBDUAL_SRC)"
+	@mkdir -p "$(CORE_SRC_ROOT)"
+	@git clone -q "$(TGBDUAL_REPO)" "$(TGBDUAL_SRC)"
+	@git -C "$(TGBDUAL_SRC)" checkout -q "$(TGBDUAL_REV)"
+	@patch -d "$(TGBDUAL_SRC)" -p1 < $(TGBDUAL_PATCH)
+	@touch "$@"
+
+# The Game Boy link engine tgbdual: a Netplay implementation core like
+# Gear-to-Gear's Gearsystem, one build per word size for every platform.
+TGBDUAL_CORE   := dist/cores-experimental/aarch64/tgbdual_libretro.so
+TGBDUAL_CORE32 := dist/cores-experimental/armv7/tgbdual_libretro.so
+cores-tgbdual: $(TGBDUAL_STAMP)
+	@echo "== tgbdual aarch64"
+	@$(MAKE) -s -C "$(BUILDER)" build PLATFORM=tg5040 PROJECT="$$PWD" \
+		CMD="sh cores/build-tgbdual.sh aarch64 $(TGBDUAL_SRC) $(TGBDUAL_CORE)"
+	@echo "== tgbdual armv7"
+	@$(MAKE) -s -C "$(BUILDER)" build PLATFORM=my282 PROJECT="$$PWD" \
+		CMD="sh cores/build-tgbdual.sh armv7 $(TGBDUAL_SRC) $(TGBDUAL_CORE32)"
+	@for c in $(TGBDUAL_CORE) $(TGBDUAL_CORE32); do \
+		printf "   %s  %s\n" "$$c" "$$(strings -n 6 $$c | grep -m1 -E '^v0\.8\.[0-9]+')"; \
+	done
+
 $(MGBA_STAMP): $(MGBA_PATCHES) $(MGBA_DUAL_FRONTEND) shim/include/gambatte_dual.h
 	@rm -rf "$(MGBA_SRC)"
 	@mkdir -p "$(CORE_SRC_ROOT)"
@@ -546,6 +580,14 @@ drastic-radio:
 	@docker run --rm -u $$(id -u):$$(id -g) -v "$(CURDIR):/src" -w /src/cores/drastic-wifi \
 		$(TG5040_TOOLCHAIN) /opt/aarch64-nextui-linux-gnu/bin/aarch64-nextui-linux-gnu-strip \
 		--strip-unneeded -o build-brick/libdrastic_wifi.stripped.so build-brick/libdrastic_wifi.so
+
+# The radio for DraStic 2.5.0.4 (ARMv7): Onion's DraStic on the Miyoo Mini
+# family, spruce's DraStic-Steward and drastic32.
+DRASTIC_RADIO32 := cores/drastic-wifi/build-armv7/libdrastic_wifi.stripped.so
+drastic-radio-armv7:
+	@$(MAKE) -s -C "$(BUILDER)" build PLATFORM=my282 PROJECT="$$PWD" \
+		CMD="sh cores/drastic-wifi/build-armv7.sh"
+	@ls -la $(DRASTIC_RADIO32) | awk '{printf "   %-46s %s bytes\n", $$NF, $$5}'
 
 nds-wifi-a30-pak: nds-pak nds-wifi-hooks
 	@cp cores/drastic-wifi/build-a30/libdrastic_wifi_diag.so \
@@ -803,8 +845,9 @@ dist-spruce: $(foreach p,$(SPRUCE_PLATFORMS),check-shim-$(if $(filter my285,$(p)
 		fi && \
 		cp dist/cores/$$p/gambatte_libretro.so dist/cores/$$p/gpsp_libretro.so \
 		   dist/cores-experimental/$$p/gambatte_dual_libretro.so "$$D/cores/override/$$p/" || exit 1; \
-		case $$p in my282) gs=$(GEARSYSTEM_LINK_CORE32) ;; *) gs=$(GEARSYSTEM_LINK_CORE) ;; esac; \
+		case $$p in my282) gs=$(GEARSYSTEM_LINK_CORE32) tg=$(TGBDUAL_CORE32) ;; *) gs=$(GEARSYSTEM_LINK_CORE) tg=$(TGBDUAL_CORE) ;; esac; \
 		cp $$gs "$$D/cores/override/$$p/" || exit 1; \
+		if [ -f "$$tg" ]; then cp "$$tg" "$$D/cores/override/$$p/"; else echo "   (no $$tg: no TGB Dual engine)"; fi; \
 		case " $(MGBA_PLATFORMS) " in *" $$p "*) \
 			cp dist/cores-experimental/$$p/mgba_dual_libretro.so "$$D/cores/override/$$p/" || exit 1 ;; \
 		esac; \
@@ -830,6 +873,79 @@ dist-spruce: $(foreach p,$(SPRUCE_PLATFORMS),check-shim-$(if $(filter my285,$(p)
 check-spruce-app-%:
 	@test -f bin/spruce/$*/netplay.elf || { \
 		echo "missing bin/spruce/$*/netplay.elf - run 'make app-spruce' first"; exit 1; }
+
+###########################################################
+# Onion (RedOnion and upstream Onion): App/Netplay on the Mini Plus and Mini
+# Flip, the two Wi-Fi members of the Miyoo Mini family.
+#
+# netplay.elf is spruce's headless engine built with Onion's checks and
+# launcher (FIRMWARE=onion, the A30's toolchain as for spruce's Mini Flip). The
+# menus are netplay-ui (app/onion), drawn with Miyoo-UI against Onion's SDL
+# 1.2 in the Miyoo Mini toolchain. Shim and cores are the A30's (armv7).
+#
+# Onion's own RetroArch cores are its own revisions (FCEUmm f52037a in
+# RedOnion 4.5.1), which no peer runs, so a session almost always plays on the
+# packaged compatibility cores. Those are the shared-revision armv7 set
+# (dist/compatibility/armv7, the same revisions as the aarch64 set), not the
+# spruce32 set: negotiation compares this armv7 build with a 64-bit peer's
+# aarch64 one, and only the shared revisions can match.
+###########################################################
+
+ONION_STAGE   := dist/stage-onion
+ONION_ARCHIVE := dist/Onion-Netplay.zip
+ONION_OVERRIDE_CORES := $(addprefix dist/cores/my282/,$(addsuffix _libretro.so,gambatte gpsp mgba)) \
+                       $(addprefix dist/cores-experimental/my282/,$(addsuffix _libretro.so,gambatte_dual mgba_dual)) \
+                       $(GEARSYSTEM_LINK_CORE32) $(TGBDUAL_CORE32)
+ONION_COMPAT_CORES := $(addprefix dist/compatibility/armv7/,$(addsuffix _libretro.so,$(COMPAT_CORES)))
+# The Miyoo-UI checkout (widgets branch); app/onion finds one beside my-paks
+# when this is empty.
+MUI_DIR ?=
+
+app-onion: stamp-commit
+	@echo "== app onion my285 (engine)"
+	@$(MAKE) -s -C "$(BUILDER)" build PLATFORM=my282 PROJECT="$$PWD" \
+		CMD='sh -c "cd app && make PLATFORM=my282 SPRUCE_RUNTIME_PLATFORM=my285 FIRMWARE=onion NEXTUI=/opt/nextui-src"'
+	@echo "== app onion my285 (netplay-ui)"
+	@$(MAKE) -s -C app/onion $(if $(MUI_DIR),MUI_DIR=$(MUI_DIR))
+	@ls -la bin/onion/my285/ | awk 'NR > 3 {printf "   %-46s %s bytes\n", "bin/onion/my285/" $$NF, $$5}'
+
+dist-onion: check-shim-my282 check-onion-app check-onion-cores
+	@rm -rf "$(ONION_STAGE)" "$(ONION_ARCHIVE)"
+	@D="$(ONION_STAGE)/App/Netplay"; mkdir -p "$$D/backup" && \
+	launcher/flatten.sh onion "$$D/launcher" && \
+	mv "$$D/launcher/launch.sh" "$$D/launcher/config.json" "$$D/" && \
+	mv "$$D/launcher/session.conf.example" "$$D/launcher/pak_hints.json" \
+	   "$$D/launcher/pak_onboarding.json" "$$D/" && \
+	cp README.md "$$D/" && \
+	git rev-parse HEAD > "$$D/SOURCE_COMMIT" && \
+	cp res/spruce-netplay.png "$$D/netplay.png" && \
+	mkdir -p "$$D/res" && cp -R app/onion/build/fonts "$$D/res/fonts" && \
+	mkdir -p "$$D/cores/retroarch-options" && \
+	cp -R cores/retroarch-options/spruce "$$D/cores/retroarch-options/" && \
+	mkdir -p "$$D/bin/my285" "$$D/bin/my282" "$$D/cores/override/my282" && \
+	cp bin/onion/my285/netplay.elf bin/onion/my285/netplay-broker.elf \
+	   bin/onion/my285/netplay-wifips.elf bin/onion/my285/netplay-ui "$$D/bin/my285/" && \
+	cp bin/my282/netplay_shim.so "$$D/bin/my282/" && \
+	if [ -f $(DRASTIC_RADIO32) ]; then cp $(DRASTIC_RADIO32) "$$D/bin/my282/libdrastic_wifi.so"; \
+	else echo "   (no $(DRASTIC_RADIO32): no DS local wireless - run 'make drastic-radio-armv7')"; fi && \
+	cp $(ONION_OVERRIDE_CORES) "$$D/cores/override/my282/" && \
+	mkdir -p "$$D/cores/compatibility/armv7" && \
+	cp $(ONION_COMPAT_CORES) "$$D/cores/compatibility/armv7/" && \
+	cp cores/compatibility-platforms.txt "$$D/cores/compatibility/PLATFORMS.txt" && \
+	chmod 755 "$$D/launch.sh" "$$D/launcher"/* && find "$$D/bin" -type f -exec chmod 755 {} +
+	@cd "$(ONION_STAGE)" && zip -q -r "$(abspath $(ONION_ARCHIVE))" App -x '*/.DS_Store'
+	@du -h "$(ONION_ARCHIVE)"
+
+check-onion-cores:
+	@for core in $(ONION_OVERRIDE_CORES) $(ONION_COMPAT_CORES); do \
+		test -s "$$core" || { echo "missing Onion core $$core - see docs/release.md" >&2; exit 1; }; \
+	done
+
+check-onion-app:
+	@for f in netplay.elf netplay-broker.elf netplay-wifips.elf netplay-ui; do \
+		test -f bin/onion/my285/$$f || { echo "missing bin/onion/my285/$$f - run 'make app-onion' first"; exit 1; }; \
+	done
+	@test -d app/onion/build/fonts || { echo "missing Miyoo-UI fonts - run 'make app-onion' first"; exit 1; }
 
 test:
 	@cc -Wall -I app -o /tmp/netplay-engines-test testing/engines-test.c app/engines.c && /tmp/netplay-engines-test
@@ -939,8 +1055,9 @@ dist-base: $(BASE_DIST_CHECKS)
 		   "$(BASE_STAGE)/$(PAK)/cores/override/$$p/"; \
 		cp dist/cores-experimental/$$p/gambatte_dual_libretro.so \
 		   "$(BASE_STAGE)/$(PAK)/cores/override/$$p/"; \
-		case $$p in my282|my285) gs=$(GEARSYSTEM_LINK_CORE32) ;; *) gs=$(GEARSYSTEM_LINK_CORE) ;; esac; \
+		case $$p in my282|my285) gs=$(GEARSYSTEM_LINK_CORE32) tg=$(TGBDUAL_CORE32) ;; *) gs=$(GEARSYSTEM_LINK_CORE) tg=$(TGBDUAL_CORE) ;; esac; \
 		cp $$gs "$(BASE_STAGE)/$(PAK)/cores/override/$$p/"; \
+		if [ -f "$$tg" ]; then cp "$$tg" "$(BASE_STAGE)/$(PAK)/cores/override/$$p/"; fi; \
 	done
 	@for p in $(MGBA_PLATFORMS); do \
 		mkdir -p "$(BASE_STAGE)/$(PAK)/cores/mgba/$$p/MGBA.pak" \

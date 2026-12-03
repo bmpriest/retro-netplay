@@ -3,7 +3,7 @@
 Two-player multiplayer between handhelds: shared-screen games, GB/GBC, GBA and
 Game Gear linking, and experimental Nintendo DS local wireless. Connect through
 the same Wi-Fi network, a handheld-hosted `netplay-XXXX` network where
-supported, a USB-C cable between supported devices, or over the internet 
+supported, a USB-C cable between supported devices, or over the internet
 (beta) with a room number and a passkey.
 
 Network quality **matters,** although work has been done to mitigate it as much as possible. For best results, a local ad hoc network is recommended with both devices disabling wi-fi power saving.
@@ -14,10 +14,17 @@ Back up your SD card before installing or updating.
 
 - **NextUI:** install Netplay from the Pak Store, or extract
   `NextUI-Netplay-Complete.zip` into a new `Tools/<PLATFORM>/Netplay.pak/`
-  folder on the SD card.
-- **Spruce:** extract `Spruce-Netplay-Complete.zip` at the SD-card root. The folder will be at  `App/Netplay/`.
+  folder on the SD card. The result is `Tools/<PLATFORM>/Netplay.pak/launch.sh`.
+- **Spruce:** extract `Spruce-Netplay-Complete.zip` at the SD-card root.
+  The result is `App/Netplay/launch.sh`.
+- **Onion / RedOnion (early):** extract `Onion-Netplay.zip` at the SD-card
+  root. The result is `App/Netplay/launch.sh`. This build targets the Miyoo Mini
+  Plus and Mini Flip. The Flip needs RedOnion or Onion's `v4.5-dev`. Onion's
+  Netplay menu supports shared Wi-Fi, ad hoc play where available, and Internet
+  rooms (beta). Open **Cores** for core availability and link options.
+  The RedOnion 4.5.1 Mini Flip has been tested against a Spruce RG35XX H.
 
-Both archives include Netplay's compatibility cores, so nothing is downloaded.
+The release archives include Netplay's compatibility cores, so nothing is downloaded.
 No ROMs are included. On NextUI, DS play through DraStic or DSperate needs NDS.pak or DSP.pak from the Pak Store; Netplay will add local wireless to it.
 
 NextUI builds cover `tg5040` (TrimUI Brick, Smart Pro), `tg5050` (Smart Pro S),
@@ -25,7 +32,7 @@ NextUI builds cover `tg5040` (TrimUI Brick, Smart Pro), `tg5050` (Smart Pro S),
 Spruce builds cover the TrimUI Brick, Brick Pro, Smart Pro and Smart Pro S,
 Miyoo Flip, Miyoo A30, the Miyoo Mini family, the Anbernic H700 XX family and
 spruce's dArkMoss devices (Powkiddy RGB30, RGB20SX, Miniloong Pocket 1 and
-others). 
+others).
 
 Hardware testing has been on the Brick, RG35XX H, A30 and Mini Flip;
 other models are covered by their builds but untested. Details:
@@ -79,7 +86,7 @@ Invitations received during gameplay are ignored.
 Netplay picks one core per system for each session. Each device tells the
 other what it can run; the host chooses the first core in the list below that
 both devices have and can play, and the weaker device decides how far down the
-list that is. There are currently three tiers: 64-bit devices, the Miyoo A30, 
+list that is. There are currently three tiers: 64-bit devices, the Miyoo A30,
 and the Miyoo Mini family. During a session the chosen core loads in place of the one the
 firmware would use, so both players always run the same build. Players don't
 choose cores. Every device and firmware pairing is worked out in
@@ -195,6 +202,7 @@ and harness at their recording time; changed fixtures do not rewrite old runs.
 
 - Many thanks to the [NextUI](https://github.com/LoveRetro/NextUI) and [Spruce](https://github.com/spruceUI/spruceOS/) teams
 - [mohammadsyuhada](https://github.com/mohammadsyuhada/nextui-netplay), for the original implementation
+- Onion menus drawn with Miyoo-UI (Jelly-Fish-Dev, MIT), on Onion's SDL 1.2
 - [DSperate](https://github.com/beebono/DSperate), and josegonzalez's DS emulator paks
 - Cheevos button-glyph implementation by Andrii Balakhtar (MIT; bundled license)
 - My son, who wanted to trade Pokémon with me and started all of this

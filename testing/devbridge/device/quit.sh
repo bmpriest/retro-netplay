@@ -18,6 +18,9 @@
 #   retroarch  spruce's RetroArch: its QUIT network command (DevBridge's
 #        spruce-ra-command). `minarch` means this too where no MinArch runs,
 #        so the same test quits a game on NextUI and on spruce.
+#   onion  Onion's RetroArch: DevBridge handed back to Onion's runtime, then
+#        QUIT on RetroArch's command port, as DevBridge's QUIT_GAME does.
+#        `minarch` means this on Onion.
 # If the emulator is still running 25 s later, SIGTERM, then SIGKILL: DraStic
 # on an H700 catches SIGTERM and can hang in its own shutdown. Either way the
 # launcher goes on to archive the log. Prints "quit: menu|term|kill"; exits
@@ -29,6 +32,23 @@ mode=$1
 # binary from /tmp under the same name. Plain BusyBox regex, no alternation.
 ra_pids() { pgrep 'ra[36][24]\.' 2>/dev/null; }
 [ "$mode" = minarch ] && ! pidof minarch.elf >/dev/null 2>&1 && ra_pids >/dev/null && mode=retroarch
+# Onion runs RetroArch as `retroarch`; DevBridge is handed back to Onion's
+# runtime first (onion-next), or the device returns to Onion's menu.
+ONION_NEXT=/mnt/SDCARD/App/DevBridge/bin/onion-next
+if [ -d /mnt/SDCARD/.tmp_update ] && [ -x "$ONION_NEXT" ]; then
+	case "$mode" in minarch|retroarch) mode=onion ;; esac
+	if [ "$mode" = any ]; then
+		if pidof retroarch >/dev/null 2>&1; then mode=onion
+		elif pidof drastic >/dev/null 2>&1; then
+			# Killing DraStic froze a Mini Flip once: it quits with MENU+L1.
+			echo "quit: DraStic on Onion - quit it on the device (MENU+L1)" >&2
+			exit 1
+		else
+			echo "quit: nothing running"
+			exit 0
+		fi
+	fi
+fi
 if [ "$mode" = any ]; then
 	if ra_pids >/dev/null; then mode=retroarch
 	elif pidof minarch.elf >/dev/null 2>&1; then mode=minarch
@@ -50,20 +70,28 @@ if [ "$mode" = any ]; then
 fi
 case $mode in
 dsp) proc=dsperate; keys="menu:0.12:0.8 up:0.12:0.4 a:0.12:0" ;;
-nds) proc=drastic;  keys="menu:0.2:2 up:0.2:0.7 up:0.2:0.7 a:0.2:0" ;;
+nds) proc=drastic;  keys="menu:0.2:2 up:0.2:0.7 up:0.2:0.7 a:0.2:0"
+	# Onion's DraStic has no quit in a Menu-button menu: MENU+L1 exits
+	# (onionui.github.io/docs/emulators/nds). MENU+UP there moves the pen.
+	[ -d /mnt/SDCARD/.tmp_update/onionVersion ] && keys="menu+l1:0.3:0" ;;
 minarch) proc=minarch.elf; keys="menu:0.12:1.5 up:0.1:0.6 a:0.12:0" ;;
 retroarch) proc=retroarch ;;
-*) echo "usage: quit.sh dsp|nds|minarch|retroarch|any" >&2; exit 2 ;;
+onion) proc=onion ;;
+*) echo "usage: quit.sh dsp|nds|minarch|retroarch|onion|any" >&2; exit 2 ;;
 esac
 
 alive() {
-	if [ "$proc" = retroarch ]; then ra_pids >/dev/null; else pidof "$proc" >/dev/null 2>&1; fi
+	if [ "$proc" = retroarch ]; then ra_pids >/dev/null
+	elif [ "$proc" = onion ]; then pidof retroarch >/dev/null 2>&1
+	else pidof "$proc" >/dev/null 2>&1; fi
 }
 
 stop() {  # stop [-9]
 	if [ "$proc" = retroarch ]; then
 		# shellcheck disable=SC2046
 		kill $1 $(ra_pids) 2>/dev/null
+	elif [ "$proc" = onion ]; then
+		killall $1 retroarch 2>/dev/null
 	else
 		killall $1 "$proc" 2>/dev/null
 	fi
@@ -83,6 +111,9 @@ if [ "$proc" = retroarch ]; then
 	# RetroArch may close its command socket before replying; the exit below
 	# is the acknowledgement.
 	/mnt/SDCARD/App/DevBridge/bin/spruce-ra-command QUIT >/dev/null 2>&1
+elif [ "$proc" = onion ]; then
+	"$ONION_NEXT" devbridge >/dev/null
+	printf QUIT | /mnt/SDCARD/App/DevBridge/bin/arm/udpsend 127.0.0.1 55355 >/dev/null 2>&1
 else
 	# shellcheck disable=SC2086
 	sh "$HERE/keys.sh" $keys
@@ -97,6 +128,12 @@ if [ "$proc" = minarch.elf ] && ! gone_within 12; then
 	sh "$HERE/keys.sh" menu:0.12:3 up:0.1:1 a:0.12:0
 fi
 gone_within 25 && { echo "quit: menu"; exit 0; }
+# Onion (Mini Flip, 2026-11-23): a signalled DraStic hung on the way out and
+# took the whole device with it. Leave it running; a person decides.
+if [ "$proc" = drastic ] && [ -d /mnt/SDCARD/.tmp_update/onionVersion ]; then
+	echo "quit: drastic still running 25 s after MENU+L1; not killing it on Onion" >&2
+	exit 1
+fi
 # NextUI on H700: a SIGTERMed minarch, DevBridge relaunching, and the device
 # powered itself off three seconds later (2026-11-15, RG35XXH). Until that is
 # understood, leave the emulator running and say so; a person decides.

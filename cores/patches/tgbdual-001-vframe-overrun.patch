@@ -1,0 +1,22 @@
+Netplay: give vframe back its 100 spare lines.
+
+Upstream 2044d03 ("reduce memory footprint") cut vframe to exactly 144
+lines on the claim that the PPU writes only lines 0..143. It writes past
+them: on armv7 the overrun lands on the members after vframe and the
+emulation stops drawing (2 video frames in 300 runs of Tetris, the screen
+garbage), while x86 happens to survive. Bisected 2026-11-23 on a Mini Flip:
+507ba49 fine, 2044d03 broken, this revert fixes 0392c9c.
+
+diff --git a/gb_core/gb.h b/gb_core/gb.h
+index 69d1b84..7fbe324 100644
+--- a/gb_core/gb.h
++++ b/gb_core/gb.h
+@@ -229,7 +229,7 @@ private:
+ 	// PPU writes lines 0..143 only; lcd-off path memsets 160*144*2 bytes.
+ 	// Original used [160*(144+100)] = 78 KB; the +100 lines are dead
+ 	// capacity. Shrink to exactly 144 lines.
+-	word vframe[160*144];
++	word vframe[160*(144+100)];
+ 
+ 	ext_hook hook_proc;
+ 

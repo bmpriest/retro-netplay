@@ -14,8 +14,8 @@
 #   ctl.sh set verbose_logs 0|1   per-game netplay logs, which check.sh judges:
 #                                 set it on both devices before arming a test run
 #
-# The same environment launch.sh gives the app (NextUI's Netplay.pak or
-# spruce's App/Netplay), then `netplay.elf --ctl`.
+# The same environment launch.sh gives the app (NextUI's Netplay.pak,
+# spruce's or Onion's App/Netplay), then `netplay.elf --ctl`.
 # Its stdout is the answer ("ok ..." / "error ..." last); its log goes to
 # netplay-ctl.txt next to the app's own.
 
@@ -26,7 +26,17 @@ if [ "${NETPLAY_BETA:-0}" = 1 ]; then
 	_nextui_pak=Netplay-Beta.pak
 fi
 
-if [ -f "/mnt/SDCARD/App/$_spruce_dir/launcher/firmware.sh" ]; then
+if [ -d /mnt/SDCARD/.tmp_update ] && [ -f "/mnt/SDCARD/App/$_spruce_dir/launcher/keymap.sh" ]; then
+	# Onion: its launch.sh sets the environment up and runs netplay.elf.
+	sh /mnt/SDCARD/App/$_spruce_dir/launch.sh --ctl "$@"
+	rc=$?
+	# In the app's environment (PLATFORM, NETPLAY_FIRMWARE): without it the
+	# probe takes the generic nl80211 path, which always says off on the Flip.
+	# shellcheck disable=SC2046
+	[ "$1" = status ] && echo "radio_powersave=$(env $(sh /mnt/SDCARD/App/$_spruce_dir/launch.sh --env) \
+		sh /mnt/SDCARD/App/$_spruce_dir/launcher/wifi-platform.sh powersave-get 2>/dev/null)"
+	exit $rc
+elif [ -f "/mnt/SDCARD/App/$_spruce_dir/launcher/firmware.sh" ]; then
 	# spruce: as App/Netplay/launch.sh sets it up.
 	. /mnt/SDCARD/spruce/scripts/helperFunctions.sh >/dev/null 2>&1
 	NETPLAY_PAK="/mnt/SDCARD/App/$_spruce_dir"

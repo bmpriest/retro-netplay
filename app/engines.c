@@ -41,6 +41,11 @@ static const NS_Engine ENGINES[] = {
 	{ "GG",     "picodrive",       "picodrive",          NULL,       1, true,  ENG_GATE_NONE, 2 },
 	{ "GB",     "gambatte-dual",   "gambatte",           "paired",   1, true,  ENG_GATE_NONE, 2 },
 	{ "GB",     "gambatte-link",   "gambatte",           "link",     1, true,  ENG_GATE_NONE, 2 },
+	/* TGB Dual: Netplay's build, both Game Boys and the cable in one core,
+	 * each device showing its own, like Gear-to-Gear. Not yet measured
+	 * against Gambatte, so ranked below it: a pin chooses it. Its armv7 and
+	 * AArch64 builds are not yet compared, so same word size only. */
+	{ "GB",     "tgbdual",         "tgbdual",            "link",     1, false, ENG_GATE_NONE, 2 },
 	/* armGBA plays GB and GBC too. Below Gambatte, which every device has,
 	 * so the table never reaches it for two players. Past two it seats
 	 * everyone (its four-player adapter), so a 3-4 player Game Boy session
@@ -50,6 +55,7 @@ static const NS_Engine ENGINES[] = {
 	{ "GB",     "armgba-separate", "armgba",             "separate", 1, true,  ENG_GATE_NONE, 4 },
 	{ "GBC",    "gambatte-dual",   "gambatte",           "paired",   1, true,  ENG_GATE_NONE, 2 },
 	{ "GBC",    "gambatte-link",   "gambatte",           "link",     1, true,  ENG_GATE_NONE, 2 },
+	{ "GBC",    "tgbdual",         "tgbdual",            "link",     1, false, ENG_GATE_NONE, 2 },
 	{ "GBC",    "armgba-together", "armgba",             "together", 2, true,  ENG_GATE_NONE, 4 },
 	{ "GBC",    "armgba-separate", "armgba",             "separate", 1, true,  ENG_GATE_NONE, 4 },
 	{ "GBA",    "armgba-together", "armgba",             "together", 2, true,  ENG_GATE_NONE, 4 },

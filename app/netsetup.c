@@ -972,6 +972,12 @@ static void system_core_path(const char* core, char* out, int len) {
 		snprintf(out, len, "%s/RetroArch/.retroarch/cores/%s_libretro.so", ns_sd, core);
 	else
 		snprintf(out, len, "%s/RetroArch/.retroarch/cores64/%s_libretro.so", ns_sd, core);
+#ifdef NETPLAY_ONION
+	/* Onion uses the shared ARMv7 builds when the firmware lacks these cores. */
+	if ((!strcmp(core, "mgba") || !strcmp(core, "gambatte") ||
+	     !strcmp(core, "gpsp") || !strcmp(core, "tgbdual")) && !file_exists(out))
+		snprintf(out, len, "%s/cores/override/%s/%s_libretro.so", ns_pak, shared_platform(), core);
+#endif
 #else
 	snprintf(out, len, "%s/.system/%s/cores/%s_libretro.so", ns_sd, ns_platform, core);
 #endif
@@ -1704,6 +1710,7 @@ static bool engine_local_core(const NS_Engine* e, char* out, int len, bool* inst
 		{ "gearsystem-link", "gearsystem_link_libretro.so" },
 		{ "race-dual",       "race_dual_libretro.so" },
 		{ "wswan-dual",      "mednafen_wswan_dual_libretro.so" },
+		{ "tgbdual",         "tgbdual_libretro.so" },   /* TGB Dual, Game Boy */
 	};
 	for (size_t k = 0; k < sizeof(SHIPPED) / sizeof(SHIPPED[0]); k++) {
 		if (strcmp(e->name, SHIPPED[k].engine)) continue;
@@ -3016,7 +3023,20 @@ int NS_runChecks(NS_Check* out, int max, NS_CheckResult* worst) {
 	NS_CheckResult w = NS_CHECK_OK;
 	char path[512], line[512];
 
-#ifdef NETPLAY_SPRUCE
+#if defined(NETPLAY_ONION)
+	/* 1. Onion launches every game through RetroArch/retroarch (the Mini Plus
+	 *    and Mini Flip bind retroarch_miyoo354 there at boot), which the hook
+	 *    covers; with no binary there is nothing to cover. */
+	(void)line;
+	{
+		char ra[512];
+		snprintf(ra, sizeof(ra), "%s/RetroArch/retroarch", ns_sd);
+		bool ok = file_exists(ra);
+		add(out, &n, max, ok ? NS_CHECK_OK : NS_CHECK_FAIL, "RetroArch",
+		    ok ? "Onion's RetroArch found" : "no RetroArch/retroarch");
+		(void)path;
+	}
+#elif defined(NETPLAY_SPRUCE)
 	/* 1. spruce launches every game through its RetroArch binary, which the
 	 *    hook covers; with no binary there is nothing to cover. */
 	(void)line;
@@ -3816,6 +3836,7 @@ void NS_nickname(char* out, int len) {
 		{ "brick", "TrimUI Brick" }, { "brickpro", "TrimUI Brick Pro" },
 		{ "smartpro", "TrimUI Smart Pro" }, { "smartpros", "TrimUI Smart Pro S" },
 		{ "my282", "Miyoo A30" }, { "my285", "Miyoo Mini Flip" }, { "my355", "Miyoo Flip" },
+		{ "mmp", "Miyoo Mini Plus" },   /* Onion's launcher, from /tmp/deviceModel 354 */
 	};
 	const char* device = getenv("DEVICE");
 	const char* trimui = getenv("TRIMUI_MODEL");
@@ -4112,9 +4133,11 @@ bool NS_arm(NS_Role role, const char* peer_ip, char* err, int errlen) {
 		snprintf(err, errlen, "could not hook RetroArch");
 		return false;
 	}
+	/* The DS emulators run outside RetroArch: spruce's DraStic and DSperate,
+	 * Onion's DraStic (launcher/<firmware>/nds-hook.sh). */
 	snprintf(cmd, sizeof(cmd), "sh '%s/launcher/nds-hook.sh' up 1>&2", ns_pak);
 	if (system(cmd) != 0) {
-		ns_log("spruce DS wrapper unavailable; RetroArch remains armed\n");
+		ns_log("DS wrapper unavailable; RetroArch remains armed\n");
 	}
 #else
 	/* Bind mounts first, launch stubs only if that fails.

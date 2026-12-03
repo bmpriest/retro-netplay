@@ -29,10 +29,12 @@ comes first.
 | GG | picodrive | picodrive | shared | 1 | yes | 2 |
 | GB | gambatte-dual | gambatte | paired | 1 | yes | 2 |
 | GB | gambatte-link | gambatte | link | 1 | yes | 2 |
+| GB | tgbdual | tgbdual | link | 1 | no | 2 |
 | GB | armgba-together | armgba | together | 2 | yes | 4 |
 | GB | armgba-separate | armgba | separate | 1 | yes | 4 |
 | GBC | gambatte-dual | gambatte | paired | 1 | yes | 2 |
 | GBC | gambatte-link | gambatte | link | 1 | yes | 2 |
+| GBC | tgbdual | tgbdual | link | 1 | no | 2 |
 | GBC | armgba-together | armgba | together | 2 | yes | 4 |
 | GBC | armgba-separate | armgba | separate | 1 | yes | 4 |
 | GBA | armgba-together | armgba | together | 2 | yes | 4 |

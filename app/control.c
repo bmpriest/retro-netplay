@@ -50,6 +50,9 @@ const CoreGroup CORE_GROUPS[] = {
 
 const CoreDef CORE_DEFS[] = {
 	{ "GB", "Gambatte", "gambatte", CK_GAMBATTE, GROUP_GB },
+#ifdef NETPLAY_ONION
+	{ "GB", "TGB Dual", "tgbdual", CK_SHIM, GROUP_GB },
+#endif
 	{ "GB", "armGBA", "armgba", CK_ARMGBA, GROUP_GB },
 	{ "GBA", "gpSP", "gpsp", CK_GBA, GROUP_GBA },
 #ifdef NETPLAY_SPRUCE

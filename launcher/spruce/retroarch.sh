@@ -153,7 +153,7 @@ if [ "${NETPLAY_ALLOW_ANY_CORE:-0}" != "1" ] && [ ! -f /tmp/netplay/allow-any-co
 		gpsp_libretro.so|gambatte_libretro.so|mgba_libretro.so|armgba_libretro.so|\
 		genesis_plus_gx_libretro.so|gearsystem_libretro.so|\
 		gearsystem_link_libretro.so|race_dual_libretro.so|\
-		mednafen_wswan_dual_libretro.so) ;;
+		mednafen_wswan_dual_libretro.so|tgbdual_libretro.so) ;;
 		*) PLATFORM="$SPRUCE_PLATFORM" exec "$REAL_RA" "$@" ;;
 	esac
 fi

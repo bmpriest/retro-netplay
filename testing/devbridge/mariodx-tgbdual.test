@@ -1,0 +1,52 @@
+# Super Mario Bros. Deluxe VS on TGB Dual - both Game Boys and the cable in
+# one core, shared-screen lockstep; the host shows Game Boy #1, the guest #2.
+#
+# The same steps as mariodx.test (paired Gambatte). No references for TGB
+# Dual's palette yet: screens are captures, the logs decide. Arm with the host
+# pinned to it: ctl.sh engine GBC tgbdual, then host and join again.
+
+all:WAIT_FOR devbridge 30000
+host:OPEN_GAME GBC "Game Boy Color (GBC)/Super Mario Bros. Deluxe (USA, Europe) (Rev 2).zip"
+WAIT 3000
+guest:OPEN_GAME GBC "Game Boy Color (GBC)/Super Mario Bros. Deluxe (USA, Europe) (Rev 2).zip"
+all:WAIT_FOR game 30000
+WAIT 15000
+
+# Each device on its own console: A past the title, then DOWN twice from
+# ORIGINAL 1985 through CHALLENGE to VS GAME. Let the animated menu settle
+# between presses; a combined keys.sh command lost the second Down.
+all:TRM sh {helpers}/keys.sh --bg a:0.25:0
+WAIT 1200
+all:SCREEN mariodx-1
+all:TRM sh {helpers}/keys.sh --bg down:0.25:0
+WAIT 1500
+all:TRM sh {helpers}/keys.sh --bg down:0.25:0
+WAIT 1500
+all:SCREEN mariodx-2
+all:TRM sh {helpers}/keys.sh --bg a:0.25:0
+WAIT 2500
+all:SCREEN mariodx-vs
+WAIT 3000
+host:SCREEN tgb-mariodx-vs-select
+WAIT 3000
+guest:SCREEN tgb-mariodx-vs-select
+
+# The host chooses the highlighted 1-1 stage; both consoles enter the race.
+host:TRM sh {helpers}/keys.sh a:0.25:0
+WAIT 3000
+all:SCREEN mariodx-race
+WAIT 3000
+host:SCREEN tgb-mariodx-vs-race
+WAIT 3000
+guest:SCREEN tgb-mariodx-vs-race
+
+host:TRM sh {helpers}/gameplay.sh --bg 90 right right right+a right+b right+a+b left a b right
+guest:TRM sh {helpers}/gameplay.sh --bg 90 right right right+a right+b right+a+b left a b right
+WAIT 93000
+all:SCREEN mariodx-after-play
+
+host:TRM sh {helpers}/check.sh shared Deluxe 45
+guest:TRM sh {helpers}/check.sh shared Deluxe 45
+
+all:TRM sh {helpers}/quit.sh minarch
+all:WAIT_FOR devbridge 30000

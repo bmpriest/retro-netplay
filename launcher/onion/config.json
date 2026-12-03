@@ -1,0 +1,6 @@
+{
+  "label": "Netplay",
+  "icon": "netplay.png",
+  "launch": "launch.sh",
+  "description": "Two-player netplay over Wi-Fi"
+}

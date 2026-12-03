@@ -1,0 +1,66 @@
+# Tetris on TGB Dual - both Game Boys and the cable in one core, run in
+# shared-screen lockstep; the host shows Game Boy #1, the guest #2.
+#
+# The same steps as tetris.test (paired Gambatte). TGB Dual's palette is not
+# Gambatte's, so there are no references yet: the screens are captures to look
+# at, and the logs decide. Arm with the host pinned to it:
+#   host: ctl.sh engine GB tgbdual, then host and join again.
+
+all:WAIT_FOR devbridge 30000
+host:OPEN_GAME GB "Game Boy (GB)/Tetris (World) (Rev 1).zip"
+WAIT 3000
+guest:OPEN_GAME GB "Game Boy (GB)/Tetris (World) (Rev 1).zip"
+all:WAIT_FOR game 30000
+WAIT 10000
+
+# The title falls into its demo after a few idle seconds, faster than remote
+# commands can follow it. So both devices soft-reset and select 2PLAYER on
+# their own clocks, then both press START together.
+host:TRM sh {helpers}/keys.sh --bg a+b+start+select:0.4:4 right:0.2:0.4 right:0.2:0.4 right:0.2:0.4 right:0.2:0.4 start:0.3:0 # not-spruce
+guest:TRM sh {helpers}/keys.sh --bg a+b+start+select:0.4:4 right:0.2:0.4 right:0.2:0.4 right:0.2:0.4 right:0.2:0.4 sleep:0.6 start:0.3:0 # not-spruce
+# spruce's RetroArch binds Select as its hotkey (Select+B quits on the
+# RG35XXH), so no soft reset there: B leaves the demo for the title and does
+# nothing on the title itself.
+#spruce host:TRM sh {helpers}/keys.sh --bg b:0.3:2 right:0.2:0.4 right:0.2:0.4 right:0.2:0.4 right:0.2:0.4 start:0.3:0
+# The host's line takes ~7.1 s to its START (4.4 s soft reset), spruce's
+# ~5.6 s without the sleep: the guest must press second, or Tetris's master
+# sits on its music screen waiting for a slave that never answers.
+#spruce guest:TRM sh {helpers}/keys.sh --bg b:0.3:2 right:0.2:0.4 right:0.2:0.4 right:0.2:0.4 right:0.2:0.4 sleep:2.2 start:0.3:0
+WAIT 9000
+
+# These screens are static and match exactly (difference 0.00), so a tight
+# threshold of 5 keeps them well apart (music vs VS is 13 on the Brick).
+# Linked, this is the master's music screen with both game types greyed out.
+# A failed handshake falls back to the 1-player screen instead, which differs
+# by one lit box: less than the cursor blink, so this check cannot tell them
+# apart. MARIO VS. LUIGI below is what proves the link.
+WAIT 3000
+host:SCREEN tgb-tetris-music
+WAIT 3000
+guest:SCREEN tgb-tetris-music-guest
+
+# Pressed until the VS screen shows, so one lost press does not end the test.
+host:TRM sh {helpers}/keys.sh start:0.3:0
+WAIT 3000
+all:SCREEN tgb-tetris-vs-host
+WAIT 3000
+guest:SCREEN tgb-tetris-vs-guest
+
+# Different heights, chosen by each player on their own console.
+host:TRM sh {helpers}/keys.sh --bg right:0.2:1.2 a:0.2:0
+guest:TRM sh {helpers}/keys.sh --bg right:0.2:0.4 right:0.2:0.4 a:0.2:0
+WAIT 3000
+host:TRM sh {helpers}/keys.sh start:0.2:3
+
+host:TRM sh {helpers}/gameplay.sh --bg 60 left right left right a b a down
+guest:TRM sh {helpers}/gameplay.sh --bg 60 left right left right a b a down
+WAIT 63000
+all:SCREEN tetris-after-play
+
+host:TRM sh {helpers}/check.sh shared Tetris 45
+guest:TRM sh {helpers}/check.sh shared Tetris 45
+
+# quit.sh: MinArch's own menu, then SIGTERM, then SIGKILL (QUIT_GAME's remote
+# presses stretched through a tunnel and left a Brick in the game).
+all:TRM sh {helpers}/quit.sh minarch
+all:WAIT_FOR devbridge 30000
