@@ -1734,12 +1734,23 @@ static bool engine_local_core(const NS_Engine* e, char* out, int len, bool* inst
 #endif
 }
 
+/* Whether this 64-bit device can run its firmware's 32-bit RetroArch and
+ * cores: spruce ships ra32 on every device, but a TrimUI Brick has no armhf
+ * loader to start it with (only the H700 and the like do). */
+static bool can_run_32(void) {
+#ifdef NETPLAY_SPRUCE
+	return file_exists("/lib/ld-linux-armhf.so.3");
+#else
+	return false;
+#endif
+}
+
 static void engine_local_caps(NS_EngineCaps* caps) {
 	memset(caps, 0, sizeof(*caps));
 	caps->tier = engine_device_tier();
 	caps->is32 = platform_is_32bit();
 #ifdef NETPLAY_SPRUCE
-	caps->has_ra32 = !caps->is32;
+	caps->has_ra32 = !caps->is32 && can_run_32();
 #endif
 	char path[512];
 	for (int i = 0; i < NS_engineCount(); i++)
@@ -2507,6 +2518,12 @@ static void compat_pair(NS_CoreInfo* mine, int mn, NS_CoreInfo* theirs, int tn,
 static bool compat_ra32_for(bool session_has32) {
 	bool local_32 = !strcmp(compatibility_arch(), "armv7");
 	bool ra32 = !local_32 && session_has32;
+	if (ra32 && !can_run_32()) {
+		/* No armhf loader: stay 64-bit. The engines then hold the session
+		 * to cores whose two builds play each other (cross_arch). */
+		ns_log("word size: no 32-bit runtime here - staying 64-bit against the 32-bit device\n");
+		ra32 = false;
+	}
 	/* Test override: keep this 64-bit device on its own word size against a
 	 * 32-bit peer, to measure native 64<->32 play (pairs with the shim's
 	 * relaxed_core_identity). A hand-written native_word_size=1 line in
