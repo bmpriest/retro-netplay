@@ -43,9 +43,17 @@ def control(*args: str) -> str:
     # netplay.elf links only libc: give it spruce's library path, not PyUI's.
     if "NETPLAY_ENGINE_LD_LIBRARY_PATH" in env:
         env["LD_LIBRARY_PATH"] = env["NETPLAY_ENGINE_LD_LIBRARY_PATH"]
-    result = subprocess.run(
-        [str(ENGINE), "--ctl", *args], capture_output=True, text=True, check=False, env=env
-    )
+    # Bounded, so a hung engine cannot freeze the status poll or the
+    # warm-cores thread: reads answer at once; arming, joining and syncing
+    # can take a minute.
+    limit = 15 if args and args[0] in ("status", "settings") else 180
+    try:
+        result = subprocess.run(
+            [str(ENGINE), "--ctl", *args], capture_output=True, text=True, check=False, env=env,
+            timeout=limit,
+        )
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"Netplay did not answer ({args[0] if args else 'ctl'})")
     if result.returncode:
         raise RuntimeError(result.stdout.strip() or result.stderr.strip() or "Netplay command failed")
     return result.stdout
@@ -1084,7 +1092,7 @@ ENGINE_LABELS = {
     "fceumm": "FCEUmm", "supafaust": "Supafaust", "snes9x": "Snes9x", "picodrive": "PicoDrive",
     "genesis_plus_gx": "Genesis Plus GX", "gearsystem": "Gearsystem", "gearsystem-link": "Gearsystem Link",
     "gambatte-dual": "Gambatte Dual", "gambatte-link": "Gambatte Link", "armgba-together": "armGBA",
-    "armgba-separate": "armGBA (Separate)", "mgba-dual": "mGBA Dual", "gpsp-link": "gpSP",
+    "armgba-separate": "armGBA (Separate)", "mgba-dual": "mGBA Dual", "gpsp-plus": "gpSP Plus", "gpsp-link": "gpSP",
     "race-dual": "RACE", "wswan-dual": "WonderSwan Dual", "pcsx_rearmed": "PCSX reARMed",
 }
 LINK_SYSTEMS = [("GB/GBC", ("GB", "GBC")), ("GBA", ("GBA",)), ("Game Gear", ("GG",)),
@@ -1097,7 +1105,7 @@ def gba_link(status: dict[str, str]) -> tuple[bool, bool]:
     """(wireless, changeable): the session's GBA link, and whether its engine
     and every device in it let the host change it."""
     engine = status.get("engine.GBA", "")
-    adapter_core = engine.startswith("armgba") or engine == "gpsp-link"
+    adapter_core = engine.startswith("armgba") or engine.startswith("gpsp-")
     port = status.get("option.gba_link_port")
     if not adapter_core:
         return False, False
