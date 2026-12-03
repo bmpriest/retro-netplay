@@ -5571,7 +5571,13 @@ bool NS_hotspotStart(const char* ssid, const char* psk, char* err, int errlen) {
 	fprintf(f,
 		"interface=%s\ndriver=nl80211\nssid=%s\nhw_mode=g\nchannel=%d\n"
 		"auth_algs=1\nwpa=2\nwpa_passphrase=%s\nwpa_key_mgmt=WPA-PSK\n"
-		"rsn_pairwise=CCMP\nctrl_interface=/var/run/hostapd\n",
+		"rsn_pairwise=CCMP\nctrl_interface=/var/run/hostapd\n"
+		/* No group key changes. hostapd before 2.10 changes it every
+		 * 600 s, and the Mini Flip (RTL8188F) never answers the group
+		 * key message: the AP dropped it from the network every ten
+		 * minutes (2026-12-02). A session's network is private and
+		 * short-lived, so one group key for its life is fine. */
+		"wpa_group_rekey=0\nwpa_gmk_rekey=0\n",
 		apif, ssid, ch, psk);
 	fclose(f);
 
