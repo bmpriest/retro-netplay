@@ -35,7 +35,9 @@ ra_pids() { pgrep 'ra[36][24]\.' 2>/dev/null; }
 # Onion runs RetroArch as `retroarch`; DevBridge is handed back to Onion's
 # runtime first (onion-next), or the device returns to Onion's menu.
 ONION_NEXT=/mnt/SDCARD/App/DevBridge/bin/onion-next
-if [ -d /mnt/SDCARD/.tmp_update ] && [ -x "$ONION_NEXT" ]; then
+# spruce has a .tmp_update too (its updater), and DevBridge installs the Onion
+# helper on every card: only a card without spruce is Onion.
+if [ -d /mnt/SDCARD/.tmp_update ] && [ ! -d /mnt/SDCARD/spruce ] && [ -x "$ONION_NEXT" ]; then
 	case "$mode" in minarch|retroarch) mode=onion ;; esac
 	if [ "$mode" = any ]; then
 		if pidof retroarch >/dev/null 2>&1; then mode=onion
