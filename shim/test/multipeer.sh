@@ -207,6 +207,28 @@ expect "$OUT/seats-h.log" "p0=7 p1=7 p2=0" "its input is neutral on the host"
 forbid "$OUT/seats-g1.log" "DESYNC" "no desync"
 
 echo
+echo "== spectating: a two-seat game starts without the player who only watches"
+PORT=55613
+printf 'role=host\nport=%d\nplayers=3\ninput_delay=4\n' "$PORT" > "$OUT/ns-h.sess"
+printf 'role=client\npeer=127.0.0.1\nport=%d\nplayers=3\ninput_delay=4\n' "$PORT" > "$OUT/ns-c.sess"
+FAKE_CORE_NAME=FakeCore HARNESS_BUTTONS=3 NETPLAY_REAL_CORE="$OUT/fake_libretro.so" NETPLAY_SESSION="$OUT/ns-h.sess" \
+	"$OUT/harness" "$SHIM" 1500 5 > "$OUT/ns-h.log" 2>&1 &
+P_H=$!
+sleep 0.1
+FAKE_CORE_NAME=FakeCore HARNESS_BUTTONS=4 NETPLAY_REAL_CORE="$OUT/fake_libretro.so" NETPLAY_SESSION="$OUT/ns-c.sess" \
+	"$OUT/harness" "$SHIM" 1500 5 > "$OUT/ns-g.log" 2>&1 &
+P_G=$!
+sleep 3
+FAKE_CORE_NAME=FakeCore NETPLAY_REAL_CORE="$OUT/fake_libretro.so" NETPLAY_SESSION="$OUT/ns-c.sess" \
+	"$OUT/harness" "$SHIM" 850 5 > "$OUT/ns-w.log" 2>&1 &
+P_W=$!
+wait "$P_H" "$P_G" "$P_W" || true
+expect "$OUT/ns-g.log" "session totals: 1[0-9]{3} frames" "the two players play from the start"
+expect "$OUT/ns-w.log" "this device watches" "the third joins later and watches"
+expect "$OUT/ns-w.log" "in sync at frame" "in sync"
+forbid "$OUT/ns-g.log" "timed out" "nobody times out waiting for it"
+
+echo
 echo "== spectating: a third device comes to a two-player game"
 PORT=55611
 printf 'role=host\nport=%d\ninput_delay=4\n' "$PORT" > "$OUT/sp-h.sess"

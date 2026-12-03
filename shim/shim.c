@@ -1195,6 +1195,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 	                    (netplay_mode || dual_link_mode || armgba_session);
 	if (host_decides && NetLink_getRole() == NETLINK_ROLE_CLIENT) guest_options_before_load();
 	bool loaded = core.load_game(game);
+	if (loaded) note_memory_at_load();
 	if (loaded) force_same_controllers();
 	if (loaded && host_decides) host_options_publish();
 	return loaded;

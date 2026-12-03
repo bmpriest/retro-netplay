@@ -1160,10 +1160,13 @@ bool NetLink_allPeersConnected(void) {
 	pthread_mutex_lock(&nl.lock);
 	bool ok;
 	if (nl.role == NETLINK_ROLE_HOST) {
-		/* Every player slot connected or excused; spectators do not count. */
+		/* Every player slot connected or excused - refused for another game,
+		 * or past the game's seats (it only watches, so the game does not
+		 * wait for it to start); spectators do not count. */
 		int slots = player_slots(), here = 0;
 		for (int i = 0; i < slots; i++)
-			if (nl.peers[i].active || (nl.absent & (1u << (i + 1)))) here++;
+			if (nl.peers[i].active || (nl.absent & (1u << (i + 1))) ||
+			    (nl.seats && (unsigned)(i + 1) >= nl.seats)) here++;
 		ok = here >= slots;
 	} else {
 		ok = nl.connected_count > 0;

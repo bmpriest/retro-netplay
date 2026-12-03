@@ -60,8 +60,14 @@ static unsigned roster_must_answer(void) {
 	 * back), and every connected spectator: its identity is what refuses
 	 * another game, and it must hold the state before the game resumes. It
 	 * never holds up a frame's input. */
-	unsigned players = ((1u << roster.players) - 1u) & ~1u & ~NetLink_absentMask();
-	unsigned spectators = NetLink_activeMask() & ~((1u << roster.players) - 1u);
+	unsigned all = (1u << roster.players) - 1u;
+	unsigned players = all & ~1u & ~NetLink_absentMask();
+	unsigned active = NetLink_activeMask();
+	/* Players past the game's seats only watch: answer if connected. */
+	unsigned seats = NetLink_seats();
+	unsigned watching = seats < roster.players ? all & ~((1u << seats) - 1u) : 0;
+	players = (players & ~watching) | (players & watching & active);
+	unsigned spectators = active & ~all;
 	return players | spectators;
 }
 

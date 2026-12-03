@@ -56,8 +56,22 @@ typedef struct __attribute__((packed)) {
 
 static uint32_t hash_bytes(const void* data, size_t len);
 
+/* The save memory the core reported right after the game loaded. PicoDrive
+ * reports its whole SRAM at frame 0 and nothing later while the game has not
+ * written to it, so a device joining mid-game (frame 0) and a host already
+ * playing disagreed and the joiner was refused as another game. Every device
+ * measures at load, so the size at load - or more, if the game grows it - is
+ * the one all of them use. */
+static size_t sram_at_load;
+
+static void note_memory_at_load(void) {
+	sram_at_load = core.get_memory_size(RETRO_MEMORY_SAVE_RAM);
+}
+
 static bool core_memory_sizes(Core* target, uint32_t* sram_size, uint32_t* rtc_size) {
 	size_t sram = target->get_memory_size(RETRO_MEMORY_SAVE_RAM);
+	if (target == &core && sram < sram_at_load && core.get_memory_data(RETRO_MEMORY_SAVE_RAM))
+		sram = sram_at_load;
 	size_t rtc = target->get_memory_size(RETRO_MEMORY_RTC);
 	if (sram > UINT32_MAX || rtc > UINT32_MAX) return false;
 	*sram_size = (uint32_t)sram;
