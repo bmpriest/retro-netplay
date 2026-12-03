@@ -1398,6 +1398,26 @@ else
 fi
 
 echo
+echo "== the session's GBA link choice, per game and per core"
+# A FireRed header: a Pokemon game that uses the Wireless Adapter.
+python3 -c "
+h = bytearray(0xC0)
+h[0xA0:0xAC] = b'POKEMON FIRE'
+h[0xAC:0xB0] = b'BPRE'
+open('$OUT/firered.gba', 'wb').write(h)"
+cp "$OUT/fake_libretro.so" "$OUT/gpsp_plus_libretro.so"
+gba_case() { # <name> <port> <core file> <want gpsp_serial> <description>
+	printf 'role=host\nport=%s\nmode=link\noption.gba_link_port=%s\n' "$((PORT + 40))" "$2" > "$OUT/$1.session"
+	FAKE_CORE_NAME=gpSP FAKE_CORE_REPORT_OPTIONS=gpsp_serial HARNESS_ROM="$OUT/firered.gba" NETPLAY_REAL_CORE="$OUT/$3" \
+		NETPLAY_SESSION="$OUT/$1.session" timeout 5 "$OUT/harness" "$SHIM" 20 15 > "$OUT/$1.log" 2>&1 || true
+	# gpSP reads its options as the game loads, after the shim maps the choice.
+	expect "$OUT/$1.log" "core:option-load gpsp_serial=$4\$" "$5"
+}
+gba_case gbaw wireless fake_libretro.so      auto      "Wireless Adapter: FireRed left to the core (its adapter)"
+gba_case gbac cable    fake_libretro.so      mul_poke  "Link Cable, stock gpSP: FireRed on its Pokemon cable"
+gba_case gbap cable    gpsp_plus_libretro.so mul_cable "Link Cable, gpSP Plus: FireRed on the real cable (links with Ruby)"
+
+echo
 if [ "$fail" -eq 0 ]; then
 	echo "PASS"
 else

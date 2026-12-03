@@ -963,7 +963,22 @@ static size_t gba_header(const struct retro_game_info* game, unsigned char heade
  * Cores): "wireless" plays a game that uses the Wireless Adapter over it and
  * every other game over its cable; "cable" the cable throughout. Mapped per
  * game onto the core's own option before the game loads, the same on every
- * device (same game, same rule). */
+ * device (same game, same rule).
+ *
+ * gpSP Plus has a real cable for every game (mul_cable: every player's GBA
+ * on each device), which links games that speak different protocols over
+ * it, such as FireRed with Ruby; its "auto" would put FireRed on the
+ * adapter, where Ruby can never answer. So the cable choice is mul_cable
+ * there. Stock gpSP has only its per-game cable protocols. Both cores call
+ * themselves "gpSP": gpSP Plus is the session's gpsp-plus engine, or a core
+ * file of that name (a test override). */
+static bool gpsp_plus_core(void) {
+	char engine[32];
+	if (session_value("engine.GBA", engine, sizeof(engine)) && !strcmp(engine, "gpsp-plus")) return true;
+	const char* real = getenv(SHIM_ENV_REAL_CORE);
+	return real && strstr(real, "gpsp_plus") != NULL;
+}
+
 static void gba_link_port_for_game(const struct retro_game_info* game) {
 	char port[16];
 	if (!session_value("option.gba_link_port", port, sizeof(port))) return;
@@ -984,7 +999,9 @@ static void gba_link_port_for_game(const struct retro_game_info* game) {
 	const char* key = armgba ? "armgba_link_port" : "gpsp_serial";
 	const char* value;
 	if (armgba) value = wireless && adapter ? "wireless" : "cable";
-	else value = !wireless && gba_is_pokemon(header, 0xB0) ? "mul_poke" : "auto";
+	else if (wireless) value = "auto";
+	else if (gpsp_plus_core()) value = "mul_cable";
+	else value = gba_is_pokemon(header, 0xB0) ? "mul_poke" : "auto";
 	set_option_override(key, value);
 	shim_log("GBA link: %s chosen, %.4s %s the Wireless Adapter -> %s=%s\n", wireless ? "Wireless Adapter" : "Link Cable",
 	         (const char*)header + 0xAC, adapter ? "uses" : "does not use", key, value);
