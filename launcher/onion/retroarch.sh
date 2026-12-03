@@ -71,19 +71,31 @@ if [ -n "$ENGINE_CORE" ] && [ "$ENGINE_CORE" != "$CORE" ]; then
 	echo "[netplay] session core $(basename "$ENGINE_CORE" _libretro.so) in place of $(basename "$CORE" _libretro.so)" >&2
 	CORE="$ENGINE_CORE"
 fi
+# Test only, as on spruce: an experimental core named in override-core loads
+# behind the shim in place of the session's.
+if [ -r /tmp/netplay/override-core ]; then
+	_oc="$(cat /tmp/netplay/override-core 2>/dev/null)"
+	if [ -f "$_oc" ]; then
+		echo "[netplay] experimental override core $_oc in place of $CORE" >&2
+		CORE="$_oc"
+	fi
+fi
 
 # The Mini Plus and Mini Flip run the A30's armv7 shim and cores.
 SHIM_PLATFORM=my282
 NETPLAY_SHIM_PLATFORM=my282
 export NETPLAY_SHIM_PLATFORM
-case "$(basename "$CORE")" in
-	fceumm_libretro.so|snes9x_libretro.so|snes9x2005_libretro.so|\
-	mednafen_supafaust_libretro.so|picodrive_libretro.so|pcsx_rearmed_libretro.so|\
-	gpsp_libretro.so|gpsp_plus_libretro.so|gambatte_libretro.so|mgba_libretro.so|armgba_libretro.so|\
-	genesis_plus_gx_libretro.so|gearsystem_libretro.so|\
-	gearsystem_link_libretro.so|tgbdual_libretro.so) ;;
-	*) exec "$REAL_RA" "$@" ;;
-esac
+if [ "${NETPLAY_ALLOW_ANY_CORE:-0}" != "1" ] && [ ! -f /tmp/netplay/allow-any-core ]; then
+	case "$(basename "$CORE")" in
+		fceumm_libretro.so|snes9x_libretro.so|snes9x2005_libretro.so|\
+		mednafen_supafaust_libretro.so|picodrive_libretro.so|pcsx_rearmed_libretro.so|\
+		gpsp_libretro.so|gpsp_plus_libretro.so|gambatte_libretro.so|mgba_libretro.so|armgba_libretro.so|\
+		genesis_plus_gx_libretro.so|gearsystem_libretro.so|\
+		gearsystem_link_libretro.so|race_dual_libretro.so|\
+		mednafen_wswan_dual_libretro.so|tgbdual_libretro.so) ;;
+		*) exec "$REAL_RA" "$@" ;;
+	esac
+fi
 
 SHIM="$NP/bin/$SHIM_PLATFORM/netplay_shim.so"
 if [ ! -f "$SHIM" ]; then
