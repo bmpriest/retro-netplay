@@ -1425,74 +1425,281 @@ static void configuration(void)
 
 /* ------------------------------------------------------------ main menu */
 
-enum { MAIN_HOST = 1, MAIN_JOIN, MAIN_CONFIG, MAIN_SESSION, MAIN_END };
+enum { MAIN_HOST = 1, MAIN_JOIN, MAIN_CONFIG };
 
 /* One line about the armed session, from `ctl status`. */
-static void session_detail(const char *st, char *out, size_t n, bool verbose)
+/* ------------------------------------------------------------ the armed session */
+
+/* The cores a session agreed on, by system (spruce's and NextUI's View Cores). */
+static const struct { const char *id, *label; } ENGINE_LABELS[] = {
+    {"fceumm", "FCEUmm"}, {"supafaust", "Supafaust"}, {"snes9x", "Snes9x"},
+    {"picodrive", "PicoDrive"}, {"genesis_plus_gx", "Genesis Plus GX"},
+    {"gearsystem", "Gearsystem"}, {"gearsystem-link", "Gearsystem Link"},
+    {"gambatte-dual", "Gambatte Dual"}, {"gambatte-link", "Gambatte Link"},
+    {"armgba-together", "armGBA"}, {"armgba-separate", "armGBA (Separate)"},
+    {"mgba-dual", "mGBA Dual"}, {"gpsp-link", "gpSP"}, {"race-dual", "RACE"},
+    {"wswan-dual", "WonderSwan Dual"}, {"pcsx_rearmed", "PCSX reARMed"},
+};
+
+static const char *engine_label(const char *e)
 {
-    char role[16], host_ip[64], link[24], nick[64], rtt[16], room[8], cable[24], route[24], guests[16];
+    for (size_t i = 0; i < sizeof ENGINE_LABELS / sizeof *ENGINE_LABELS; i++)
+        if (!strcmp(ENGINE_LABELS[i].id, e)) return ENGINE_LABELS[i].label;
+    return e;
+}
+
+typedef struct { const char *label; const char *systems[2]; int n; } SystemGroup;
+static const SystemGroup LINK_SYSTEMS[] = {
+    {"GB/GBC", {"GB", "GBC"}, 2}, {"GBA", {"GBA"}, 1}, {"Game Gear", {"GG"}, 1},
+    {"NGP/NGPC", {"NGP", "NGPC"}, 2}, {"WS/WSC", {"WS", "WSC"}, 2},
+};
+static const SystemGroup SHARED_SYSTEMS[] = {
+    {"NES/FC", {"FC", "FDS"}, 2}, {"SNES/SFC", {"SFC"}, 1}, {"Genesis/MD", {"MD"}, 1},
+    {"Sega CD/32X", {"SEGACD", "32X"}, 2}, {"Master System", {"MS"}, 1},
+    {"PlayStation", {"PS"}, 1},
+};
+
+/* The session's GBA link: wireless or not, and whether its engine and every
+ * device in the session let the host change it. */
+static bool gba_wireless(const char *st, bool *changeable)
+{
+    char engine[32], port[16];
+    field(st, "engine.GBA", engine, sizeof engine);
+    bool adapter_core = !strncmp(engine, "armgba", 6) || !strcmp(engine, "gpsp-link");
+    *changeable = false;
+    if (!adapter_core) return false;
+    if (strstr(st, "option.gba_link_port=")) {
+        *changeable = true;
+        return !strcmp(field(st, "option.gba_link_port", port, sizeof port), "wireless");
+    }
+    return !strcmp(field(st, "option.armgba_link_port", port, sizeof port), "wireless");
+}
+
+/* A guest whose session gained or lost players since it last synced has not
+ * heard the host decide the cores again. */
+static bool guest_needs_sync(const char *st)
+{
+    char role[16], players[8], path[600], line[96];
     field(st, "role", role, sizeof role);
-    field(st, "host", host_ip, sizeof host_ip);
-    field(st, "link", link, sizeof link);
-    field(st, "peer_nick", nick, sizeof nick);
-    field(st, "link_rtt_ms", rtt, sizeof rtt);
+    field(st, "players", players, sizeof players);
+    if (strcmp(role, "client") || !players[0]) return false;
+    int agreed = 2;
+    snprintf(path, sizeof path, "%s/session", state_dir);
+    FILE *f = fopen(path, "r");
+    while (f && fgets(line, sizeof line, f)) sscanf(line, "players=%d", &agreed);
+    if (f) fclose(f);
+    return agreed != atoi(players);
+}
+
+enum { CORES_GBA_MODE = 900, CORES_SYSTEM = 1000 };
+
+static void add_system_rows(List *list, const char *st, const SystemGroup *g, int *next_id)
+{
+    char first[32], e[32], key[32];
+    snprintf(key, sizeof key, "engine.%s", g->systems[0]);
+    field(st, key, first, sizeof first);
+    bool same = true;
+    for (int i = 1; i < g->n; i++) {
+        snprintf(key, sizeof key, "engine.%s", g->systems[i]);
+        if (strcmp(field(st, key, e, sizeof e), first)) same = false;
+    }
+    for (int i = 0; i < (same ? 1 : g->n); i++) {
+        snprintf(key, sizeof key, "engine.%s", g->systems[i]);
+        field(st, key, e, sizeof e);
+        list_add(list, (*next_id)++, same ? g->label : g->systems[i], e[0] ? engine_label(e) : "Own core",
+                 e[0] ? "Every device in this session runs this core."
+                      : "No core in common: each device plays with its own.");
+    }
+}
+
+/* SELECT in a session: one line per system with the core the session agreed
+ * on, link play first; the host can switch the GBA link. */
+static void session_cores(void)
+{
+    static char st[OUT_MAX], out[OUT_MAX];
+    static ListRow rows[ROWS_MAX];
+    List list;
+    int keep = -1;
+    char *const status_args[] = {"status", NULL};
+    ask(status_args, st, sizeof st);
+    if (guest_needs_sync(st)) {
+        char *const a[] = {"sync", NULL};
+        working("Session Cores", "Checking the session's cores with the host", a, out, sizeof out);
+    }
+    while (!quit_app) {
+        ask(status_args, st, sizeof st);
+        if (!field_on(st, "armed")) return;
+        char role[16];
+        bool host = !strcmp(field(st, "role", role, sizeof role), "host");
+        bool changeable = false, wireless = false;
+        int next_id = CORES_SYSTEM;
+
+        list_init(&list, rows, ROWS_MAX);
+        list_add_heading(&list, "Link Play");
+        for (size_t i = 0; i < sizeof LINK_SYSTEMS / sizeof *LINK_SYSTEMS; i++) {
+            add_system_rows(&list, st, &LINK_SYSTEMS[i], &next_id);
+            char engine[32];
+            if (!strcmp(LINK_SYSTEMS[i].label, "GBA") && field(st, "engine.GBA", engine, sizeof engine)[0]) {
+                wireless = gba_wireless(st, &changeable);
+                char value[48];
+                const char *detail;
+                snprintf(value, sizeof value, "%s", wireless ? "Wireless Adapter" : "Link Cable");
+                if (!changeable)
+                    detail = !strcmp(engine, "mgba-dual") ? "mGBA Dual links by cable only."
+                                                          : "A device in this session cannot change the GBA link.";
+                else if (host) {
+                    detail = "Games that use the Wireless Adapter play over it; the rest link by cable. From the next game.";
+                    snprintf(value, sizeof value, "< %s >", wireless ? "Wireless Adapter" : "Link Cable");
+                } else
+                    detail = "The host chooses the GBA link.";
+                list_add(&list, CORES_GBA_MODE, "    Mode", value, detail);
+            }
+        }
+        list_add_heading(&list, "Shared Screen");
+        for (size_t i = 0; i < sizeof SHARED_SYSTEMS / sizeof *SHARED_SYSTEMS; i++)
+            add_system_rows(&list, st, &SHARED_SYSTEMS[i], &next_id);
+        if (keep > 0) list_select_id(&list, keep);
+
+        int id = menu_ex("Session Cores", NULL, &list,
+                         host && changeable ? "{LEFTRIGHT} GBA link    {B} Back" : "{B} Back",
+                         BTN_NONE, 0, true);
+        if (id == MENU_BACK) return;
+        ListRow *row = list_selected(&list);
+        keep = row ? row->id : -1;
+        if (keep != CORES_GBA_MODE || !host || !changeable) continue;
+        if (id != CORES_GBA_MODE && id != MENU_LEFT && id != MENU_RIGHT) continue;
+        char *const a[] = {"session-option", "gba_link_port", wireless ? "cable" : "wireless", NULL};
+        attempt("Session Cores", "Changing the GBA link", a);
+    }
+}
+
+/* The right column of the session screen: the network, this device's address
+ * and every player, P1 the host. */
+#define SESSION_LINES 12
+static int session_lines(const char *st, char lines[SESSION_LINES][96], bool bright[SESSION_LINES])
+{
+    char role[16], room[16], link[24], network[64], ip[64], cable[24], you[8], v[64];
+    field(st, "role", role, sizeof role);
     field(st, "inet_room", room, sizeof room);
+    field(st, "link", link, sizeof link);
+    field(st, "network", network, sizeof network);
+    field(st, "ip", ip, sizeof ip);
     field(st, "cable", cable, sizeof cable);
-    field(st, "link_route", route, sizeof route);
-    field(st, "guests", guests, sizeof guests);
-
-    bool hosting = !strcmp(role, "host");
-    bool joined = !strcmp(link, "connected") || !strcmp(link, "lost") || !strcmp(link, "left");
-    const char *state = !strcmp(link, "connected") ? "connected"
-                      : !strcmp(link, "left") ? "left the session" : "reconnecting";
-
-    if (room[0] && hosting) {
-        if (joined)
-            snprintf(out, n, "Hosting over the Internet - Room %s - Guest: %s (%s)",
-                     room, nick[0] ? nick : "guest", state);
-        else
-            snprintf(out, n, "Hosting over the Internet - Room %s - waiting for a guest", room);
-    } else if (room[0]) {
-        if (nick[0])
-            snprintf(out, n, "Joined %s's room %s - Host: %s",
-                     nick, room, joined ? state : "connecting");
-        else
-            snprintf(out, n, "Joined room %s - Host: %s",
-                     room, joined ? state : "connecting");
-    } else if (hosting) {
-        if (joined && nick[0])
-            snprintf(out, n, "Hosting - Guest: %s (%s)", nick, state);
-        else
-            snprintf(out, n, "Hosting - waiting for a guest");
-    } else if (joined && nick[0]) {
-        snprintf(out, n, "Joined %s - Host: %s", nick, state);
-    } else {
-        snprintf(out, n, "Joined %s", host_ip);
+    field(st, "you", you, sizeof you);
+    bool host = !strcmp(role, "host");
+    int n = 0;
+#define LINE(b, ...) do { if (n < SESSION_LINES) { snprintf(lines[n], 96, __VA_ARGS__); bright[n++] = (b); } } while (0)
+    if (room[0]) LINE(true, "Internet room %s", room);
+    else if (network[0] && strcmp(network, "wifi")) LINE(true, "Ad hoc: %s", network);
+    else LINE(true, "Wi-Fi");
+    if (room[0] && !host && !strcmp(link, "connected")) {
+        char route[24], rtt[16];
+        field(st, "link_route", route, sizeof route);
+        LINE(false, "%s, %s ms", !strcmp(route, "relay") ? "Relayed" : "Direct",
+             field(st, "link_rtt_ms", rtt, sizeof rtt));
+    } else if (ip[0] && strcmp(ip, "none")) {
+        LINE(false, "%s", ip);
     }
-
-    if (cable[0] && strcmp(cable, "off")) {
-        size_t len = strlen(out);
-        snprintf(out + len, n - len, " - USB cable %s", cable);
+    if (cable[0] && strcmp(cable, "off")) LINE(false, "USB cable: %s", cable);
+    LINE(false, "%s", "");
+    int players = 0;
+    for (int i = 1; i <= 4; i++) {
+        char key[32], nick[64], state[16];
+        snprintf(key, sizeof key, "player_%d_nick", i);
+        if (!field(st, key, nick, sizeof nick)[0]) continue;
+        snprintf(key, sizeof key, "player_%d_state", i);
+        field(st, key, state, sizeof state);
+        snprintf(v, sizeof v, "%d", i);
+        LINE(!strcmp(state, "host") || !strcmp(state, "connected"), "P%d  %s%s%s", i, nick,
+             !strcmp(v, you) ? " (you)" : "",
+             !strcmp(state, "lost") ? " - reconnecting" : !strcmp(state, "left") ? " - left" : "");
+        players++;
     }
+    if (!players && !host && field(st, "peer_nick", v, sizeof v)[0]) {
+        LINE(true, "P1  %s", v);
+        LINE(true, "P2  (you)");
+    }
+    if (host && players <= 1) LINE(false, "%s", room[0] ? "Waiting for a guest" : "Waiting for players...");
+#undef LINE
+    return n;
+}
 
-    if (verbose) {
-        if (hosting && !nick[0] && guests[0]) {
-            size_t len = strlen(out);
-            snprintf(out + len, n - len, " - %s guest(s)", guests);
+/* The armed session, in two columns: on the left Hosting or Joined, with
+ * Configuration at the bottom (A); on the right the network, this device's
+ * address and every player. SELECT: the session's cores; X: end the session
+ * (host) or leave it (guest); Y: an internet room's code; B: exit the app.
+ * Returns false to leave the app, true when the session is over. */
+static bool session_screen(void)
+{
+    static char st[OUT_MAX];
+    char *const args[] = {"status", NULL};
+    for (;;) {
+        ask(args, st, sizeof st);
+        if (!field_on(st, "armed")) return true;
+        char role[16], room[16], link[24];
+        field(st, "role", role, sizeof role);
+        field(st, "inet_room", room, sizeof room);
+        field(st, "link", link, sizeof link);
+        bool host = !strcmp(role, "host");
+        bool guest_in = !strcmp(link, "connected") || !strcmp(link, "lost") || !strcmp(link, "left");
+        bool show_code = host && room[0] && !guest_in;
+
+        char lines[SESSION_LINES][96];
+        bool bright[SESSION_LINES];
+        int n = session_lines(st, lines, bright);
+        char hint[160];
+        snprintf(hint, sizeof hint, "{A} Configuration   SELECT Cores   %s{X} %s",
+                 show_code ? "{Y} Code   " : "", host ? "End session" : "Leave");
+        ui_chrome_draw(&gfx, icons, "Netplay", NULL, hint);
+        SDL_Rect area = ui_content_rect();
+        int split = area.w * 11 / 20, margin = 16;
+        int big_h = TTF_FontLineSkip(gfx.font_big), small_h = TTF_FontLineSkip(gfx.font_small);
+
+        int y = area.y + 12;
+        gfx_text(&gfx, gfx.font_big, host ? "Hosting" : "Joined", area.x + margin, y,
+                 ui_theme.text_fg, split - 2 * margin, ALIGN_LEFT);
+        y += big_h + 6;
+        if (room[0])
+            gfx_text(&gfx, gfx.font_small, "over the Internet", area.x + margin, y, ui_theme.dim_fg,
+                     split - 2 * margin, ALIGN_LEFT);
+        else if (!host && !guest_in)
+            gfx_text(&gfx, gfx.font_small, "Connecting to the host...", area.x + margin, y, ui_theme.dim_fg,
+                     split - 2 * margin, ALIGN_LEFT);
+
+        int rx = area.x + split + margin / 2, rw = area.w - split - margin - margin / 2;
+        y = area.y + 12;
+        for (int i = 0; i < n; i++) {
+            if (lines[i][0])
+                gfx_text(&gfx, gfx.font_small, lines[i], rx, y,
+                         bright[i] ? ui_theme.text_fg : ui_theme.dim_fg, rw, ALIGN_LEFT);
+            y += small_h + 4;
         }
-        if (!strcmp(link, "connected") && rtt[0] && strcmp(rtt, "0")) {
-            const char *rlabel = !strcmp(route, "lan") ? "Local"
-                               : !strcmp(route, "direct") ? "Direct"
-                               : !strcmp(route, "relay") ? "Relayed" : "";
-            size_t len = strlen(out);
-            if (rlabel[0])
-                snprintf(out + len, n - len, "\n\n%s connection, %s ms", rlabel, rtt);
-            else
-                snprintf(out + len, n - len, "\n\n%s ms", rtt);
+
+        /* Configuration, selected, at the bottom of the left column. */
+        int pill_h = big_h + 16;
+        SDL_Rect pill = {area.x, (Sint16)(area.y + area.h - pill_h - 6), (Uint16)split, (Uint16)pill_h};
+        gfx_fill(&gfx, &pill, ui_theme.sel_bg);
+        gfx_text(&gfx, gfx.font, "Configuration", area.x + margin, pill.y + (pill_h - TTF_FontLineSkip(gfx.font)) / 2,
+                 ui_theme.sel_fg, split - 2 * margin, ALIGN_LEFT);
+        gfx_present(&gfx);
+
+        Button b = input_wait(1000, &quit_app);
+        if (quit_app || b == BTN_MENU) { quit_app = true; return false; }
+        switch (b) {
+        case BTN_B: return false;
+        case BTN_A: configuration(); break;
+        case BTN_SELECT: session_cores(); break;
+        case BTN_Y: if (show_code) show_room(); break;
+        case BTN_X:
+            if (confirm(host ? "End session" : "Leave session",
+                        host ? "Disconnect everyone and restore normal play?"
+                             : "Leave this session and restore normal play? The others keep playing.")
+                && end_session_now())
+                return true;
+            break;
+        default: break;
         }
-    } else if (!strcmp(link, "connected") && rtt[0] && strcmp(rtt, "0")) {
-        size_t len = strlen(out);
-        snprintf(out + len, n - len, ", %s ms", rtt);
+        if (quit_app) return false;
     }
 }
 
@@ -1507,25 +1714,22 @@ static void main_menu(void)
         char *const args[] = {"status", NULL};
         ask(args, st, sizeof st); /* exits non-zero when not armed: the fields still say so */
         bool armed = field_on(st, "armed");
+        if (armed) {
+            if (!session_screen()) return;
+            keep = -1;
+            continue;
+        }
         char ip[64], note[96];
         field(st, "ip", ip, sizeof ip);
         snprintf(note, sizeof note, "%s", strcmp(ip, "none") && ip[0] ? ip : "No Wi-Fi");
 
         list_init(&list, rows, ROWS_MAX);
-        if (armed) {
-            char detail[LIST_DESC_MAX];
-            session_detail(st, detail, sizeof detail, false);
-            list_add(&list, MAIN_SESSION, "Session status", NULL, detail);
-            list_add(&list, MAIN_END, "End session", NULL, "Return to normal play");
-        } else {
-            list_add(&list, MAIN_HOST, "Host", NULL, "Start a session");
-            list_add(&list, MAIN_JOIN, "Join", NULL, "Find someone hosting");
-        }
+        list_add(&list, MAIN_HOST, "Host", NULL, "Start a session");
+        list_add(&list, MAIN_JOIN, "Join", NULL, "Find someone hosting");
         list_add(&list, MAIN_CONFIG, "Configuration", NULL, "Nickname, cores, settings and debug");
         if (keep > 0) list_select_id(&list, keep);
 
-        /* While armed, refresh every two seconds: the link state changes. */
-        int id = menu("Netplay", note, &list, "{A} Select    {B} Exit", BTN_NONE, armed ? 2000 : 0);
+        int id = menu("Netplay", note, &list, "{A} Select    {B} Exit", BTN_NONE, 0);
         if (session_ended) {
             keep = -1;
             continue;
@@ -1541,24 +1745,6 @@ static void main_menu(void)
         case MAIN_HOST: host(); break;
         case MAIN_JOIN: join(); break;
         case MAIN_CONFIG: configuration(); break;
-        case MAIN_SESSION: {
-            char role[16], link[24], room[ROOM_DIGITS + 1], passkey[PASSKEY_BUTTONS + 1];
-            field(st, "role", role, sizeof role);
-            field(st, "link", link, sizeof link);
-            bool joined = !strcmp(link, "connected") || !strcmp(link, "lost") || !strcmp(link, "left");
-            if (!strcmp(role, "host") && room_code(st, room, passkey) && !joined) {
-                show_room();
-            } else {
-                char detail[FIELD_MAX];
-                session_detail(st, detail, sizeof detail, true);
-                message("Session", detail);
-            }
-            break;
-        }
-        case MAIN_END:
-            if (confirm("End session", "Disconnect and restore normal play?"))
-                end_session_now();
-            break;
         }
     }
 }
