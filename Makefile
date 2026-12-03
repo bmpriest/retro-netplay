@@ -11,12 +11,16 @@ BASE_ARCHIVE   := dist/Netplay-Beta.pak.zip
 FULL_ARCHIVE   := dist/NextUI-Netplay-Beta-Complete.zip
 SPRUCE_APP_DIR := Netplay-Beta
 SPRUCE_ARCHIVE := dist/Spruce-Netplay-Beta-Complete.zip
+ONION_APP_DIR  := Netplay-Beta
+ONION_ARCHIVE  := dist/Onion-Netplay-Beta.zip
 else
 PAK            := Netplay.pak
 BASE_ARCHIVE   := dist/Netplay.pak.zip
 FULL_ARCHIVE   := dist/NextUI-Netplay-Complete.zip
 SPRUCE_APP_DIR := Netplay
 SPRUCE_ARCHIVE := dist/Spruce-Netplay-Complete.zip
+ONION_APP_DIR  := Netplay
+ONION_ARCHIVE  := dist/Onion-Netplay.zip
 endif
 COMPAT_ARCHIVE := dist/compatibility-cores.zip
 BASE_STAGE     := dist/stage-base
@@ -55,7 +59,7 @@ help:
 	@echo "make gblc-pak  build a standalone my282 GBLC emulator test pak"
 	@echo "make nds-pak   build a standalone DraStic NDS pak for my282 (Miyoo A30)"
 	@echo "make nds-wifi-paks  build trace-hook NDS paks for A30 and TrimUI Brick"
-	@echo "make compatibility  build seven pinned cores for ARMv7 + AArch64"
+	@echo "make compatibility  build nine pinned cores for ARMv7 + AArch64"
 	@echo "make compatibility-spruce32  build the ARMv7 set matching spruce's 32-bit RetroArch cores"
 	@echo "make core-sources  fetch pinned core sources and apply tracked patches"
 	@echo "make app     build the session-setup app (needs docker + NEXTUI)"
@@ -922,7 +926,6 @@ check-spruce-app-%:
 ###########################################################
 
 ONION_STAGE   := dist/stage-onion
-ONION_ARCHIVE := dist/Onion-Netplay.zip
 ONION_OVERRIDE_CORES := $(addprefix dist/cores/my282/,$(addsuffix _libretro.so,gambatte gpsp mgba)) \
                        $(addprefix dist/cores-experimental/my282/,$(addsuffix _libretro.so,gambatte_dual mgba_dual)) \
                        $(GEARSYSTEM_LINK_CORE32) $(TGBDUAL_CORE32) $(GPSP_PLUS_CORE32)
@@ -941,9 +944,12 @@ app-onion: stamp-commit
 
 dist-onion: check-shim-my282 check-onion-app check-onion-cores
 	@rm -rf "$(ONION_STAGE)" "$(ONION_ARCHIVE)"
-	@D="$(ONION_STAGE)/App/Netplay"; mkdir -p "$$D/backup" && \
+	@D="$(ONION_STAGE)/App/$(ONION_APP_DIR)"; mkdir -p "$$D/backup" && \
 	launcher/flatten.sh onion "$$D/launcher" && \
 	mv "$$D/launcher/launch.sh" "$$D/launcher/config.json" "$$D/" && \
+	if [ "$(BETA)" = "1" ]; then \
+		sed -i 's/"label":[[:space:]]*"Netplay"/"label": "Netplay Beta"/' "$$D/config.json"; \
+	fi && \
 	mv "$$D/launcher/session.conf.example" "$$D/launcher/pak_hints.json" \
 	   "$$D/launcher/pak_onboarding.json" "$$D/" && \
 	cp README.md "$$D/" && \
@@ -999,6 +1005,8 @@ test:
 	@./shim/test/romscan.sh
 	@./shim/test/pipe.sh
 	@./shim/test/session-link.sh
+	@./shim/test/multipeer.sh
+	@./shim/test/analog.sh
 	@./shim/test/inet.sh
 	@./shim/test/turn.sh
 	@./shim/test/fuzz.sh

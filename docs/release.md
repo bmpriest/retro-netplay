@@ -37,6 +37,7 @@ make app app-spruce shim
 make cores
 make cores-gambatte-dual
 make cores-mgba cores-mgba-dual
+make cores-gpsp-plus cores-tgbdual
 make compatibility
 make cores-dsp cores-nds varnish udhcpd
 make test
@@ -69,13 +70,15 @@ make app-onion shim PLATFORMS=my282
 make compatibility-sources
 make cores-gambatte PLATFORMS="my282 tg5040"
 make cores-gpsp cores-gambatte-dual cores-mgba cores-mgba-dual PLATFORMS=my282
-make cores-gearsystem cores-tgbdual compatibility-armv7
+make cores-gearsystem cores-tgbdual cores-gpsp-plus compatibility-armv7 compatibility-link
 make dist-onion
 ```
 
 `dist-onion` requires the ordinary and paired Gambatte and mGBA builds, gpSP,
-Gearsystem Link, TGB Dual and all seven shared-revision ARMv7 compatibility
-cores. The archive places the cores under `App/Netplay/cores/`.
+gpSP Plus, Gearsystem Link, TGB Dual and all nine shared-revision ARMv7
+compatibility cores (RACE and WonderSwan Dual come from `compatibility-link`).
+The archive places the cores under `App/Netplay/cores/`; with `BETA=1`, under
+`App/Netplay-Beta/` in `dist/Onion-Netplay-Beta.zip`.
 
 ## Runtime requirements and scope
 
