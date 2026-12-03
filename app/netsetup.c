@@ -4600,6 +4600,23 @@ void NS_hotspotCredentials(char* ssid, int ssid_len, char* psk, int psk_len) {
 	 * announcement and the AP coming up would leave the client looking for a
 	 * network that no longer exists. */
 	static char cached[NS_SSID_LEN];
+	/* A test rig's fixed network (Saves/netplay/adhoc-ssid, one line
+	 * "netplay-XXXX"): every session this device hosts uses it, so a device
+	 * that saved it in its WiFi networks (the Mini Flip on the rig) comes back
+	 * to it on its own between sessions. */
+	if (!cached[0]) {
+		char path[512], pinned[NS_SSID_LEN] = "";
+		snprintf(path, sizeof(path), "%s/adhoc-ssid", ns_state);
+		FILE* f = fopen(path, "r");
+		if (f) {
+			if (fgets(pinned, sizeof(pinned), f)) pinned[strcspn(pinned, "\r\n ")] = '\0';
+			fclose(f);
+		}
+		if (NS_validAdhocSsid(pinned)) {
+			snprintf(cached, sizeof(cached), "%s", pinned);
+			ns_log("ad hoc network pinned to %s (adhoc-ssid)\n", cached);
+		}
+	}
 	if (!cached[0]) {
 		static const char alphabet[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 		unsigned seed = (unsigned)time(NULL) ^ (unsigned)getpid();
