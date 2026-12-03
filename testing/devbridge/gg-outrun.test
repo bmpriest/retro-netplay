@@ -34,6 +34,11 @@ all:WAIT_FOR game 30000
 host:VERIFY_WAIT {host_refs}/gg-outrun-vs-human.png 30000 threshold=3 region=0.21,0.82,0.7,0.075
 guest:VERIFY_WAIT {guest_refs}/gg-outrun-vs-human.png 30000 threshold=3 region=0.21,0.82,0.7,0.075
 
+# The text lights while the title is still fading in, and the game ignores
+# presses until the fade ends: a Down sent at once was lost on both Bricks
+# (2026-12-03, every run), leaving the cursor on VERSUS COMPUTER.
+WAIT 2500
+
 # Both cursors down to it at once, then the host picks it - all inside the
 # title's 14 s. The cursor check reads that row with the cursor beside it:
 # whole screens score 0.2 with the cursor two rows up.
@@ -57,7 +62,7 @@ host:VERIFY_UNTIL {host_refs}/gg-outrun-wait.png 24000 every=4000 threshold=6 re
 guest:TRM sh {helpers}/keys.sh start:0.3:1
 # The starting grid, each device behind its own car.
 host:VERIFY_WAIT {host_refs}/gg-outrun-grid.png 20000
-guest:VERIFY_WAIT {guest_refs}/gg-outrun-grid.png 20000
+guest:VERIFY_WAIT {guest_refs}/gg-outrun-grid-guest.png 20000
 
 host:TRM sh {helpers}/gameplay.sh --bg 90 a a a left+a right+a a left+a right+a b
 guest:TRM sh {helpers}/gameplay.sh --bg 90 a a a left+a right+a a left+a right+a b
