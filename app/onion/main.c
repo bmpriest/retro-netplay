@@ -1437,7 +1437,7 @@ static const struct { const char *id, *label; } ENGINE_LABELS[] = {
     {"gearsystem", "Gearsystem"}, {"gearsystem-link", "Gearsystem Link"},
     {"gambatte-dual", "Gambatte Dual"}, {"gambatte-link", "Gambatte Link"},
     {"armgba-together", "armGBA"}, {"armgba-separate", "armGBA (Separate)"},
-    {"mgba-dual", "mGBA Dual"}, {"gpsp-link", "gpSP"}, {"race-dual", "RACE"},
+    {"mgba-dual", "mGBA Dual"}, {"gpsp-plus", "gpSP Plus"}, {"gpsp-link", "gpSP"}, {"race-dual", "RACE"},
     {"wswan-dual", "WonderSwan Dual"}, {"pcsx_rearmed", "PCSX reARMed"},
 };
 
@@ -1465,7 +1465,7 @@ static bool gba_wireless(const char *st, bool *changeable)
 {
     char engine[32], port[16];
     field(st, "engine.GBA", engine, sizeof engine);
-    bool adapter_core = !strncmp(engine, "armgba", 6) || !strcmp(engine, "gpsp-link");
+    bool adapter_core = !strncmp(engine, "armgba", 6) || !strncmp(engine, "gpsp-", 5);
     *changeable = false;
     if (!adapter_core) return false;
     if (strstr(st, "option.gba_link_port=")) {

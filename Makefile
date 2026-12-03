@@ -1,5 +1,5 @@
 .PHONY: corecmp cores-gearsystem app-spruce dist-spruce udhcpd check-udhcpd cores-dsp check-dsp cores-nds check-nds drastic-radio dist dist-base dist-compatibility dist-full shim cores core-sources compatibility compatibility-sources compatibility-armv7 compatibility-aarch64 compatibility-spruce32 compatibility-spruce32-sources check-compatibility check-netplay-cores cores-gambatte cores-gambatte-dual cores-gpsp cores-mgba cores-mgba-dual mgba-pak gblc-pak app test test-gambatte-dual clean help nds-pak nds-wifi-hooks nds-wifi-paks nds-wifi-a30-pak varnish check-varnish
-.PHONY: dist-complete rollback-sources rollback-cores cores-race cores-wswan-dual
+.PHONY: dist-complete rollback-sources rollback-cores cores-race cores-wswan-dual cores-gpsp-plus
 .PHONY: cores-tgbdual drastic-radio-armv7 cores-dsp-spruce app-onion dist-onion check-onion-app check-onion-cores
 
 # Set BETA=1 to stage side-by-side beta packages (Netplay-Beta.pak / App/Netplay-Beta)
@@ -50,6 +50,7 @@ help:
 	@echo "make cores-gearsystem     build Gearsystem 3.9.25 for Game Gear link (Gear-to-Gear) sessions"
 	@echo "make cores-race           build RACE with the dual link and resync for Neo Geo Pocket link sessions"
 	@echo "make cores-wswan-dual     build Beetle WonderSwan Dual (handheld-link-cores) for WonderSwan link sessions"
+	@echo "make cores-gpsp-plus      build gpSP Plus (Ninoh-FOX), the GBA engine for every device and the Miyoo Minis"
 	@echo "make cores-tgbdual        build TGB Dual for Game Boy link sessions (both consoles in one core)"
 	@echo "make gblc-pak  build a standalone my282 GBLC emulator test pak"
 	@echo "make nds-pak   build a standalone DraStic NDS pak for my282 (Miyoo A30)"
@@ -302,6 +303,35 @@ cores-race: $(RACE_STAMP)
 	@for c in $(RACE_DUAL_CORE) $(RACE_DUAL_CORE32); do \
 		printf "   %s  %s  resync=%s\n" "$$c" "$$(strings $$c | grep -m1 -E 'netplay[0-9]')" \
 			"$$(strings $$c | grep -c 'back in sync')"; \
+	done
+
+# gpSP Plus (Ninoh-FOX): the GBA engine every device can fall back to, and
+# the one the Miyoo Minis always run. Its Cable Link runs every player's GBA
+# on each device (2-4) and sends only buttons over netpacket (the link path).
+# Pinned to the commit of its v1.2.1 release, which played Brick + Mini Flip.
+GPSP_PLUS_SRC    := $(CORE_SRC_ROOT)/gpsp-plus
+GPSP_PLUS_REPO   := https://github.com/Ninoh-FOX/gpsp.git
+GPSP_PLUS_REV    := c240340
+GPSP_PLUS_STAMP  := $(GPSP_PLUS_SRC)/.netplay-$(GPSP_PLUS_REV)
+GPSP_PLUS_CORE   := dist/cores-experimental/aarch64/gpsp_plus_libretro.so
+GPSP_PLUS_CORE32 := dist/cores-experimental/armv7/gpsp_plus_libretro.so
+
+$(GPSP_PLUS_STAMP):
+	@rm -rf "$(GPSP_PLUS_SRC)"
+	@mkdir -p "$(CORE_SRC_ROOT)"
+	@git clone -q "$(GPSP_PLUS_REPO)" "$(GPSP_PLUS_SRC)"
+	@git -C "$(GPSP_PLUS_SRC)" checkout -q "$(GPSP_PLUS_REV)"
+	@touch "$@"
+
+cores-gpsp-plus: $(GPSP_PLUS_STAMP)
+	@echo "== gpsp-plus aarch64"
+	@$(MAKE) -s -C "$(BUILDER)" build PLATFORM=tg5040 PROJECT="$$PWD" \
+		CMD="sh cores/build-gpsp-plus.sh aarch64 $(GPSP_PLUS_SRC) $(GPSP_PLUS_CORE)"
+	@echo "== gpsp-plus armv7"
+	@$(MAKE) -s -C "$(BUILDER)" build PLATFORM=my282 PROJECT="$$PWD" \
+		CMD="sh cores/build-gpsp-plus.sh armv7 $(GPSP_PLUS_SRC) $(GPSP_PLUS_CORE32)"
+	@for c in $(GPSP_PLUS_CORE) $(GPSP_PLUS_CORE32); do \
+		printf "   %s  dual=%s\n" "$$c" "$$(strings $$c | grep -c gpsp_cable_players)"; \
 	done
 
 # Beetle WonderSwan Dual (Squirbie's handheld-link-cores 1.9-os4): two
@@ -845,8 +875,8 @@ dist-spruce: $(foreach p,$(SPRUCE_PLATFORMS),check-shim-$(if $(filter my285,$(p)
 		fi && \
 		cp dist/cores/$$p/gambatte_libretro.so dist/cores/$$p/gpsp_libretro.so \
 		   dist/cores-experimental/$$p/gambatte_dual_libretro.so "$$D/cores/override/$$p/" || exit 1; \
-		case $$p in my282) gs=$(GEARSYSTEM_LINK_CORE32) tg=$(TGBDUAL_CORE32) ;; *) gs=$(GEARSYSTEM_LINK_CORE) tg=$(TGBDUAL_CORE) ;; esac; \
-		cp $$gs "$$D/cores/override/$$p/" || exit 1; \
+		case $$p in my282) gs=$(GEARSYSTEM_LINK_CORE32) tg=$(TGBDUAL_CORE32) gp=$(GPSP_PLUS_CORE32) ;; *) gs=$(GEARSYSTEM_LINK_CORE) tg=$(TGBDUAL_CORE) gp=$(GPSP_PLUS_CORE) ;; esac; \
+		cp $$gs $$gp "$$D/cores/override/$$p/" || exit 1; \
 		if [ -f "$$tg" ]; then cp "$$tg" "$$D/cores/override/$$p/"; else echo "   (no $$tg: no TGB Dual engine)"; fi; \
 		case " $(MGBA_PLATFORMS) " in *" $$p "*) \
 			cp dist/cores-experimental/$$p/mgba_dual_libretro.so "$$D/cores/override/$$p/" || exit 1 ;; \
@@ -895,7 +925,7 @@ ONION_STAGE   := dist/stage-onion
 ONION_ARCHIVE := dist/Onion-Netplay.zip
 ONION_OVERRIDE_CORES := $(addprefix dist/cores/my282/,$(addsuffix _libretro.so,gambatte gpsp mgba)) \
                        $(addprefix dist/cores-experimental/my282/,$(addsuffix _libretro.so,gambatte_dual mgba_dual)) \
-                       $(GEARSYSTEM_LINK_CORE32) $(TGBDUAL_CORE32)
+                       $(GEARSYSTEM_LINK_CORE32) $(TGBDUAL_CORE32) $(GPSP_PLUS_CORE32)
 ONION_COMPAT_CORES := $(addprefix dist/compatibility/armv7/,$(addsuffix _libretro.so,$(COMPAT_CORES)))
 # The Miyoo-UI checkout (widgets branch); app/onion finds one beside my-paks
 # when this is empty.
@@ -1055,8 +1085,8 @@ dist-base: $(BASE_DIST_CHECKS)
 		   "$(BASE_STAGE)/$(PAK)/cores/override/$$p/"; \
 		cp dist/cores-experimental/$$p/gambatte_dual_libretro.so \
 		   "$(BASE_STAGE)/$(PAK)/cores/override/$$p/"; \
-		case $$p in my282|my285) gs=$(GEARSYSTEM_LINK_CORE32) tg=$(TGBDUAL_CORE32) ;; *) gs=$(GEARSYSTEM_LINK_CORE) tg=$(TGBDUAL_CORE) ;; esac; \
-		cp $$gs "$(BASE_STAGE)/$(PAK)/cores/override/$$p/"; \
+		case $$p in my282|my285) gs=$(GEARSYSTEM_LINK_CORE32) tg=$(TGBDUAL_CORE32) gp=$(GPSP_PLUS_CORE32) ;; *) gs=$(GEARSYSTEM_LINK_CORE) tg=$(TGBDUAL_CORE) gp=$(GPSP_PLUS_CORE) ;; esac; \
+		cp $$gs $$gp "$(BASE_STAGE)/$(PAK)/cores/override/$$p/"; \
 		if [ -f "$$tg" ]; then cp "$$tg" "$(BASE_STAGE)/$(PAK)/cores/override/$$p/"; fi; \
 	done
 	@for p in $(MGBA_PLATFORMS); do \
@@ -1127,6 +1157,8 @@ check-netplay-cores:
 	@for c in $(RACE_DUAL_CORE) $(RACE_DUAL_CORE32); do test -f $$c || { \
 		echo "missing $$c - run 'make cores-race' first"; exit 1; }; done
 	@test -f $(WSWAN_DUAL_CORE) || { echo "missing $(WSWAN_DUAL_CORE) - run 'make cores-wswan-dual' first"; exit 1; }
+	@for c in $(GPSP_PLUS_CORE) $(GPSP_PLUS_CORE32); do test -f $$c || { \
+		echo "missing $$c - run 'make cores-gpsp-plus' first"; exit 1; }; done
 	@for p in $(MGBA_PLATFORMS); do \
 		test -f dist/cores/$$p/mgba_libretro.so || { echo "missing mGBA core $$p"; exit 1; }; \
 		test -f dist/cores-experimental/$$p/mgba_dual_libretro.so || { echo "missing mGBA dual core $$p"; exit 1; }; \

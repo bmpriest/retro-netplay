@@ -1711,6 +1711,7 @@ static bool engine_local_core(const NS_Engine* e, char* out, int len, bool* inst
 		{ "race-dual",       "race_dual_libretro.so" },
 		{ "wswan-dual",      "mednafen_wswan_dual_libretro.so" },
 		{ "tgbdual",         "tgbdual_libretro.so" },   /* TGB Dual, Game Boy */
+		{ "gpsp-plus",       "gpsp_plus_libretro.so" }, /* Ninoh-FOX gpSP Plus, GBA */
 	};
 	for (size_t k = 0; k < sizeof(SHIPPED) / sizeof(SHIPPED[0]); k++) {
 		if (strcmp(e->name, SHIPPED[k].engine)) continue;

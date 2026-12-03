@@ -22,23 +22,26 @@ typedef struct {
 	const char* install;
 } Profile;
 
-#define SPRUCE_CORES "fceumm,supafaust,snes9x,picodrive,genesis_plus_gx,gearsystem," \
+#define SPRUCE_CORES "fceumm,supafaust,snes9x,picodrive,gearsystem," \
 	"gambatte-dual,gambatte-link,armgba-together,armgba-separate,mgba-dual,gpsp-link,pcsx_rearmed"
 #define NEXTUI_CORES "fceumm,snes9x,supafaust,picodrive,gambatte-dual,gambatte-link,gpsp-link,pcsx_rearmed"
+/* Netplay ships gpSP Plus for every platform (cores/override). */
+#define SHIPPED ",gpsp-plus"
 
 static const Profile PROFILES[] = {
 	/* Netplay's own link cores: gearsystem-link and race-dual for every word
 	 * size, wswan-dual for 64-bit devices. */
-	{ "spruce 64-bit",          3, "64+32", SPRUCE_CORES ",gearsystem-link,race-dual,wswan-dual", "" },
-	{ "spruce A30",             2, "32",    SPRUCE_CORES ",gearsystem-link,race-dual", "" },
-	{ "spruce Mini",            1, "32",    SPRUCE_CORES ",gearsystem-link,race-dual", "" },
-	{ "NextUI 64-bit",          3, "64",    NEXTUI_CORES ",gearsystem-link,race-dual,wswan-dual", "mgba-dual" },
-	{ "NextUI 64-bit + mGBA",   3, "64",    NEXTUI_CORES ",gearsystem-link,race-dual,wswan-dual,mgba-dual", "" },
-	{ "NextUI A30",             2, "32",    "fceumm,supafaust,picodrive,gambatte-dual,gambatte-link,gpsp-link,pcsx_rearmed,gearsystem-link,race-dual", "" },
+	{ "spruce 64-bit",          3, "64+32", SPRUCE_CORES SHIPPED ",gearsystem-link,race-dual,wswan-dual", "" },
+	{ "spruce A30",             2, "32",    SPRUCE_CORES SHIPPED ",gearsystem-link,race-dual", "" },
+	{ "spruce Mini",            1, "32",    SPRUCE_CORES SHIPPED ",gearsystem-link,race-dual", "" },
+	{ "NextUI 64-bit",          3, "64",    NEXTUI_CORES SHIPPED ",gearsystem-link,race-dual,wswan-dual", "mgba-dual" },
+	{ "NextUI 64-bit + mGBA",   3, "64",    NEXTUI_CORES SHIPPED ",gearsystem-link,race-dual,wswan-dual,mgba-dual", "" },
+	/* NextUI with the armGBA pak (the RG35XXH on the rig). */
+	{ "NextUI 64-bit + armGBA", 3, "64",    NEXTUI_CORES SHIPPED ",gearsystem-link,race-dual,wswan-dual,armgba-together,armgba-separate", "mgba-dual" },
 	/* RedOnion (Miyoo Mini Flip, cfw/onion): RedOnion's own cores match no
 	 * one's, so a session runs Netplay's armv7 compatibility set - which now
 	 * carries RACE and WonderSwan Dual too. */
-	{ "RedOnion Flip",          1, "32",    "fceumm,supafaust,picodrive,gambatte-dual,gambatte-link,gpsp-link,pcsx_rearmed,gearsystem-link,race-dual,wswan-dual", "" },
+	{ "RedOnion Flip",          1, "32",    "fceumm,supafaust,picodrive,gambatte-dual,gambatte-link,gpsp-link,pcsx_rearmed,gearsystem-link,race-dual,wswan-dual" SHIPPED, "" },
 };
 #define PROFILE_COUNT ((int)(sizeof(PROFILES) / sizeof(PROFILES[0])))
 
@@ -104,7 +107,7 @@ static const char* short_name(const char* profile) {
 	static const struct { const char* name; const char* abbr; } A[] = {
 		{ "spruce 64-bit", "spruce 64" }, { "spruce A30", "spruce A30" }, { "spruce Mini", "spruce Mini" },
 		{ "NextUI 64-bit", "NextUI 64" }, { "NextUI 64-bit + mGBA", "NextUI 64+mGBA" },
-		{ "NextUI A30", "NextUI A30" }, { "RedOnion Flip", "RedOnion Flip" },
+		{ "NextUI 64-bit + armGBA", "NextUI 64+armGBA" }, { "RedOnion Flip", "RedOnion Flip" },
 	};
 	for (size_t i = 0; i < sizeof(A) / sizeof(A[0]); i++) if (!strcmp(A[i].name, profile)) return A[i].abbr;
 	return profile;
@@ -187,7 +190,9 @@ static void matrix(void) {
 		{ "spruce 64-bit", "spruce 64-bit", "spruce A30", NULL },
 		{ "spruce 64-bit", "spruce A30", "spruce Mini", NULL },
 		{ "spruce 64-bit", "spruce 64-bit", "RedOnion Flip", NULL },
-		{ "NextUI 64-bit", "spruce 64-bit", "RedOnion Flip", "NextUI A30" },
+		{ "NextUI 64-bit", "spruce 64-bit", "RedOnion Flip", "spruce A30" },
+		{ "spruce 64-bit", "spruce 64-bit", "spruce 64-bit", "NextUI 64-bit + armGBA" },
+		{ "spruce 64-bit", "spruce 64-bit", "NextUI 64-bit + armGBA", NULL },
 	};
 	for (size_t m = 0; m < sizeof(MIXES) / sizeof(MIXES[0]); m++) {
 		int devs[4], n = 0;
@@ -200,18 +205,21 @@ int main(int argc, char** argv) {
 	if (argc > 1 && !strcmp(argv[1], "--matrix")) { matrix(); return 0; }
 
 	printf("== same-firmware pairs follow the tiers\n");
-	expect("spruce 64-bit", "spruce 64-bit", "MS", "genesis_plus_gx", "");
-	expect("spruce 64-bit", "spruce A30", "MS", "gearsystem", "");
+	/* Master System is PicoDrive everywhere. */
+	expect("spruce 64-bit", "spruce 64-bit", "MS", "picodrive", "");
+	expect("spruce 64-bit", "spruce A30", "MS", "picodrive", "");
 	/* Gear-to-Gear: Netplay's own Gearsystem on every device, either word size. */
 	expect("spruce 64-bit", "spruce 64-bit", "GG", "gearsystem-link", "");
 	expect("spruce 64-bit", "NextUI 64-bit", "GG", "gearsystem-link", "");
 	expect("NextUI 64-bit", "NextUI 64-bit", "GG", "gearsystem-link", "");
 	expect("spruce 64-bit", "spruce A30", "GG", "gearsystem-link", "");
-	expect("NextUI 64-bit", "NextUI A30", "GG", "gearsystem-link", "");
 	expect("spruce Mini", "NextUI 64-bit", "GG", "gearsystem-link", "");
-	expect("NextUI A30", "NextUI A30", "GG", "gearsystem-link", "");
-	expect("spruce A30", "spruce Mini", "GBA", "armgba-separate", "");
+	/* GBA: armGBA Together on spruce (an A30 too, two players); the Miyoo
+	 * Minis and RedOnion run gpSP Plus. */
+	expect("spruce A30", "spruce Mini", "GBA", "gpsp-plus", "");
 	expect("spruce 64-bit", "spruce A30", "GBA", "armgba-together", "");
+	expect("spruce 64-bit", "RedOnion Flip", "GBA", "gpsp-plus", "");
+	expect("RedOnion Flip", "RedOnion Flip", "GBA", "gpsp-plus", "");
 	expect("spruce Mini", "spruce Mini", "SFC", "supafaust", "");
 	expect("spruce Mini", "spruce A30", "GB", "gambatte-dual", "");
 	expect("spruce 64-bit", "spruce A30", "PS", "pcsx_rearmed", "");
@@ -222,7 +230,7 @@ int main(int argc, char** argv) {
 	expect("spruce 64-bit", "spruce 64-bit", "NGPC", "race-dual", "");
 	expect("spruce 64-bit", "spruce A30", "NGP", "race-dual", "");
 	expect("spruce Mini", "spruce A30", "NGPC", "race-dual", "");
-	expect("NextUI 64-bit", "NextUI A30", "NGPC", "-", "");
+	expect("NextUI 64-bit", "spruce A30", "NGPC", "-", "");
 	expect("spruce 64-bit", "NextUI 64-bit", "WSC", "wswan-dual", "");
 	expect("NextUI 64-bit", "NextUI 64-bit", "WS", "wswan-dual", "");
 	expect("spruce 64-bit", "spruce A30", "WSC", "-", "");
@@ -235,12 +243,16 @@ int main(int argc, char** argv) {
 	 * and RACE's two word sizes are not measured against each other yet. */
 	expect_n("spruce 64-bit,NextUI 64-bit,spruce A30", "NGPC", "-", "");
 	expect_n("spruce 64-bit,spruce A30,spruce Mini", "NGPC", "race-dual", "");
-	expect_n("spruce 64-bit,spruce A30,spruce Mini,spruce 64-bit", "GBA", "armgba-separate", "");
+	/* GBA past two players: armGBA Together for three 64-bit devices; with an
+	 * A30 or a Mini, and for any four, gpSP Plus. mGBA Dual seats two: no
+	 * advice to install it for three. */
+	expect_n("spruce 64-bit,spruce A30,spruce Mini,spruce 64-bit", "GBA", "gpsp-plus", "");
 	expect_n("spruce 64-bit,spruce 64-bit,spruce 64-bit", "GBA", "armgba-together", "");
-	/* mGBA Dual seats two: for three players gpSP's cable, and no advice to
-	 * install mGBA (it would not seat them). */
-	expect_n("spruce 64-bit,NextUI 64-bit + mGBA,NextUI 64-bit", "GBA", "gpsp-link", "");
-	expect_n("spruce 64-bit,NextUI 64-bit", "GBA", "gpsp-link", "install-mgba:guest");
+	expect_n("spruce 64-bit,spruce 64-bit,spruce A30", "GBA", "gpsp-plus", "");
+	expect_n("spruce 64-bit,spruce 64-bit,spruce 64-bit,spruce 64-bit", "GBA", "gpsp-plus", "");
+	expect_n("spruce 64-bit,spruce 64-bit,NextUI 64-bit + armGBA", "GBA", "armgba-together", "");
+	expect_n("spruce 64-bit,NextUI 64-bit + mGBA,NextUI 64-bit", "GBA", "gpsp-plus", "");
+	expect_n("spruce 64-bit,NextUI 64-bit", "GBA", "gpsp-plus", "install-mgba:guest");
 	/* Past two players, an engine that seats everyone first: Game Boy goes
 	 * to armGBA (its four-player adapter) where every device has it ... */
 	expect_n("spruce 64-bit,spruce 64-bit,spruce 64-bit", "GB", "armgba-together", "");
@@ -250,19 +262,22 @@ int main(int argc, char** argv) {
 	expect_n("spruce 64-bit,NextUI 64-bit,NextUI 64-bit", "GB", "gambatte-dual", "");
 	expect_n("spruce 64-bit,spruce 64-bit,spruce 64-bit", "NGPC", "race-dual", "");
 	expect_n("spruce 64-bit,spruce 64-bit,spruce 64-bit", "SFC", "supafaust", "");
-	expect_n("NextUI 64-bit,NextUI A30,NextUI 64-bit", "NGPC", "-", "");
+	expect_n("NextUI 64-bit,spruce A30,NextUI 64-bit", "NGPC", "-", "");
 
 	printf("== spruce and NextUI\n");
 	expect("spruce 64-bit", "NextUI 64-bit + mGBA", "GBA", "mgba-dual", "");
-	expect("spruce 64-bit", "NextUI 64-bit", "GBA", "gpsp-link", "install-mgba:guest");
-	expect("NextUI 64-bit", "spruce 64-bit", "GBA", "gpsp-link", "install-mgba:host");
-	expect("spruce A30", "NextUI 64-bit + mGBA", "GBA", "gpsp-link", "");
-	expect("spruce Mini", "NextUI 64-bit", "GBA", "gpsp-link", "");
+	expect("spruce 64-bit", "NextUI 64-bit", "GBA", "gpsp-plus", "install-mgba:guest");
+	expect("NextUI 64-bit", "spruce 64-bit", "GBA", "gpsp-plus", "install-mgba:host");
+	expect("spruce 64-bit", "NextUI 64-bit + armGBA", "GBA", "armgba-together", "");
+	expect("NextUI 64-bit + armGBA", "NextUI 64-bit + mGBA", "GBA", "gpsp-plus", "install-mgba:host");
+	expect("spruce A30", "NextUI 64-bit + mGBA", "GBA", "gpsp-plus", "");
+	expect("spruce Mini", "NextUI 64-bit", "GBA", "gpsp-plus", "");
+	expect("NextUI 64-bit", "RedOnion Flip", "GBA", "gpsp-plus", "");
 	expect("spruce 64-bit", "NextUI 64-bit", "MS", "picodrive", "");
 	expect("spruce 64-bit", "NextUI 64-bit", "SFC", "supafaust", "");
 	expect("spruce 64-bit", "NextUI 64-bit", "GBC", "gambatte-dual", "");
 	expect("spruce A30", "NextUI 64-bit", "PS", "-", "");
-	expect("NextUI 64-bit", "NextUI A30", "SFC", "supafaust", "");
+	expect("NextUI 64-bit", "RedOnion Flip", "SFC", "supafaust", "");
 
 	printf("== gpSP's link games\n");
 	static const struct { const char* code; const char* title; bool links; } GAMES[] = {

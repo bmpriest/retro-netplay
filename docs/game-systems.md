@@ -262,13 +262,21 @@ system, the same on both devices, whatever firmware each runs.
 | SFC | Supafaust, then Snes9x |
 | MD, SEGACD, 32X | PicoDrive |
 | GG | Gearsystem link (Netplay's build, every device), Gearsystem (the firmware's, for a peer without the link build), PicoDrive |
-| MS | Genesis Plus GX (3; 64-bit pairs only), Gearsystem, PicoDrive |
+| MS | PicoDrive |
 | GB, GBC | Gambatte Dual, then Gambatte link |
-| GBA | armGBA Together (2), armGBA Separate, mGBA Dual (3), gpSP link |
+| GBA | armGBA Together (2; past two players 64-bit only, seats 3), mGBA Dual (3), gpSP Plus (every device: the Miyoo Minis, RedOnion and four players), gpSP link (peers from before gpSP Plus) |
 | PS | PCSX ReARMed (both devices the same word size) |
 | NDS | not in the table: DSperate and DraStic already pair |
 
-**gpSP is the last resort for GBA, and it links only the games it knows**:
+**gpSP Plus is the GBA engine every device has**: Netplay ships Ninoh-FOX's
+build (`make cores-gpsp-plus`, pinned to its v1.2.1 commit) for every
+platform. Its Cable Link runs every player's GBA on each device (2-4) and
+sends only buttons; the games that use the Wireless Adapter use that, each
+device running its own GBA. The Miyoo Minis and RedOnion always run it (armGBA
+is too heavy there), and so does any four-player session until armGBA
+Together is tested with four 64-bit devices.
+
+**Plain gpSP is left for a peer from before gpSP Plus, and it links only the games it knows**:
 Advance Wars 1 and 2, Pokemon Gen III, and the other Wireless Adapter titles
 in gpSP's own list (`shim/gpsp_games.h`, from the pinned gpSP). Only Advance
 Wars and Pokemon are tested on devices. When a session falls back to gpSP and

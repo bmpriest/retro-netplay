@@ -28,8 +28,7 @@ static const NS_Engine ENGINES[] = {
 	{ "MD",     "picodrive",       "picodrive",          NULL,       1, true,  ENG_GATE_NONE, 4 },
 	{ "SEGACD", "picodrive",       "picodrive",          NULL,       1, true,  ENG_GATE_NONE, 4 },
 	{ "32X",    "picodrive",       "picodrive",          NULL,       1, true,  ENG_GATE_NONE, 4 },
-	{ "MS",     "genesis_plus_gx", "genesis_plus_gx",    NULL,       3, false, ENG_GATE_NONE, 2 },
-	{ "MS",     "gearsystem",      "gearsystem",         NULL,       1, true,  ENG_GATE_NONE, 2 },
+	/* Master System: PicoDrive, as for every other Sega console. */
 	{ "MS",     "picodrive",       "picodrive",          NULL,       1, true,  ENG_GATE_NONE, 2 },
 	/* Game Gear is Gearsystem. First Gear-to-Gear: Netplay's Gearsystem
 	 * 3.9.25 build, both consoles and the cable in one core, each device
@@ -58,9 +57,19 @@ static const NS_Engine ENGINES[] = {
 	{ "GBC",    "tgbdual",         "tgbdual",            "link",     1, false, ENG_GATE_NONE, 2 },
 	{ "GBC",    "armgba-together", "armgba",             "together", 2, true,  ENG_GATE_NONE, 4 },
 	{ "GBC",    "armgba-separate", "armgba",             "separate", 1, true,  ENG_GATE_NONE, 4 },
-	{ "GBA",    "armgba-together", "armgba",             "together", 2, true,  ENG_GATE_NONE, 4 },
-	{ "GBA",    "armgba-separate", "armgba",             "separate", 1, true,  ENG_GATE_NONE, 4 },
+	/* GBA. armGBA Together where every device has it (spruce always does,
+	 * NextUI with its armGBA pak): an A30 keeps up for two players, three
+	 * want 64-bit devices, and four are untested, so it seats three. Then
+	 * our paired mGBA (NextUI's MGBA pak, 64-bit). Then gpSP Plus
+	 * (Ninoh-FOX), which Netplay ships for every device: every player's
+	 * GBA on each device over its cable link, or the Wireless Adapter for
+	 * the games that use one; the Miyoo Minis and RedOnion always land
+	 * here, as does any four-player session. Its armv7 and AArch64 builds
+	 * played each other on devices (Brick + Mini Flip, Mario Kart Super
+	 * Circuit). Last, plain gpSP's link for a peer from before gpSP Plus. */
+	{ "GBA",    "armgba-together", "armgba",             "together", 2, true,  ENG_GATE_NONE, 3, 3 },
 	{ "GBA",    "mgba-dual",       "mgba",               "paired",   3, true,  ENG_GATE_NONE, 2 },
+	{ "GBA",    "gpsp-plus",       "gpsp_plus",          "link",     1, true,  ENG_GATE_NONE, 4 },
 	{ "GBA",    "gpsp-link",       "gpsp",               "link",     1, true,  ENG_GATE_GPSP_GAMES, 4 },
 	/* Neo Geo Pocket: Netplay's RACE dual link (Ninoh-FOX's, with Netplay's
 	 * resync): both consoles on each device, buttons over netpacket. Light
@@ -163,6 +172,7 @@ int NS_engineResolveN(const char* system, const NS_EngineCaps* const* caps, int 
 		const NS_Engine* e = &ENGINES[r];
 		if (strcmp(e->system, system)) continue;
 		if (e->min_tier > tier || (mixed && !e->cross_arch)) continue;
+		if (count > 2 && e->multi_tier > tier) continue;
 		if (!pass && e->players < count) continue;
 		int i = NS_engineIndex(e->name);
 		bool all = true, could = true, host_lacks = false, guest_lacks = false;

@@ -12,6 +12,7 @@ cores/*
 !cores/build-mgba.sh
 !cores/build-compat.sh
 !cores/build-gearsystem.sh
+!cores/build-gpsp-plus.sh
 !cores/build-race.sh
 !cores/build-wswan-dual.sh
 !cores/compatibility-platforms.txt

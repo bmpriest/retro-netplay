@@ -1100,7 +1100,7 @@ static const char* engine_label(const char* e) {
 		{ "gearsystem", "Gearsystem" }, { "gearsystem-link", "Gearsystem Link" },
 		{ "gambatte-dual", "Gambatte Dual" }, { "gambatte-link", "Gambatte Link" },
 		{ "armgba-together", "armGBA" }, { "armgba-separate", "armGBA (Separate)" },
-		{ "mgba-dual", "mGBA Dual" }, { "gpsp-link", "gpSP" },
+		{ "mgba-dual", "mGBA Dual" }, { "gpsp-plus", "gpSP Plus" }, { "gpsp-link", "gpSP" },
 		{ "race-dual", "RACE" }, { "wswan-dual", "WonderSwan Dual" },
 		{ "pcsx_rearmed", "PCSX reARMed" },
 	};
@@ -1148,7 +1148,7 @@ static void sc_system_row(const char* label, const char* const* systems, int n) 
 static bool sc_gba_wireless(bool* changeable) {
 	char engine[32], port[16];
 	session_engine("GBA", engine, sizeof(engine));
-	bool adapter_core = !strncmp(engine, "armgba", 6) || !strcmp(engine, "gpsp-link");
+	bool adapter_core = !strncmp(engine, "armgba", 6) || !strncmp(engine, "gpsp-", 5);
 	bool agreed = NS_sessionLinkOption("gba_link_port", port, sizeof(port));
 	*changeable = adapter_core && agreed;
 	if (!adapter_core) return false;

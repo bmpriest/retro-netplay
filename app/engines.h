@@ -33,6 +33,7 @@ typedef struct {
 	bool        cross_arch; /* a 32-bit and a 64-bit build stay in step */
 	int         gate;
 	int         players;    /* players it seats; more devices than that watch */
+	int         multi_tier; /* lowest tier past two players; 0: min_tier */
 } NS_Engine;
 
 #define ENG_MAX_ENGINES 24
