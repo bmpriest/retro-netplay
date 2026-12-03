@@ -952,6 +952,11 @@ void Wifi::write16(u32 addr, u16 val) {
   if (a >= 0x4000 && a < 0x6000) { ram16(a, val); return; }
   if (a >= 0x2000 && a < 0x4000) return;
   const u32 r = a & 0xFFF;
+  if (r == W_MACAddr2 && val != reg(W_MACAddr2)) {   // the game set this console's MAC (last word)
+    reg(r) = val;
+    const u8* m = mac();
+    std::fprintf(stderr, "drastic-wifi: MAC %02x:%02x:%02x:%02x:%02x:%02x\n", m[0], m[1], m[2], m[3], m[4], m[5]);
+  }
   switch (r) {
   case W_ModeReset: {
     const u16 old = reg(W_ModeReset);

@@ -44,6 +44,13 @@ DRASTIC_WIFI_LAN_NAME=Netplay
 DRASTIC_WIFI_LAN_TIMEOUT_MS=100
 grep -q '^adhoc_ssid=' "$NETPLAY_SESSION" && DRASTIC_WIFI_LAN_TIMEOUT_MS=50
 export DRASTIC_WIFI_LAN DRASTIC_WIFI_LAN_NAME DRASTIC_WIFI_LAN_TIMEOUT_MS
+# Test hook: lines of /tmp/netplay/override-drastic.env (NAME=VALUE) are
+# exported for the radio, e.g. DRASTIC_WIFI_LAN_TIMEOUT_MS=400.
+if [ -r /tmp/netplay/override-drastic.env ]; then
+	while IFS= read -r _kv; do
+		case "$_kv" in [A-Z_]*=*) export "$_kv"; echo "netplay: test override, $_kv" >&2 ;; esac
+	done < /tmp/netplay/override-drastic.env
+fi
 LD_PRELOAD="$radio${LD_PRELOAD:+:$LD_PRELOAD}"
 export LD_PRELOAD
 

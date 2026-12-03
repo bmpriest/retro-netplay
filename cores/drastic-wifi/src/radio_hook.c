@@ -27,7 +27,7 @@
  *
  *   DRASTIC_WIFI_LAN=host | join:<IPv4>
  *   DRASTIC_WIFI_LAN_NAME=<player name>          (optional)
- *   DRASTIC_WIFI_LAN_TIMEOUT_MS=<5..250>         (optional; 25 by default)
+ *   DRASTIC_WIFI_LAN_TIMEOUT_MS=<5..2000>        (optional; 25 by default)
  *   DRASTIC_WIFI_FIRMWARE=<path>                 (default system/nds_firmware.bin)
  */
 #define _GNU_SOURCE
@@ -214,6 +214,96 @@ static void raise_irq(void *opaque)
 /* The radio must use the RAM the guest reads. Confirm the build's offset by
  * writing a word through DraStic's own store path (safe in the low half) and
  * finding it there, then restore it. */
+/* DS firmware CRC16 (as melonDS's SPI firmware code computes it). */
+static uint16_t firmware_crc16(const uint8_t *data, uint32_t len, uint32_t crc)
+{
+	static const uint16_t k[8] = { 0xC0C1, 0xC181, 0xC301, 0xC601, 0xCC01, 0xD801, 0xF001, 0xA001 };
+	for (uint32_t i = 0; i < len; i++) {
+		crc ^= data[i];
+		for (int j = 0; j < 8; j++) {
+			if (crc & 1) { crc >>= 1; crc ^= (uint32_t)k[j] << (7 - j); }
+			else crc >>= 1;
+		}
+	}
+	return (uint16_t)crc;
+}
+
+/* A MAC of this device's own, in the firmware the game reads it from.
+ * DraStic's generated firmware gives every install 00:01:02:03:04:05, and a
+ * firmware dump copied between devices repeats its MAC too; two consoles in
+ * one group with the same MAC take each other's frames, and Mario Kart
+ * refuses a third console at once (2026-12-02, two Bricks + Mini Flip).
+ * Nintendo's 00:09:BF and three bytes from this device's Wi-Fi MAC: unique
+ * per device, the same every session. The CRC of the Wi-Fi settings block
+ * (0x2A over 0x2C..) is kept valid. */
+static void give_firmware_own_mac(uint8_t *fw, uint32_t size)
+{
+	if (size < 0x200)
+		return;
+	char text[64] = "";
+	static const char *const paths[] = { "/sys/class/net/wlan0/address", "/sys/class/net/wlan1/address", "/sys/class/net/eth0/address" };
+	for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]) && !text[0]; i++) {
+		FILE *f = fopen(paths[i], "r");
+		if (!f)
+			continue;
+		if (!fgets(text, sizeof(text), f))
+			text[0] = 0;
+		fclose(f);
+		if (!strncmp(text, "00:00:00:00:00:00", 17))
+			text[0] = 0;
+	}
+	if (!text[0]) {
+		log_line("drastic-wifi: no device MAC to derive one from; keeping the firmware's\n");
+		return;
+	}
+	uint32_t h = 2166136261u;
+	for (const char *c = text; *c && *c != '\n'; c++)
+		h = (h ^ (uint8_t)*c) * 16777619u;
+	const uint8_t mac[6] = { 0x00, 0x09, 0xBF, (uint8_t)(h >> 16), (uint8_t)(h >> 8), (uint8_t)h };
+	const uint16_t len = (uint16_t)(fw[0x2C] | fw[0x2D] << 8);
+	const int crc_ok = len && 0x2C + (uint32_t)len <= size &&
+		firmware_crc16(fw + 0x2C, len, 0) == (uint16_t)(fw[0x2A] | fw[0x2B] << 8);
+	memcpy(fw + 0x36, mac, sizeof(mac));
+	if (crc_ok) {
+		const uint16_t crc = firmware_crc16(fw + 0x2C, len, 0);
+		fw[0x2A] = (uint8_t)crc;
+		fw[0x2B] = (uint8_t)(crc >> 8);
+	}
+	log_line("drastic-wifi: firmware MAC set to %02x:%02x:%02x:%02x:%02x:%02x for this device%s\n",
+		mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], crc_ok ? "" : " (Wi-Fi CRC was not valid; left as it was)");
+}
+
+/* DraStic's memory structure is a global in its .bss: a fixed offset from the
+ * image on the AArch64 build, a fixed address on the ARMv7 one (both read
+ * from the bound radio's memory pointer, 2026-12-03). The game reads its MAC
+ * from the firmware at boot, long before the radio binds, so the MAC has to
+ * be in place as soon as DraStic fills the firmware buffer. */
+static uint8_t *early_memory;
+static volatile int mac_patched;
+
+static void *patch_mac_early(void *unused)
+{
+	(void)unused;
+	uint8_t *fw = early_memory + FIRMWARE_DATA_OFFSET;
+	uint8_t want[6] = { 0 };
+	for (int ms = 0; ms < 20000; ms++) {
+		/* Filled: the Wi-Fi settings length at 0x2C and a MAC at 0x36. */
+		const uint16_t len = (uint16_t)(fw[0x2C] | fw[0x2D] << 8);
+		const int filled = len >= 0x100 && len < 0x1000 && (fw[0x36] | fw[0x37] | fw[0x38] | fw[0x39] | fw[0x3A] | fw[0x3B]);
+		if (filled && (!mac_patched || memcmp(fw + 0x36, want, 6) != 0)) {
+			if (mac_patched)
+				log_line("drastic-wifi: firmware rewritten; MAC set again\n");
+			give_firmware_own_mac(fw, FIRMWARE_DATA_SIZE);
+			memcpy(want, fw + 0x36, 6);
+			mac_patched = 1;
+		}
+		if (mac_patched && ms > 15000)
+			break;
+		usleep(1000);
+	}
+	return NULL;
+}
+
 static int bind_radio(void *memory)
 {
 	if (bound)
@@ -236,11 +326,15 @@ static int bind_radio(void *memory)
 	memory_context = memory;
 	/* Without nds_firmware.bin the radio has no RF tables, never decodes a
 	 * channel and so neither sends nor hears a frame: use DraStic's own. */
+	if (!mac_patched)
+		give_firmware_own_mac((uint8_t *)memory + FIRMWARE_DATA_OFFSET, FIRMWARE_DATA_SIZE);
 	dwr_set_firmware((const uint8_t *)memory + FIRMWARE_DATA_OFFSET, FIRMWARE_DATA_SIZE);
 	dwr_bind(memory, ram, powcnt2_on, raise_irq);
 	bound = 1;
 	log_line("drastic-wifi: radio bound (Wi-Fi RAM +0x%x, POWCNT2 %d)\n",
 		(unsigned)WIFI_RAM_OFFSET, powcnt2_on(memory));
+	if (early_memory && early_memory != (uint8_t *)memory)
+		log_line("drastic-wifi: memory at %p, not %p as expected; MAC patched late\n", memory, (void *)early_memory);
 	return 1;
 }
 
@@ -492,6 +586,13 @@ static void radio_initialize(void)
 		config.host ? "hosting" : "joining ", config.host ? "" : peer, firmware_size);
 
 	pthread_t thread;
+#if defined(__aarch64__)
+	early_memory = (uint8_t *)(image + DWIFI_BRICK_MEMORY_OFFSET);
+#else
+	early_memory = (uint8_t *)DWIFI_A30_MEMORY_ADDRESS;
+#endif
+	if (pthread_create(&thread, NULL, patch_mac_early, NULL) == 0)
+		(void)pthread_detach(thread);
 	if (pthread_create(&thread, NULL, deferred_install, NULL) == 0)
 		(void)pthread_detach(thread);
 }

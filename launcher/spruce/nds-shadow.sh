@@ -64,6 +64,13 @@ if [ "$bin" = drastic ] || [ "$bin" = drastic64 ]; then
 	DRASTIC_WIFI_LAN_TIMEOUT_MS=100
 	grep -q '^adhoc_ssid=' "$NETPLAY_SESSION" && DRASTIC_WIFI_LAN_TIMEOUT_MS=50
 	export DRASTIC_WIFI_LAN DRASTIC_WIFI_LAN_NAME DRASTIC_WIFI_LAN_TIMEOUT_MS
+# Test hook: lines of /tmp/netplay/override-drastic.env (NAME=VALUE) are
+# exported for the radio, e.g. DRASTIC_WIFI_LAN_TIMEOUT_MS=400.
+if [ -r /tmp/netplay/override-drastic.env ]; then
+	while IFS= read -r _kv; do
+		case "$_kv" in [A-Z_]*=*) export "$_kv"; echo "netplay: test override, $_kv" >&2 ;; esac
+	done < /tmp/netplay/override-drastic.env
+fi
 	real=/tmp/netplay/nds/drastic
 	# Exported, not a prefix: busybox sh keeps a prefix assignment on a
 	# function call out of the commands the function runs, so DraStic

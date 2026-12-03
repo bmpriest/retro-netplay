@@ -86,11 +86,14 @@ public:
   unsigned wait_count() const { return wait_count_; }
   double wait_total_ms() const { return wait_total_ms_; }
   double wait_max_ms() const { return wait_max_ms_; }
-  unsigned wait_timeouts() const { return wait_timeouts_; }   // waits that ran the whole recv timeout
+  unsigned wait_timeouts() const { return wait_timeouts_; }
+  unsigned drained() const { return drained_; }
+  unsigned kept() const { return kept_; }   // waits that ran the whole recv timeout
   // The bound on one reply/host-packet wait, in milliseconds (clamped to 5..250).
   static constexpr int kDefaultRecvTimeoutMs = 25;
   void set_recv_timeout_ms(int ms);
   int recv_timeout_ms() const { return recv_timeout_ms_; }
+  u32 stale_ms() const { return stale_ms_; }
   u16 connected_mask() const { return connected_mask_; }   // players whose radio is on, by id
 
   // MpTransport
@@ -112,7 +115,7 @@ private:
   void host_update_player_list();
   void process_host_event(_ENetEvent& ev);
   void process_client_event(_ENetEvent& ev);
-  void process_lan(int type);              // 0 = poll, 1 = drop stale non-regular, 2 = wait
+  void process_lan(int type, int wait_ms = -1);              // 0 = poll, 1 = drop stale non-regular, 2 = wait
   int  send_generic(u32 type, const u8* data, int len, u64 timestamp);
   int  recv_generic(u8* data, bool block, u64* timestamp);
 
@@ -134,7 +137,7 @@ private:
   // suits a wired LAN; a Wi-Fi access point's jitter can exceed it often, and
   // every miss is a dropped MP exchange the game may give up on.
   int recv_timeout_ms_ = kDefaultRecvTimeoutMs;
-  static constexpr u32 STALE_MS = 128;   // stale-packet window; melonDS uses 16
+  u32 stale_ms_ = 128;   // stale-packet window (melonDS uses 16): the wait + 100 ms, at least 128
   int last_host_id_ = -1;
   _ENetPeer* last_host_peer_ = nullptr;
   std::queue<_ENetPacket*> rx_;
@@ -145,6 +148,8 @@ private:
   u32 join_addr_ = 0, join_start_ms_ = 0;
   int join_state_ = 0;               // 0 connecting, 1 connected, awaiting ClientInit
   unsigned wait_count_ = 0, wait_timeouts_ = 0;
+  unsigned drained_ = 0;
+  unsigned kept_ = 0;      // regular frames kept through a reply wait   // MP frames taken past the first in one process_lan call
   double wait_total_ms_ = 0, wait_max_ms_ = 0;
 };
 

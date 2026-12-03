@@ -36,7 +36,7 @@ struct Radio {
   u64 frames = 0;
   // pacing window
   std::chrono::steady_clock::time_point window_start{};
-  unsigned last_waits = 0, last_timeouts = 0;
+  unsigned last_waits = 0, last_timeouts = 0, last_drained = 0, last_kept = 0;
   double last_wait_ms = 0;
 };
 
@@ -61,7 +61,7 @@ void start_session() {
   }
   if (radio->timeout_ms > 0) {
     radio->lan->set_recv_timeout_ms(radio->timeout_ms);
-    std::fprintf(stderr, "lan: MP waits bounded at %d ms\n", radio->lan->recv_timeout_ms());
+    std::fprintf(stderr, "lan: MP waits bounded at %d ms, stale after %u ms\n", radio->lan->recv_timeout_ms(), radio->lan->stale_ms());
   }
   if (radio->want_host) {
     if (radio->lan->start_host(radio->name, 16)) go_live();
@@ -94,14 +94,17 @@ void pacing_log() {
   ds::net::LanMp& lan = *radio->lan;
   if (radio->window_start != Clock::time_point{}) {
     const unsigned wall = static_cast<unsigned>(std::chrono::duration_cast<std::chrono::milliseconds>(now - radio->window_start).count());
-    std::fprintf(stderr, "lan pacing: 600 frames in %ums (%.1f fps), %u waits, %.1f ms waiting, %u timeouts (max %.1f ms so far), radios %04x\n",
+    std::fprintf(stderr, "lan pacing: 600 frames in %ums (%.1f fps), %u waits, %.1f ms waiting, %u timeouts (max %.1f ms so far), radios %04x, drained %u, kept %u\n",
                  wall, wall ? 600000.0 / wall : 0.0, lan.wait_count() - radio->last_waits, lan.wait_total_ms() - radio->last_wait_ms,
-                 lan.wait_timeouts() - radio->last_timeouts, lan.wait_max_ms(), lan.connected_mask());
+                 lan.wait_timeouts() - radio->last_timeouts, lan.wait_max_ms(), lan.connected_mask(),
+                 lan.drained() - radio->last_drained, lan.kept() - radio->last_kept);
   }
   radio->window_start = now;
   radio->last_waits = lan.wait_count();
   radio->last_wait_ms = lan.wait_total_ms();
   radio->last_timeouts = lan.wait_timeouts();
+  radio->last_drained = lan.drained();
+  radio->last_kept = lan.kept();
 }
 
 } // namespace
