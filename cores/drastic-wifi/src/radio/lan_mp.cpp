@@ -590,6 +590,7 @@ int LanMp::recv_generic(u8* data, bool block, u64* timestamp) {
   u32 len = h->length;
   if (len) {
     if (len > 2048) len = 2048;
+    if (len > pkt->dataLength - sizeof(MpPacketHeader)) len = static_cast<u32>(pkt->dataLength - sizeof(MpPacketHeader));   // what the packet carries, not what it claims
     std::memcpy(data, pkt->data + sizeof(MpPacketHeader), len);
     if (h->type == 1) { last_host_id_ = static_cast<int>(h->sender_id); last_host_peer_ = static_cast<ENetPeer*>(pkt->userData); }
   }
@@ -624,6 +625,7 @@ int LanMp::peek_host_packet(u8* data, u64* timestamp) {
   u32 len = h->length;
   if (len) {
     if (len > 2048) len = 2048;
+    if (len > pkt->dataLength - sizeof(MpPacketHeader)) len = static_cast<u32>(pkt->dataLength - sizeof(MpPacketHeader));   // what the packet carries, not what it claims
     std::memcpy(data, pkt->data + sizeof(MpPacketHeader), len);
     if (h->type == 1) { last_host_id_ = static_cast<int>(h->sender_id); last_host_peer_ = static_cast<ENetPeer*>(pkt->userData); }
   }
@@ -666,6 +668,7 @@ u16 LanMp::recv_replies(u8* packets, u64 timestamp, u16 aidmask) {
     u32 len = h->length;
     if (len) {
       if (len > 1024) len = 1024;
+      if (len > pkt->dataLength - sizeof(MpPacketHeader)) len = static_cast<u32>(pkt->dataLength - sizeof(MpPacketHeader));
       const u32 aid = h->type >> 16;
       if (aid >= 1 && aid <= 15) { std::memcpy(&packets[(aid - 1) * 1024], pkt->data + sizeof(MpPacketHeader), len); ret |= static_cast<u16>(1 << aid); }
     }
