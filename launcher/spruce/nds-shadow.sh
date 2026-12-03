@@ -65,7 +65,12 @@ if [ "$bin" = drastic ] || [ "$bin" = drastic64 ]; then
 	grep -q '^adhoc_ssid=' "$NETPLAY_SESSION" && DRASTIC_WIFI_LAN_TIMEOUT_MS=50
 	export DRASTIC_WIFI_LAN DRASTIC_WIFI_LAN_NAME DRASTIC_WIFI_LAN_TIMEOUT_MS
 	real=/tmp/netplay/nds/drastic
-	LD_PRELOAD="$radio${LD_PRELOAD:+:$LD_PRELOAD}" np_nds_run "$real" "$@"
+	# Exported, not a prefix: busybox sh keeps a prefix assignment on a
+	# function call out of the commands the function runs, so DraStic
+	# started without the radio.
+	LD_PRELOAD="$radio${LD_PRELOAD:+:$LD_PRELOAD}"
+	export LD_PRELOAD
+	np_nds_run "$real" "$@"
 fi
 # Test hook (docs/experimental-cores.md): /tmp/netplay/override-dsperate names
 # another DSperate build to run instead, such as handheld-link-cores' patched
