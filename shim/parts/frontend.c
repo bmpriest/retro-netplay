@@ -225,6 +225,8 @@ static int16_t analog_axis(uint32_t packed, unsigned index, unsigned id) {
 	return (int16_t)(v < -32768 ? -32768 : v > 32767 ? 32767 : v);
 }
 
+static unsigned mirror_p2_port;   /* 0-based libretro port that also carries player 2, or 0 */
+
 static int16_t shim_input_state(unsigned port, unsigned device, unsigned index, unsigned id) {
 	/* Priming frames run before the first sync on each device alone: neutral
 	 * input, so neither side's buttons reach a frame the other did not run. */
@@ -236,6 +238,9 @@ static int16_t shim_input_state(unsigned port, unsigned device, unsigned index, 
 		if (id == RETRO_DEVICE_ID_JOYPAD_MASK) return (int16_t)buttons;
 		return (buttons >> id) & 1;
 	}
+	/* A port that also carries player 2 (the core's controller 2 when a game
+	 * leaves the four-player adapter off). */
+	if (mirror_p2_port && port == mirror_p2_port && netplay_mode && !dual_link_mode) port = 1;
 	// Shared-screen netplay drives all active player ports from the synced buffers.
 	if (netplay_mode && netplay_synced && device == RETRO_DEVICE_JOYPAD && index == 0 && port < roster.players) {
 		uint32_t b = frame_buttons[port];
@@ -400,6 +405,12 @@ static void force_same_controllers(void) {
 	unsigned device_3p = p && p->device_3p ? p->device_3p : RETRO_DEVICE_JOYPAD;
 	for (unsigned port = 0; port < players; port++)
 		core.set_controller_port_device(port, port >= 2 ? device_3p : RETRO_DEVICE_JOYPAD);
+	mirror_p2_port = 0;
+	if (players > 2 && p && p->mirror_p2 > players) {
+		mirror_p2_port = p->mirror_p2 - 1;
+		core.set_controller_port_device(mirror_p2_port, RETRO_DEVICE_JOYPAD);
+		shim_log("%s: port %u carries player 2 too (for games without the adapter)\n", p->label, p->mirror_p2);
+	}
 	if (players > 2 && device_3p != RETRO_DEVICE_JOYPAD)
 		shim_log("%s: ports 3-%u take device %u (its four-player adapter)\n", p->label, players, device_3p);
 	controllers_fixed = true;

@@ -138,6 +138,8 @@ typedef struct {
 	ProfileForced multi[2];   /* options for 3-4 players only (a multitap) */
 	unsigned      device_3p;  /* 3-4 players: the device for ports 3-4 (0: the
 	                           * standard pad), as a four-player adapter wants */
+	unsigned      mirror_p2;  /* 3-4 players: a libretro port (1-based) that
+	                           * also carries player 2, 0: none */
 	const char*   note;       /* appended to the view's log line */
 } CoreProfile;
 
@@ -160,11 +162,14 @@ static const CoreProfile CORE_PROFILES[] = {
 	 * for the games in its own list; its "gamepad" subclass turns it on for
 	 * any game. Harmless for a two-player game (it reads 8 bits per port). */
 	{ .label = "FCEUmm", .contains = "fceumm", .device_3p = (2u << 8) | 1u /* RETRO_DEVICE_SUBCLASS(JOYPAD, 1) */ },
-	/* PCSX ReARMed (PS): a multitap in port 2 - player 1 on port 1, 2-4 on
-	 * its slots. A game without multitap support never switches it to
-	 * multitap mode, and slot A then answers as an ordinary controller 2. */
+	/* PCSX ReARMed (PS): a multitap in port 1, players 1-4 on its slots.
+	 * Games look for it there: Crash Team Racing offered 3P and 4P only
+	 * with it in port 1, not port 2 (2026-12-03). A game without multitap
+	 * support reads slot A as controller 1 and port 2's own pad as
+	 * controller 2 - libretro port 5 with the multitap in - so that port
+	 * carries player 2 as well. */
 	{ .label = "PCSX ReARMed", .contains = "pcsx",
-	  .multi = { { "pcsx_rearmed_multitap", "port 2" } } },
+	  .multi = { { "pcsx_rearmed_multitap", "port 1" } }, .mirror_p2 = 5 },
 	/* Supafaust (SNES): players 3-4 come through a Super Multitap in port 2,
 	 * which also opens libretro ports 3-5 (read at load). */
 	{ .label = "Supafaust", .contains = "supafaust",
