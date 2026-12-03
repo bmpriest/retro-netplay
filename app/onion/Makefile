@@ -58,12 +58,12 @@ CFLAGS  := -std=gnu99 -O2 -g -Wall -Wextra -Wno-format-truncation \
 	-marm -march=armv7-a -mtune=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard \
 	-I$(SYSROOT)/usr/include -MMD -MP
 LDFLAGS := -L$(SYSROOT)/usr/lib -Wl,-rpath-link,$(SYSROOT)/usr/lib
-LDLIBS  := -lSDL_ttf -lSDL -lpthread -ldl -lm
+LDLIBS  := -lSDL_ttf -lSDL_image -lSDL -lpthread -ldl -lm
 
 include $(MUI_DIR)/mui.mk
 CFLAGS += $(MUI_CFLAGS)
 
-OBJS := $(BUILD_DIR)/obj/main.o
+OBJS := $(BUILD_DIR)/obj/main.o $(BUILD_DIR)/obj/theme.o
 
 _build: $(OUT_DIR)/$(TARGET)
 

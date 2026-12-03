@@ -1,4 +1,4 @@
-.PHONY: corecmp cores-gearsystem cores-tgbdual cores-dsp-spruce app-spruce dist-spruce udhcpd check-udhcpd cores-dsp check-dsp cores-nds check-nds drastic-radio dist dist-base dist-compatibility dist-full shim cores core-sources compatibility compatibility-sources compatibility-armv7 compatibility-aarch64 compatibility-spruce32 compatibility-spruce32-sources check-compatibility check-netplay-cores cores-gambatte cores-gambatte-dual cores-gpsp cores-mgba cores-mgba-dual mgba-pak gblc-pak app test test-gambatte-dual clean help nds-pak nds-wifi-hooks nds-wifi-paks nds-wifi-a30-pak varnish check-varnish
+.PHONY: corecmp cores-gearsystem cores-tgbdual drastic-radio-armv7 cores-dsp-spruce app-spruce dist-spruce udhcpd check-udhcpd cores-dsp check-dsp cores-nds check-nds drastic-radio dist dist-base dist-compatibility dist-full shim cores core-sources compatibility compatibility-sources compatibility-armv7 compatibility-aarch64 compatibility-spruce32 compatibility-spruce32-sources check-compatibility check-netplay-cores cores-gambatte cores-gambatte-dual cores-gpsp cores-mgba cores-mgba-dual mgba-pak gblc-pak app test test-gambatte-dual clean help nds-pak nds-wifi-hooks nds-wifi-paks nds-wifi-a30-pak varnish check-varnish
 .PHONY: dist-complete rollback-sources rollback-cores app-onion dist-onion check-onion-app check-onion-cores
 
 PAK        := Netplay.pak
@@ -496,6 +496,14 @@ drastic-radio:
 		$(TG5040_TOOLCHAIN) /opt/aarch64-nextui-linux-gnu/bin/aarch64-nextui-linux-gnu-strip \
 		--strip-unneeded -o build-brick/libdrastic_wifi.stripped.so build-brick/libdrastic_wifi.so
 
+# The radio for DraStic 2.5.0.4 (ARMv7): Onion's DraStic on the Miyoo Mini
+# family, spruce's DraStic-Steward and drastic32.
+DRASTIC_RADIO32 := cores/drastic-wifi/build-armv7/libdrastic_wifi.stripped.so
+drastic-radio-armv7:
+	@$(MAKE) -s -C "$(BUILDER)" build PLATFORM=my282 PROJECT="$$PWD" \
+		CMD="sh cores/drastic-wifi/build-armv7.sh"
+	@ls -la $(DRASTIC_RADIO32) | awk '{printf "   %-46s %s bytes\n", $$NF, $$5}'
+
 nds-wifi-a30-pak: nds-pak nds-wifi-hooks
 	@cp cores/drastic-wifi/build-a30/libdrastic_wifi_diag.so \
 		"$(NDS_STAGE)/Emus/my282/NDS.pak/drastic/libdrastic_wifi.so"
@@ -815,6 +823,8 @@ dist-onion: check-shim-my282 check-onion-app check-onion-cores
 	cp bin/onion/my285/netplay.elf bin/onion/my285/netplay-broker.elf \
 	   bin/onion/my285/netplay-wifips.elf bin/onion/my285/netplay-ui "$$D/bin/my285/" && \
 	cp bin/my282/netplay_shim.so "$$D/bin/my282/" && \
+	if [ -f $(DRASTIC_RADIO32) ]; then cp $(DRASTIC_RADIO32) "$$D/bin/my282/libdrastic_wifi.so"; \
+	else echo "   (no $(DRASTIC_RADIO32): no DS local wireless - run 'make drastic-radio-armv7')"; fi && \
 	cp $(ONION_OVERRIDE_CORES) "$$D/cores/override/my282/" && \
 	mkdir -p "$$D/cores/compatibility/armv7" && \
 	cp $(ONION_COMPAT_CORES) "$$D/cores/compatibility/armv7/" && \

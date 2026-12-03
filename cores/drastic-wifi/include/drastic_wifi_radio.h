@@ -28,6 +28,12 @@ struct dwr_config {
  * the first dwr_frame(), on the emulation thread. Returns 0 on success. */
 int dwr_init(const struct dwr_config *config);
 
+/* The console's firmware image when dwr_init had none (no file): DraStic's
+ * own, read from its memory once it is running. Resets the radio, so it is
+ * called before the radio sees its first register access. Ignored if a
+ * firmware image is already set. */
+void dwr_set_firmware(const uint8_t *firmware, size_t size);
+
 /* DraStic's side of the radio, known once the emulator is running. */
 void dwr_bind(void *opaque, uint8_t *frame_ram, int (*powcnt2_on)(void *),
 	void (*raise_irq)(void *));

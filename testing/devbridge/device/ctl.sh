@@ -23,7 +23,11 @@ if [ -d /mnt/SDCARD/.tmp_update ] && [ -f /mnt/SDCARD/App/Netplay/launcher/keyma
 	# Onion: its launch.sh sets the environment up and runs netplay.elf.
 	sh /mnt/SDCARD/App/Netplay/launch.sh --ctl "$@"
 	rc=$?
-	[ "$1" = status ] && echo "radio_powersave=$(sh /mnt/SDCARD/App/Netplay/launcher/wifi-platform.sh powersave-get 2>/dev/null)"
+	# In the app's environment (PLATFORM, NETPLAY_FIRMWARE): without it the
+	# probe takes the generic nl80211 path, which always says off on the Flip.
+	# shellcheck disable=SC2046
+	[ "$1" = status ] && echo "radio_powersave=$(env $(sh /mnt/SDCARD/App/Netplay/launch.sh --env) \
+		sh /mnt/SDCARD/App/Netplay/launcher/wifi-platform.sh powersave-get 2>/dev/null)"
 	exit $rc
 elif [ -f /mnt/SDCARD/App/Netplay/launcher/firmware.sh ]; then
 	# spruce: as App/Netplay/launch.sh sets it up.

@@ -1,0 +1,57 @@
+#!/bin/sh
+#
+# Entered in place of Onion's Emu/NDS/drastic (nds-hook.sh), after Onion's own
+# launch.sh - stock or dsfast's - has set the screen, clock and libraries up.
+# With a session armed, DraStic gets the DS radio (libdrastic_wifi.so, built
+# for its 2.5.0.4 binary) in front of whatever that launcher preloads, and
+# plays DS local wireless with the other device over melonDS's LAN protocol;
+# otherwise the real binary runs untouched.
+
+. /mnt/SDCARD/App/Netplay/launcher/firmware.sh
+NP=$NETPLAY_PAK
+real=/tmp/netplay/nds/drastic
+[ -x "$real" ] || exit 127
+NETPLAY_SESSION=$NETPLAY_STATE/session
+[ -f "$NETPLAY_SESSION" ] || exec "$real" "$@"
+radio=$NP/bin/my282/libdrastic_wifi.so
+[ -f "$radio" ] || exec "$real" "$@"
+
+role=$(sed -n 's/^role=//p' "$NETPLAY_SESSION" | head -n 1)
+peer=$(sed -n 's/^peer=//p' "$NETPLAY_SESSION" | head -n 1)
+case "$role" in
+	host) DRASTIC_WIFI_LAN=host ;;
+	client)
+		case "$peer" in ''|*[!0-9.]*) exec "$real" "$@" ;; esac
+		DRASTIC_WIFI_LAN=join:$peer ;;
+	*) exec "$real" "$@" ;;
+esac
+PLATFORM=$(np_onion_platform) || exec "$real" "$@"
+export PLATFORM NETPLAY_SESSION
+# Wi-Fi power save, as for every session game.
+. "$NP/launcher/pre-launch.sh"
+
+rom=$1
+case "$rom" in "$SDCARD_PATH/Roms/"*|/mnt/sdcard/Roms/*)
+	sh "$NP/launcher/save-backup.sh" "$rom" || : ;;
+esac
+
+DRASTIC_WIFI_LAN_NAME=Netplay
+DRASTIC_WIFI_LAN_TIMEOUT_MS=100
+grep -q '^adhoc_ssid=' "$NETPLAY_SESSION" && DRASTIC_WIFI_LAN_TIMEOUT_MS=50
+export DRASTIC_WIFI_LAN DRASTIC_WIFI_LAN_NAME DRASTIC_WIFI_LAN_TIMEOUT_MS
+LD_PRELOAD="$radio${LD_PRELOAD:+:$LD_PRELOAD}"
+export LD_PRELOAD
+
+# With verbose logs, DraStic's output (the radio's lines among it) goes to the
+# per-game archive the other session games use, which check.sh reads.
+if grep -q '^verbose_logs=1$' "$NETPLAY_SESSION" 2>/dev/null; then
+	game=$(basename "$rom" | sed 's/[^A-Za-z0-9._-]/_/g')
+	sid=$(sed -n 's/^session_id=//p' "$NETPLAY_SESSION" | head -n 1)
+	case "$sid" in *[!0-9A-Fa-f]*|'') sid=unknown-session ;; esac
+	logdir="$NETPLAY_LOGS/netplay-games/${game:-unknown-game}/$sid"
+	if mkdir -p "$logdir" 2>/dev/null; then
+		stamp=$(date +%Y%m%d-%H%M%S 2>/dev/null)
+		exec "$real" "$@" > "$logdir/${stamp:-unknown-time}-$role-$$.log" 2>&1
+	fi
+fi
+exec "$real" "$@"

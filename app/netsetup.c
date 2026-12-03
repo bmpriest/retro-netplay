@@ -3670,12 +3670,12 @@ bool NS_arm(NS_Role role, const char* peer_ip, char* err, int errlen) {
 		snprintf(err, errlen, "could not hook RetroArch");
 		return false;
 	}
-#ifndef NETPLAY_ONION     /* Onion's DS is a standalone DraStic: not armed yet */
+	/* The DS emulators run outside RetroArch: spruce's DraStic and DSperate,
+	 * Onion's DraStic (launcher/<firmware>/nds-hook.sh). */
 	snprintf(cmd, sizeof(cmd), "sh '%s/launcher/nds-hook.sh' up 1>&2", ns_pak);
 	if (system(cmd) != 0) {
-		ns_log("spruce DS wrapper unavailable; RetroArch remains armed\n");
+		ns_log("DS wrapper unavailable; RetroArch remains armed\n");
 	}
-#endif
 #else
 	/* Bind mounts first, launch stubs only if that fails.
 	 *

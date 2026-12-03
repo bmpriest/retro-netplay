@@ -38,7 +38,10 @@ ONION_NEXT=/mnt/SDCARD/App/DevBridge/bin/onion-next
 [ "$mode" = minarch ] && [ -d /mnt/SDCARD/.tmp_update ] && [ -x "$ONION_NEXT" ] && mode=onion
 case $mode in
 dsp) proc=dsperate; keys="menu:0.12:0.8 up:0.12:0.4 a:0.12:0" ;;
-nds) proc=drastic;  keys="menu:0.2:2 up:0.2:0.7 up:0.2:0.7 a:0.2:0" ;;
+nds) proc=drastic;  keys="menu:0.2:2 up:0.2:0.7 up:0.2:0.7 a:0.2:0"
+	# Onion's DraStic has no quit in a Menu-button menu: MENU+L1 exits
+	# (onionui.github.io/docs/emulators/nds). MENU+UP there moves the pen.
+	[ -d /mnt/SDCARD/.tmp_update/onionVersion ] && keys="menu+l1:0.3:0" ;;
 minarch) proc=minarch.elf; keys="menu:0.12:1.5 up:0.1:0.6 a:0.12:0" ;;
 retroarch) proc=retroarch ;;
 onion) proc=onion ;;
@@ -93,6 +96,12 @@ if [ "$proc" = minarch.elf ] && ! gone_within 12; then
 	sh "$HERE/keys.sh" menu:0.12:3 up:0.1:1 a:0.12:0
 fi
 gone_within 25 && { echo "quit: menu"; exit 0; }
+# Onion (Mini Flip, 2026-11-23): a signalled DraStic hung on the way out and
+# took the whole device with it. Leave it running; a person decides.
+if [ "$proc" = drastic ] && [ -d /mnt/SDCARD/.tmp_update/onionVersion ]; then
+	echo "quit: drastic still running 25 s after MENU+L1; not killing it on Onion" >&2
+	exit 1
+fi
 # NextUI on H700: a SIGTERMed minarch, DevBridge relaunching, and the device
 # powered itself off three seconds later (2026-11-15, RG35XXH). Until that is
 # understood, leave the emulator running and say so; a person decides.

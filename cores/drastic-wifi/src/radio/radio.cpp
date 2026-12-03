@@ -124,6 +124,18 @@ int dwr_init(const struct dwr_config* config) {
   return 0;
 }
 
+void dwr_set_firmware(const uint8_t* firmware, size_t size) {
+  if (!radio || !radio->firmware.empty() || !firmware || size < 0x200) return;
+  radio->firmware.assign(firmware, firmware + size);
+  radio->host.firmware = radio->firmware.data();
+  radio->host.firmware_size = radio->firmware.size();
+  radio->wifi->set_host(radio->host);
+  radio->wifi->reset();
+  const uint8_t* f = radio->firmware.data();
+  std::fprintf(stderr, "drastic-wifi: firmware from the emulator, %zu bytes, RF type %u, MAC %02x:%02x:%02x:%02x:%02x:%02x\n",
+               size, f[0x40], f[0x36], f[0x37], f[0x38], f[0x39], f[0x3a], f[0x3b]);
+}
+
 void dwr_bind(void* opaque, uint8_t* frame_ram, int (*powcnt2_on)(void*), void (*raise_irq)(void*)) {
   if (!radio) return;
   radio->host.opaque = opaque;

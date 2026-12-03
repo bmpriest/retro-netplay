@@ -1,8 +1,14 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  *
  * Attaches the DS radio (radio/radio.cpp: DSperate's Wi-Fi block and melonDS
- * LAN transport) to DraStic 2.5.2.0 on AArch64 (build ID
- * 5665dbdad6bec617b3f828afb2f69b0a14460764, the "59a7" release).
+ * LAN transport) to DraStic. Two builds:
+ *
+ *   AArch64: DraStic 2.5.2.0 (build ID 5665dbdad6bec617b3f828afb2f69b0a14460764,
+ *            the "59a7" release), position independent;
+ *   ARMv7:   DraStic 2.5.0.4, the fixed-address build the A30, the Miyoo Mini
+ *            family (Onion, steward-fu's port) and spruce's Minis run. It ships
+ *            with DWARF, which gave every offset below; the prologues are what
+ *            the A30 diagnostic hook (hook.c) validated on hardware.
  *
  * Three DraStic functions are detoured, at the offsets and prologues that the
  * diagnostic hook (hook.c) validated on hardware:
@@ -40,10 +46,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
-#if !defined(__aarch64__)
-#error "radio_hook.c supports the AArch64 DraStic 2.5.2.0 build only"
-#endif
-
+#if defined(__aarch64__)
 #define PATCH_WORDS 4
 #define TRAMPOLINE_WORDS 8
 
@@ -52,19 +55,39 @@
  * the original log is docs/drastic-brick-devbridge-progress.md at 442efa2). */
 #define WIFI_RAM_OFFSET          UINT32_C(0x00017070)
 #define ARM7_IO_OFFSET           UINT32_C(0x00023070)
+#define FIRMWARE_DATA_OFFSET     UINT32_C(0x0002b070)
 #define SYSTEM_CPU_ARM7_OFFSET   UINT32_C(0x025cd340)
+#define ARM7_ACTIVE_IRQ          UINT32_C(0x2108)
+#define ARM7_STATE               UINT32_C(0x2110)
+#elif defined(__arm__)
+#define PATCH_WORDS 2
+#define TRAMPOLINE_WORDS 4
+
+/* DraStic 2.5.0.4's DWARF: memory_struct.wifi_mem and .arm7_io_registers,
+ * system_struct.cpu_arm7, cpu_struct.active_interrupts and .state. The same
+ * layout as 2.5.2.0, 0x30 lower where 64-bit pointers came before. */
+#define WIFI_RAM_OFFSET          UINT32_C(0x00017040)
+#define ARM7_IO_OFFSET           UINT32_C(0x00023040)
+#define FIRMWARE_DATA_OFFSET     UINT32_C(0x0002b040)
+#define SYSTEM_CPU_ARM7_OFFSET   UINT32_C(0x01dad188)
+#define ARM7_ACTIVE_IRQ          UINT32_C(0x2100)
+#define ARM7_STATE               UINT32_C(0x2105)
+#else
+#error "radio_hook.c supports DraStic 2.5.2.0 (AArch64) and 2.5.0.4 (ARMv7) only"
+#endif
 #define ARM7_IO_IME              UINT32_C(0x0208)
 #define ARM7_IO_IE               UINT32_C(0x0210)
 #define ARM7_IO_IF               UINT32_C(0x0214)
 #define ARM7_IO_POWCNT2          UINT32_C(0x0304)
-#define ARM7_ACTIVE_IRQ          UINT32_C(0x2108)
-#define ARM7_STATE               UINT32_C(0x2110)
 #define ARM7_WIFI_IRQ            UINT32_C(0x01000000)
+/* memory_struct.firmware_data: the 256 KB firmware image DraStic runs with. */
+#define FIRMWARE_DATA_SIZE       UINT32_C(0x00040000)
 
 #define ARM9_HZ        UINT64_C(67027964)
 /* 263 lines x 2130 ARM7 cycles = 560190 per frame, in ARM9 cycles. */
 #define FRAME_CYCLES   UINT64_C(1120380)
 
+#if defined(__aarch64__)
 static const uint32_t load16_prologue[] = {
 	UINT32_C(0x12003c22), /* and w2, w1, #0xffff */
 	UINT32_C(0x5287ffe3), /* mov w3, #0x3fff */
@@ -83,6 +106,36 @@ static const uint32_t execute_events_prologue[] = {
 	UINT32_C(0xb9401002), /* ldr w2, [x0, #0x10] */
 	UINT32_C(0xa90153f3), /* stp x19, x20, [sp, #0x10] */
 };
+#else
+/* load_wifi_16, store_wifi_16 and execute_events at fixed addresses. */
+static const uint32_t load16_prologue[] = {
+	UINT32_C(0xe6ff2071), /* uxth r2, r1 */
+	UINT32_C(0xe1a03000), /* mov  r3, r0 */
+};
+/* store_io_register_arm7_16, not store_wifi_16: the compiler inlined the
+ * latter into this dispatcher, and the recompiled ARM7 code reaches every
+ * 0x04xxxxxx halfword store through it (arm_store_memory16_arm7), so the
+ * standalone store_wifi_16 is never called. */
+#define ARMV7_IO_STORE16_ADDRESS UINT32_C(0x080091d8)
+static const uint32_t store16_prologue[] = {
+	UINT32_C(0xe16d42f4), /* strd r4, [sp, #-36]! */
+	UINT32_C(0xe1a05001), /* mov  r5, r1 */
+};
+static const uint32_t execute_events_prologue[] = {
+	UINT32_C(0xe5902010), /* ldr  r2, [r0, #16] */
+	UINT32_C(0xe16d41f0), /* strd r4, [sp, #-16]! */
+};
+#endif
+
+/* Where the hooked functions want a Wi-Fi address: both builds' ARM7 store
+ * dispatchers take it masked to 24 bits; the AArch64 load path takes it
+ * masked to 16, and 2.5.0.4's load_wifi_16 decodes the DS address itself. */
+#define PROBE_STORE_ADDRESS UINT32_C(0x00804ffe)
+#if defined(__aarch64__)
+#define PROBE_LOAD_ADDRESS  UINT32_C(0x4ffe)
+#else
+#define PROBE_LOAD_ADDRESS  UINT32_C(0x04804ffe)
+#endif
 
 typedef uint16_t (*load16_fn)(void *, uint32_t);
 typedef void (*store16_fn)(void *, uint32_t, uint32_t);
@@ -101,6 +154,8 @@ static int bind_failed;
 static uint64_t cycle_remainder; /* scaled sub-microsecond cycles */
 static uint64_t frame_cycles;
 static uint64_t irq_count;
+/* Calls seen through each detour: the log says whether the guest reaches them. */
+static unsigned long load_calls, store_calls, frames_seen;
 
 static void log_line(const char *format, ...) __attribute__((format(printf, 1, 2)));
 static void log_line(const char *format, ...)
@@ -167,9 +222,9 @@ static int bind_radio(void *memory)
 	uint8_t *ram = (uint8_t *)memory + WIFI_RAM_OFFSET;
 	uint16_t saved, seen;
 	memcpy(&saved, ram + 0x0ffe, sizeof(saved));
-	original_store16(memory, UINT32_C(0x00804ffe), UINT32_C(0x5aa5));
+	original_store16(memory, PROBE_STORE_ADDRESS, UINT32_C(0x5aa5));
 	memcpy(&seen, ram + 0x0ffe, sizeof(seen));
-	uint16_t loaded = original_load16(memory, UINT32_C(0x4ffe));
+	uint16_t loaded = original_load16(memory, PROBE_LOAD_ADDRESS);
 	memcpy(ram + 0x0ffe, &saved, sizeof(saved));
 	if (seen != 0x5aa5 || loaded != 0x5aa5) {
 		bind_failed = 1;
@@ -178,6 +233,9 @@ static int bind_radio(void *memory)
 		return 0;
 	}
 	memory_context = memory;
+	/* Without nds_firmware.bin the radio has no RF tables, never decodes a
+	 * channel and so neither sends nor hears a frame: use DraStic's own. */
+	dwr_set_firmware((const uint8_t *)memory + FIRMWARE_DATA_OFFSET, FIRMWARE_DATA_SIZE);
 	dwr_bind(memory, ram, powcnt2_on, raise_irq);
 	bound = 1;
 	log_line("drastic-wifi: radio bound (Wi-Fi RAM +0x%x, POWCNT2 %d)\n",
@@ -189,6 +247,8 @@ static int bind_radio(void *memory)
 
 static uint16_t hooked_load16(void *memory, uint32_t address)
 {
+	if (!load_calls++)
+		log_line("drastic-wifi: first Wi-Fi read %08x (memory %p)\n", (unsigned)address, memory);
 	if (bind_radio(memory))
 		return dwr_read16(UINT32_C(0x04800000) | (address & UINT32_C(0xffff)));
 	return original_load16(memory, address);
@@ -196,6 +256,9 @@ static uint16_t hooked_load16(void *memory, uint32_t address)
 
 static void hooked_store16(void *memory, uint32_t address, uint32_t value)
 {
+	if ((address & UINT32_C(0xff0000)) == UINT32_C(0x800000) && !store_calls++)
+		log_line("drastic-wifi: first Wi-Fi write %08x = %04x (memory %p)\n", (unsigned)address,
+			(unsigned)(value & 0xffff), memory);
 	/* The ARM7 16-bit I/O dispatcher sees every I/O write, with the address
 	 * truncated to 24 bits: Wi-Fi is 0x80xxxx (DS 0x0480xxxx). */
 	if ((address & UINT32_C(0xff0000)) == UINT32_C(0x800000) && bind_radio(memory)) {
@@ -225,6 +288,9 @@ static void hooked_execute_events(void *system)
 	while (frame_cycles >= FRAME_CYCLES) {
 		frame_cycles -= FRAME_CYCLES;
 		dwr_frame();
+		if (++frames_seen % 600 == 0)
+			log_line("drastic-wifi: %lu Wi-Fi reads, %lu writes, bound %d, irqs %llu\n",
+				load_calls, store_calls, bound, (unsigned long long)irq_count);
 	}
 }
 
@@ -232,7 +298,12 @@ static void hooked_execute_events(void *system)
 
 static void make_jump(uint32_t words[PATCH_WORDS], uintptr_t destination)
 {
+#if defined(__aarch64__)
 	dwifi_make_aarch64_jump(words, destination);
+#else
+	/* ldr pc, [pc, #-4]; .word destination - interworks to Thumb callees. */
+	dwifi_make_absolute_jump(words, destination);
+#endif
 }
 
 static void *make_trampoline(uintptr_t target, const uint32_t *expected)
@@ -268,6 +339,7 @@ static int install_hook(uintptr_t target, const uint32_t *expected,
 	return 0;
 }
 
+#if defined(__aarch64__)
 static uintptr_t find_main_image(void)
 {
 	const Elf64_Phdr *headers = (const Elf64_Phdr *)(uintptr_t)getauxval(AT_PHDR);
@@ -278,6 +350,7 @@ static uintptr_t find_main_image(void)
 	}
 	return 0;
 }
+#endif
 
 /* Advanced DraStic installs its own detours early in main; patching from the
  * constructor crashed it (hook.c's finding). The game does not touch Wi-Fi
@@ -380,6 +453,7 @@ static void radio_initialize(void)
 	unsetenv("DRASTIC_WIFI_LAN_TIMEOUT_MS");
 	unsetenv("DRASTIC_WIFI_FIRMWARE");
 
+#if defined(__aarch64__)
 	uintptr_t image = find_main_image();
 	if (!image) {
 		log_line("drastic-wifi: main image not found\n");
@@ -388,6 +462,11 @@ static void radio_initialize(void)
 	load_address = image + DWIFI_BRICK_LOAD16_OFFSET;
 	store_address = image + DWIFI_BRICK_STORE16_OFFSET;
 	event_address = image + DWIFI_BRICK_EXECUTE_EVENTS_OFFSET;
+#else
+	load_address = DWIFI_A30_LOAD16_ADDRESS;
+	store_address = ARMV7_IO_STORE16_ADDRESS;
+	event_address = DWIFI_A30_EXECUTE_EVENTS_ADDRESS;
+#endif
 	if (!dwifi_words_match((const void *)load_address, load16_prologue, PATCH_WORDS) ||
 	    !dwifi_words_match((const void *)store_address, store16_prologue, PATCH_WORDS) ||
 	    !dwifi_words_match((const void *)event_address, execute_events_prologue, PATCH_WORDS)) {
