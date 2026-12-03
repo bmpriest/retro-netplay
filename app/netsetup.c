@@ -1534,6 +1534,7 @@ typedef struct {
 	uint32_t    instanced;
 	char        link_opts[LINKOPTS_MAX + 1];
 	bool        link_opts_present;
+	int64_t     synced_ms;   /* its last sync: one just back is not pruned */
 } HostGuest;
 static HostGuest host_guests[NS_MAX_GUESTS];
 static int host_guest_count;
@@ -2108,6 +2109,25 @@ static bool link_mode_plays(const char* v) {
 	return !strcmp(v, "together") || !strcmp(v, "separate");
 }
 
+/* The armGBA engine the session runs, if any: GBA's, else Game Boy's (a
+ * four-player session runs gpSP Plus for GBA and armGBA for GB and GBC). The
+ * engine table never puts Together on one of them and Separate on another
+ * (Together needs the same tier everywhere), so the first one found decides
+ * the one session-wide Link Mode. */
+static const NS_Engine* armgba_engine(void) {
+	static const char* const SYSTEMS[] = { "GBA", "GB", "GBC" };
+	const NS_Engine* found = NULL;
+	for (int i = 0; i < 3; i++) {
+		const NS_Engine* e = chosen_engine(SYSTEMS[i]);
+		if (!e || strcmp(e->core, "armgba")) continue;
+		if (!found) found = e;
+		else if (strcmp(found->mode, e->mode))
+			ns_log("armGBA: %s plays %s but the session's Link Mode is %s\n",
+			       SYSTEMS[i], e->mode, found->mode);
+	}
+	return found;
+}
+
 /* The same answer on both devices, from the same two texts. The host's value
  * wins wherever it set one, else the guest's, else neither is written and the
  * core's default applies on both. Link Mode is the exception: Off and
@@ -2131,8 +2151,8 @@ static void agree_link_options(const char* host, const char* guest, char* out, s
 		bool hs = link_opt_value(host, key, hv, sizeof(hv));
 		bool gs = link_opt_value(guest, key, gv, sizeof(gv));
 		const char* v;
-		const NS_Engine* gba = chosen_engine("GBA");
-		if (!strcmp(key, "armgba_link_mode") && gba && !strcmp(gba->core, "armgba"))
+		const NS_Engine* gba = armgba_engine();
+		if (!strcmp(key, "armgba_link_mode") && gba)
 			/* The session's engine decides: Together, or Separate where
 			 * the slower device cannot keep Together at speed. */
 			v = gba->mode;
@@ -2736,8 +2756,96 @@ void NS_compatServeStop(void) {
 
 const char* NS_compatLastPeer(void) { return core_last_peer; }
 
+/* Host: what the session link (this broker's own thread, through
+ * link.status) says of the guest at ip: "left", "lost", "connected", or ""
+ * when it lists no guest there (an internet guest, an older ENet link). */
+static void link_guest_state(const char* ip, char* state, size_t n) {
+	char path[512], line[160];
+	int seats[8], nseats = 0;
+	state[0] = '\0';
+	snprintf(path, sizeof(path), "%s/link.status", ns_state);
+	FILE* f = fopen(path, "r");
+	if (!f) return;
+	while (fgets(line, sizeof(line), f) && nseats < 8) {
+		line[strcspn(line, "\r\n")] = '\0';
+		int s;
+		char v[96];
+		if (sscanf(line, "player_%d_ip=%95s", &s, v) == 2 && !strcmp(v, ip)) seats[nseats++] = s;
+	}
+	/* A guest that left and came back from the same address has two
+	 * records: the most present one is the guest. */
+	static const char* const RANK[] = { "left", "lost", "connected" };
+	int best = -1;
+	rewind(f);
+	while (fgets(line, sizeof(line), f)) {
+		line[strcspn(line, "\r\n")] = '\0';
+		int s, pos = 0;
+		if (sscanf(line, "player_%d_state=%n", &s, &pos) != 1 || !pos) continue;
+		bool mine = false;
+		for (int i = 0; i < nseats; i++) if (seats[i] == s) mine = true;
+		if (!mine) continue;
+		for (int r = 0; r < 3; r++) if (!strcmp(line + pos, RANK[r]) && r > best) best = r;
+	}
+	fclose(f);
+	if (best >= 0) snprintf(state, n, "%s", RANK[best]);
+}
+
+/* Host: forgets the guests that are gone from the session - every one that
+ * left, and, when a newcomer needs the place, one whose link is lost (the
+ * session link makes room the same way). True when any was forgotten. */
+static bool prune_guests(bool need_room) {
+	bool any = false;
+	int kept = 0;
+	for (int g = 0; g < host_guest_count; g++) {
+		char state[16];
+		link_guest_state(host_guests[g].ip, state, sizeof(state));
+		if (!strcmp(state, "left") && core_now_ms() - host_guests[g].synced_ms > 10000) {
+			ns_log("guest %s left the session: its place is free\n", host_guests[g].ip);
+			any = true;
+			continue;
+		}
+		if (kept != g) host_guests[kept] = host_guests[g];
+		kept++;
+	}
+	host_guest_count = kept;
+	if (need_room && host_guest_count >= NS_MAX_GUESTS) {
+		for (int g = 0; g < host_guest_count; g++) {
+			char state[16];
+			link_guest_state(host_guests[g].ip, state, sizeof(state));
+			if (strcmp(state, "lost")) continue;
+			ns_log("guest %s is gone (link lost): its place goes to a newcomer\n", host_guests[g].ip);
+			memmove(&host_guests[g], &host_guests[g + 1],
+			        sizeof(host_guests[0]) * (size_t)(host_guest_count - g - 1));
+			host_guest_count--;
+			any = true;
+			break;
+		}
+	}
+	return any;
+}
+
+/* Host, once a second from the broker: a guest that left frees its place,
+ * and the guests still here sync again for the smaller session. */
+static void prune_left_guests_tick(void) {
+	static int tick;
+	if (++tick % 10 || !host_guest_count) return;
+	int before = session_players;
+	if (!prune_guests(false)) return;
+	if (host_guest_count) session_players = 1 + host_guest_count;
+	if (session_players == before) return;
+	ns_log("%d players now\n", session_players);
+	/* Rollback, compatibility cores and link options follow when the guests
+	 * still here sync again (CHANGED): each brings what it sent. */
+	decide_engines();
+	settle_engines();
+	settle_players(session_players);
+	char reply[16] = "";
+	SL_request(ns_state, "CHANGED", reply, sizeof(reply), 1500);
+}
+
 void NS_compatServeTick(void) {
 	if (core_listen_fd < 0) return;
+	prune_left_guests_tick();
 
 	struct sockaddr_in peer;
 	socklen_t peer_len = sizeof(peer);
@@ -2762,6 +2870,7 @@ void NS_compatServeFd(int fd, const char* peer_ip) {
 	int slot = -1;
 	for (int g = 0; g < host_guest_count; g++)
 		if (!strcmp(host_guests[g].ip, peer_ip)) slot = g;
+	if (slot < 0 && host_guest_count >= NS_MAX_GUESTS) prune_guests(true);
 	if (slot < 0 && host_guest_count >= NS_MAX_GUESTS) {
 		uint32_t busy[5] = { htonl(CORE_BUSY), 0, 0, 0, 0 };
 		io_all_to(fd, busy, sizeof(busy), true, CORE_SERVE_IO_MS);
@@ -2823,6 +2932,7 @@ void NS_compatServeFd(int fd, const char* peer_ip) {
 	hg->instanced = peer_instanced;
 	snprintf(hg->link_opts, sizeof(hg->link_opts), "%s", peer_link_opts);
 	hg->link_opts_present = peer_link_opts_present;
+	hg->synced_ms = core_now_ms();
 	if (added) host_guest_count++;
 	session_players = 1 + host_guest_count;
 	if (added)
@@ -2848,6 +2958,15 @@ void NS_compatServeFd(int fd, const char* peer_ip) {
 	if (!send_manifest_to(fd, mine, n, deadline)) {
 		ns_log("core compatibility negotiation: manifest failed "
 		       "(peer %s went quiet or spoke nonsense)\n", peer_ip);
+		/* A newcomer that never heard the answer takes no place: the
+		 * decisions go back to the guests already here. */
+		if (added) {
+			host_guest_count--;
+			session_players = host_guest_count ? 1 + host_guest_count : 2;
+			decide_engines();
+			decide_rollback();
+			ns_log("guest %s not admitted after all: %d players\n", peer_ip, session_players);
+		}
 		return;
 	}
 	if (!core_last_peer[0]) snprintf(core_last_peer, sizeof(core_last_peer), "%s", peer_ip);
@@ -3418,6 +3537,23 @@ static void send_session_end(int fd, const char* ip) {
 	       (struct sockaddr*)&to, sizeof(to));
 }
 
+/* Host: the session link lists a guest whose link is down (lost). */
+static bool link_any_lost(void) {
+	char path[512], line[160];
+	snprintf(path, sizeof(path), "%s/link.status", ns_state);
+	FILE* f = fopen(path, "r");
+	if (!f) return true;
+	bool lost = false;
+	int seat, pos;
+	while (fgets(line, sizeof(line), f)) {
+		pos = 0;
+		if (sscanf(line, "player_%d_state=%n", &seat, &pos) == 1 && pos && !strncmp(line + pos, "lost", 4))
+			lost = true;
+	}
+	fclose(f);
+	return lost;
+}
+
 static void notify_guests_session_end(void) {
 	NS_SessionInfo s;
 	if (!NS_sessionInfo(&s) || s.role != NS_ROLE_HOST) return;
@@ -3429,8 +3565,10 @@ static void notify_guests_session_end(void) {
 		char reply[32] = "";
 		SL_request(ns_state, "END", reply, sizeof(reply), 2500);
 		ns_log("session end over the link: %s\n", reply[0] ? reply : "no answer");
-		/* Heard by the one guest there is: the datagrams would only spend 4 s. */
-		if (!strcmp(reply, "ENDED") && s.guest_count <= 1) return;
+		/* ENDED: every linked guest heard it, so the datagrams would only
+		 * spend 4 s - unless a guest's link is down just now (lost), or a
+		 * two-player guest has none. */
+		if (!strcmp(reply, "ENDED") && (s.guest_count <= 1 || !link_any_lost())) return;
 	}
 	NS_Client clients[NS_MAX_CLIENTS];
 	int stations = NS_hotspotClients(clients, NS_MAX_CLIENTS);

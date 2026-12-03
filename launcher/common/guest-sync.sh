@@ -14,6 +14,10 @@
 _s="$NETPLAY_STATE/session"
 grep -q '^role=client$' "$_s" 2>/dev/null || exit 0
 grep -q '^host_multipeer=1$' "$_s" 2>/dev/null || exit 0
+# Not over the internet: the room is two players, decided at joining, and the
+# host's broker holds its room for the session link, so a sync would only
+# retry and delay the game.
+grep -q '^inet_room=.' "$_s" 2>/dev/null && exit 0
 _bin="$NETPLAY_PAK/bin/$PLATFORM/netplay.elf"
 [ -x "$_bin" ] || exit 0
 # Netplay's own log folder first: in spruce's RetroArch launch LOGS_PATH is

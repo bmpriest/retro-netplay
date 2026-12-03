@@ -113,7 +113,12 @@ static void* resync_thread(void* arg) {
 		char room[8], passkey[16], peer[64] = "", err[128] = "", line[256], path[600];
 		int r = -1;
 		if (session_internet(room, passkey)) {
-			r = NI_joinSync(room, passkey, err, sizeof(err));
+			/* Not over the internet: a join here would take over the
+			 * Inet transport this agent's own link runs on, and the host's
+			 * broker holds its one room for that link, so no sync could be
+			 * served anyway. An internet room is two players, decided at
+			 * joining. */
+			snprintf(err, sizeof(err), "internet session: kept what joining decided");
 		} else {
 			snprintf(path, sizeof(path), "%s/session", NS_statePath());
 			FILE* f = fopen(path, "r");

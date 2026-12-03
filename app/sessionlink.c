@@ -829,6 +829,10 @@ void SL_attach(int fd) {
 	memset(k, 0, sizeof(*k));
 	k->used = true;
 	k->fd = fd;
+	/* Sends happen under sl.lock: one guest that stops reading must not
+	 * hold up END, PLAYERS and invitations for the others. */
+	struct timeval send_limit = { 2, 0 };
+	setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &send_limit, sizeof(send_limit));
 	k->tcp = is_tcp(fd);
 	if (k->tcp) {
 		struct sockaddr_storage pa;
