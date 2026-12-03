@@ -9,6 +9,8 @@
 #   launch.sh --ctl ...  netplay.elf headless (tests, DevBridge)
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
+NETPLAY_PAK="$DIR"   # App/Netplay or App/Netplay-Beta: this copy
+export NETPLAY_PAK
 . "$DIR/launcher/firmware.sh"
 
 if ! PLATFORM="$(np_onion_platform)" || [ ! -x "$DIR/bin/$PLATFORM/netplay.elf" ]; then

@@ -12,7 +12,14 @@
 
 : "${SDCARD_PATH:=/mnt/SDCARD}"
 NETPLAY_FIRMWARE=onion
-NETPLAY_PAK="$SDCARD_PATH/App/Netplay"
+# The pak that runs: the caller's (launch.sh, the hooks set it from their own
+# folder), else the one whose hooks are up (App/Netplay or App/Netplay-Beta),
+# else App/Netplay.
+if [ -z "$NETPLAY_PAK" ] && [ -r /tmp/netplay/active-pak ]; then
+	_ap="$(cat /tmp/netplay/active-pak 2>/dev/null)"
+	[ -d "$_ap" ] && NETPLAY_PAK="$_ap"
+fi
+: "${NETPLAY_PAK:=$SDCARD_PATH/App/Netplay}"
 # Outside the app folder so an update leaves it, and outside Saves/CurrentProfile
 # so Onion's Guest Mode (which swaps that folder) does not hide a session.
 NETPLAY_STATE="$SDCARD_PATH/Saves/netplay"

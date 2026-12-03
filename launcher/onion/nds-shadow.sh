@@ -7,7 +7,12 @@
 # plays DS local wireless with the other device over melonDS's LAN protocol;
 # otherwise the real binary runs untouched.
 
-. /mnt/SDCARD/App/Netplay/launcher/firmware.sh
+if [ -z "$NETPLAY_PAK" ] && [ -r /tmp/netplay/active-pak ]; then
+	_ap="$(cat /tmp/netplay/active-pak 2>/dev/null)"
+	[ -f "$_ap/launcher/firmware.sh" ] && NETPLAY_PAK="$_ap"
+fi
+: "${NETPLAY_PAK:=/mnt/SDCARD/App/Netplay}"
+. "$NETPLAY_PAK/launcher/firmware.sh"
 NP=$NETPLAY_PAK
 real=/tmp/netplay/nds/drastic
 [ -x "$real" ] || exit 127

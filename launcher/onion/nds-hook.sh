@@ -9,7 +9,9 @@
 # the shadow adds the DS radio when a session is armed and runs the stashed
 # binary. Mounts end at reboot.
 
-. /mnt/SDCARD/App/Netplay/launcher/firmware.sh
+: "${NETPLAY_PAK:=$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)}"
+[ -f "$NETPLAY_PAK/launcher/firmware.sh" ] || NETPLAY_PAK=/mnt/SDCARD/App/Netplay
+. "$NETPLAY_PAK/launcher/firmware.sh"
 dir="$(cd -P "$SDCARD_PATH/Emu/NDS" 2>/dev/null && pwd)" || exit 1
 target=$dir/drastic
 stash=/tmp/netplay/nds

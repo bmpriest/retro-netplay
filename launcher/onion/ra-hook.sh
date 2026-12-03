@@ -13,7 +13,10 @@
 # path, so the shadow can still run it; `down` unmounts only the shadow and the
 # stash, so Onion's own bind underneath is back. Mounts end at reboot.
 
-. /mnt/SDCARD/App/Netplay/launcher/firmware.sh
+# The pak this hook belongs to (App/Netplay or App/Netplay-Beta).
+: "${NETPLAY_PAK:=$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)}"
+[ -f "$NETPLAY_PAK/launcher/firmware.sh" ] || NETPLAY_PAK=/mnt/SDCARD/App/Netplay
+. "$NETPLAY_PAK/launcher/firmware.sh"
 NP="$NETPLAY_PAK"
 RA="$(cd -P "$SDCARD_PATH/RetroArch" 2>/dev/null && pwd)/retroarch" || RA="$SDCARD_PATH/RetroArch/retroarch"
 STASH=/tmp/netplay/ra
@@ -34,6 +37,7 @@ do_up() {
 	restore_keymap
 	mkdir -p "$STASH"
 	echo "$PLATFORM" > "$STASH/platform"
+	echo "$NP" > /tmp/netplay/active-pak   # the shadows follow this copy
 	if [ -f "$MARK" ]; then
 		# Already covered - by the shadow as it was when first bound. An
 		# updated app replaces that file without touching this mount, so
@@ -71,7 +75,7 @@ do_down() {
 	while [ "$(mounts_on "$STASH/retroarch")" != 0 ]; do
 		umount "$STASH/retroarch" 2>/dev/null || break
 	done
-	rm -f "$STASH/retroarch" "$STASH/platform"
+	rm -f "$STASH/retroarch" "$STASH/platform" /tmp/netplay/active-pak
 	return 0
 }
 
