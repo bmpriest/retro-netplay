@@ -988,6 +988,65 @@ static void gba_link_port_for_game(const struct retro_game_info* game) {
 	         (const char*)header + 0xAC, adapter ? "uses" : "does not use", key, value);
 }
 
+/* PicoDrive's four-player adapters, for 3-4 player sessions and only for a
+ * game that supports one: either adapter answers only in its own protocol,
+ * so a game that never asks for it reads garbage for player 1. Sega's Team
+ * Player is declared in the cartridge header's I/O support field (0x190,
+ * '4', as Genesis Plus GX reads it); EA's 4 Way Play has no header mark, so
+ * EA's multi-tap titles are matched by name. Anything else keeps two pads,
+ * and the other players watch. */
+static const char* const MD_4WAY_TITLES[] = {
+	"FIFA", "MADDEN", "NHL 9", "NHL HOCKEY", "NBA LIVE", "NBA SHOWDOWN", "GENERAL CHAOS",
+	"BILL WALSH", "RUGBY WORLD CUP", "MUTANT LEAGUE HOCKEY", "COACH K", "ELITSERIEN",
+	"AUSTRALIAN RUGBY", "COLLEGE FOOTBALL USA",
+};
+
+static bool md_title_has(const unsigned char* header, const char* word) {
+	/* The domestic (0x120) and overseas (0x150) names, 48 bytes each. */
+	for (int base = 0x120; base <= 0x150; base += 0x30) {
+		char name[49];
+		for (int i = 0; i < 48; i++) {
+			unsigned char c = header[base + i];
+			name[i] = c >= 'a' && c <= 'z' ? (char)(c - 32) : (c < 32 || c > 126) ? ' ' : (char)c;
+		}
+		name[48] = '\0';
+		if (strstr(name, word)) return true;
+	}
+	return false;
+}
+
+static void md_adapter_for_game(const struct retro_game_info* game) {
+	if (NetLink_maxPlayers() <= 2) return;
+	struct retro_system_info info;
+	memset(&info, 0, sizeof(info));
+	core.get_system_info(&info);
+	if (!info.library_name || !contains_ci(info.library_name, "picodrive")) return;
+	unsigned char header[0x1A0];
+	size_t got = 0;
+	if (game && game->data && game->size >= sizeof(header)) {
+		memcpy(header, game->data, sizeof(header));
+		got = sizeof(header);
+	} else if (game && game->path) {
+		FILE* f = fopen(game->path, "rb");
+		if (f) { got = fread(header, 1, sizeof(header), f); fclose(f); }
+	}
+	if (got < sizeof(header) || memcmp(header + 0x100, "SEGA", 4)) {
+		shim_log("PicoDrive: no Mega Drive header to read; two pads, the other players watch\n");
+		return;
+	}
+	bool team = memchr(header + 0x190, '4', 16) != NULL;
+	bool way4 = false;
+	for (size_t i = 0; !team && i < sizeof(MD_4WAY_TITLES) / sizeof(MD_4WAY_TITLES[0]); i++)
+		if (md_title_has(header, MD_4WAY_TITLES[i])) way4 = true;
+	if (team || way4) {
+		set_option_override("picodrive_input1", team ? "team player" : "4way play");
+		shim_log("PicoDrive: %s for %u players (%s)\n", team ? "Team Player" : "EA 4 Way Play",
+		         NetLink_maxPlayers(), team ? "the cartridge declares it" : "an EA multi-tap title");
+	} else {
+		shim_log("PicoDrive: this game supports no four-player adapter; two pads, the other players watch\n");
+	}
+}
+
 static void gpsp_engine_gate(const struct retro_game_info* game) {
 	char engine[32];
 	if (!session_value("engine.GBA", engine, sizeof(engine)) || strcmp(engine, "gpsp-link")) return;
@@ -1043,6 +1102,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 	content_game_boy = content_is_game_boy(game);
 	if (session_active && !ra_mode) {
 		gba_link_port_for_game(game);
+		md_adapter_for_game(game);
 		gpsp_engine_gate(game);
 	}
 	/* RetroArch's content_get_crc(): the CRC-32 of the content's bytes - the

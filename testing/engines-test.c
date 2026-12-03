@@ -241,9 +241,9 @@ int main(int argc, char** argv) {
 	 * install mGBA (it would not seat them). */
 	expect_n("spruce 64-bit,NextUI 64-bit + mGBA,NextUI 64-bit", "GBA", "gpsp-link", "");
 	expect_n("spruce 64-bit,NextUI 64-bit", "GBA", "gpsp-link", "install-mgba:guest");
-	/* Past two players, an engine that seats everyone first - but Game Boy
-	 * stays on Gambatte Dual (armGBA's Game Boy rows seat two) ... */
-	expect_n("spruce 64-bit,spruce 64-bit,spruce 64-bit", "GB", "gambatte-dual", "");
+	/* Past two players, an engine that seats everyone first: Game Boy goes
+	 * to armGBA (its four-player adapter) where every device has it ... */
+	expect_n("spruce 64-bit,spruce 64-bit,spruce 64-bit", "GB", "armgba-together", "");
 	expect_n("spruce 64-bit,spruce 64-bit", "GB", "gambatte-dual", "");
 	/* ... and where none seats everyone, the best one still runs (the third
 	 * player watches). */

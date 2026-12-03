@@ -18,9 +18,9 @@ comes first.
 | FDS | fceumm | fceumm | shared | 1 | yes | 4 |
 | SFC | supafaust | mednafen_supafaust | shared | 1 | yes | 4 |
 | SFC | snes9x | snes9x | shared | 1 | yes | 2 |
-| MD | picodrive | picodrive | shared | 1 | yes | 2 |
-| SEGACD | picodrive | picodrive | shared | 1 | yes | 2 |
-| 32X | picodrive | picodrive | shared | 1 | yes | 2 |
+| MD | picodrive | picodrive | shared | 1 | yes | 4 |
+| SEGACD | picodrive | picodrive | shared | 1 | yes | 4 |
+| 32X | picodrive | picodrive | shared | 1 | yes | 4 |
 | MS | genesis_plus_gx | genesis_plus_gx | shared | 3 | no | 2 |
 | MS | gearsystem | gearsystem | shared | 1 | yes | 2 |
 | MS | picodrive | picodrive | shared | 1 | yes | 2 |
@@ -29,12 +29,12 @@ comes first.
 | GG | picodrive | picodrive | shared | 1 | yes | 2 |
 | GB | gambatte-dual | gambatte | paired | 1 | yes | 2 |
 | GB | gambatte-link | gambatte | link | 1 | yes | 2 |
-| GB | armgba-together | armgba | together | 2 | yes | 2 |
-| GB | armgba-separate | armgba | separate | 1 | yes | 2 |
+| GB | armgba-together | armgba | together | 2 | yes | 4 |
+| GB | armgba-separate | armgba | separate | 1 | yes | 4 |
 | GBC | gambatte-dual | gambatte | paired | 1 | yes | 2 |
 | GBC | gambatte-link | gambatte | link | 1 | yes | 2 |
-| GBC | armgba-together | armgba | together | 2 | yes | 2 |
-| GBC | armgba-separate | armgba | separate | 1 | yes | 2 |
+| GBC | armgba-together | armgba | together | 2 | yes | 4 |
+| GBC | armgba-separate | armgba | separate | 1 | yes | 4 |
 | GBA | armgba-together | armgba | together | 2 | yes | 4 |
 | GBA | armgba-separate | armgba | separate | 1 | yes | 4 |
 | GBA | mgba-dual | mgba | paired | 3 | yes | 2 |
@@ -101,12 +101,12 @@ engine seats two and the other players watch.
 
 | Devices | FC | FDS | SFC | MD | SEGACD | 32X | MS | GG | GB | GBC | GBA | NGP | NGPC | WS | WSC | PS |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| spruce 64 + spruce 64 + spruce 64 | fceumm | fceumm | supafaust | picodrive (2 play) | picodrive (2 play) | picodrive (2 play) | genesis_plus_gx (2 play) | gearsystem-link (2 play) | gambatte-dual (2 play) | gambatte-dual (2 play) | armgba-together (2 play) | race-dual (2 play) | race-dual (2 play) | wswan-dual (2 play) | wswan-dual (2 play) | pcsx_rearmed |
-| spruce 64 + spruce 64 + spruce 64 + spruce 64 | fceumm | fceumm | supafaust | picodrive (2 play) | picodrive (2 play) | picodrive (2 play) | genesis_plus_gx (2 play) | gearsystem-link (2 play) | gambatte-dual (2 play) | gambatte-dual (2 play) | armgba-together (2 play) | race-dual (2 play) | race-dual (2 play) | wswan-dual (2 play) | wswan-dual (2 play) | pcsx_rearmed |
-| NextUI 64 + NextUI 64 + NextUI 64 | fceumm | fceumm | supafaust | picodrive (2 play) | picodrive (2 play) | picodrive (2 play) | picodrive (2 play) | gearsystem-link (2 play) | gambatte-dual (2 play) | gambatte-dual (2 play) | gpsp-link | race-dual (2 play) | race-dual (2 play) | wswan-dual (2 play) | wswan-dual (2 play) | pcsx_rearmed |
-| spruce 64 + NextUI 64 + NextUI 64 | fceumm | fceumm | supafaust | picodrive (2 play) | picodrive (2 play) | picodrive (2 play) | picodrive (2 play) | gearsystem-link (2 play) | gambatte-dual (2 play) | gambatte-dual (2 play) | gpsp-link | race-dual (2 play) | race-dual (2 play) | wswan-dual (2 play) | wswan-dual (2 play) | pcsx_rearmed |
-| spruce 64 + NextUI 64+mGBA + NextUI 64 | fceumm | fceumm | supafaust | picodrive (2 play) | picodrive (2 play) | picodrive (2 play) | picodrive (2 play) | gearsystem-link (2 play) | gambatte-dual (2 play) | gambatte-dual (2 play) | gpsp-link | race-dual (2 play) | race-dual (2 play) | wswan-dual (2 play) | wswan-dual (2 play) | pcsx_rearmed |
-| spruce 64 + spruce 64 + spruce A30 | fceumm | fceumm | supafaust | picodrive (2 play) | picodrive (2 play) | picodrive (2 play) | gearsystem (2 play) | gearsystem-link (2 play) | gambatte-dual (2 play) | gambatte-dual (2 play) | armgba-together (2 play) | race-dual (2 play) | race-dual (2 play) | - | - | pcsx_rearmed |
-| spruce 64 + spruce A30 + spruce Mini | fceumm | fceumm | supafaust | picodrive (2 play) | picodrive (2 play) | picodrive (2 play) | gearsystem (2 play) | gearsystem-link (2 play) | gambatte-dual (2 play) | gambatte-dual (2 play) | armgba-separate (2 play) | race-dual (2 play) | race-dual (2 play) | - | - | pcsx_rearmed |
-| spruce 64 + spruce 64 + RedOnion Flip | fceumm | fceumm | supafaust | picodrive (2 play) | picodrive (2 play) | picodrive (2 play) | picodrive (2 play) | gearsystem-link (2 play) | gambatte-dual (2 play) | gambatte-dual (2 play) | gpsp-link | race-dual (2 play) | race-dual (2 play) | - | - | pcsx_rearmed |
-| NextUI 64 + spruce 64 + RedOnion Flip + NextUI A30 | fceumm | fceumm | supafaust | picodrive (2 play) | picodrive (2 play) | picodrive (2 play) | picodrive (2 play) | gearsystem-link (2 play) | gambatte-dual (2 play) | gambatte-dual (2 play) | gpsp-link | - | - | - | - | - |
+| spruce 64 + spruce 64 + spruce 64 | fceumm | fceumm | supafaust | picodrive | picodrive | picodrive | genesis_plus_gx (2 play) | gearsystem-link (2 play) | armgba-together | armgba-together | armgba-together | race-dual (2 play) | race-dual (2 play) | wswan-dual (2 play) | wswan-dual (2 play) | pcsx_rearmed |
+| spruce 64 + spruce 64 + spruce 64 + spruce 64 | fceumm | fceumm | supafaust | picodrive | picodrive | picodrive | genesis_plus_gx (2 play) | gearsystem-link (2 play) | armgba-together | armgba-together | armgba-together | race-dual (2 play) | race-dual (2 play) | wswan-dual (2 play) | wswan-dual (2 play) | pcsx_rearmed |
+| NextUI 64 + NextUI 64 + NextUI 64 | fceumm | fceumm | supafaust | picodrive | picodrive | picodrive | picodrive | gearsystem-link (2 play) | gambatte-dual (2 play) | gambatte-dual (2 play) | gpsp-link | race-dual (2 play) | race-dual (2 play) | wswan-dual (2 play) | wswan-dual (2 play) | pcsx_rearmed |
+| spruce 64 + NextUI 64 + NextUI 64 | fceumm | fceumm | supafaust | picodrive | picodrive | picodrive | picodrive | gearsystem-link (2 play) | gambatte-dual (2 play) | gambatte-dual (2 play) | gpsp-link | race-dual (2 play) | race-dual (2 play) | wswan-dual (2 play) | wswan-dual (2 play) | pcsx_rearmed |
+| spruce 64 + NextUI 64+mGBA + NextUI 64 | fceumm | fceumm | supafaust | picodrive | picodrive | picodrive | picodrive | gearsystem-link (2 play) | gambatte-dual (2 play) | gambatte-dual (2 play) | gpsp-link | race-dual (2 play) | race-dual (2 play) | wswan-dual (2 play) | wswan-dual (2 play) | pcsx_rearmed |
+| spruce 64 + spruce 64 + spruce A30 | fceumm | fceumm | supafaust | picodrive | picodrive | picodrive | gearsystem (2 play) | gearsystem-link (2 play) | armgba-together | armgba-together | armgba-together | race-dual (2 play) | race-dual (2 play) | - | - | pcsx_rearmed |
+| spruce 64 + spruce A30 + spruce Mini | fceumm | fceumm | supafaust | picodrive | picodrive | picodrive | gearsystem (2 play) | gearsystem-link (2 play) | armgba-separate | armgba-separate | armgba-separate | race-dual (2 play) | race-dual (2 play) | - | - | pcsx_rearmed |
+| spruce 64 + spruce 64 + RedOnion Flip | fceumm | fceumm | supafaust | picodrive | picodrive | picodrive | picodrive | gearsystem-link (2 play) | gambatte-dual (2 play) | gambatte-dual (2 play) | gpsp-link | race-dual (2 play) | race-dual (2 play) | - | - | pcsx_rearmed |
+| NextUI 64 + spruce 64 + RedOnion Flip + NextUI A30 | fceumm | fceumm | supafaust | picodrive | picodrive | picodrive | picodrive | gearsystem-link (2 play) | gambatte-dual (2 play) | gambatte-dual (2 play) | gpsp-link | - | - | - | - | - |
