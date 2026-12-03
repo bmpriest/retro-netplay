@@ -141,6 +141,7 @@ typedef struct {
 typedef struct {
 	bool     active;
 	uint16_t client_id;
+	uint32_t since_generation;   /* connection_generation this link brought */
 	int      fd;
 	pthread_mutex_t send_lock;
 
@@ -211,6 +212,14 @@ static struct {
 	unsigned    max_players;      /* 2..NETLINK_MAX_PLAYERS, default 2 */
 	uint16_t    local_client_id;  /* 0 on host, 1..3 on client */
 	char        status_path[512]; /* link.status: the session's player list */
+	/* Spectating. seats: the players whose input the game takes (0: all);
+	 * slots past it play neutral and are never waited for. absent: player
+	 * slots refused for the rest of the game (another game or core) - not
+	 * waited for either, until that device comes back right. refused: who,
+	 * and until when (a refused device would otherwise reconnect at once). */
+	unsigned    seats;
+	unsigned    absent;
+	struct { uint32_t ip; struct timeval until; bool told; } refused[NETLINK_MAX_PEERS];
 	bool        id_assigned;      /* true on host; on client once CMD_ASSIGN_ID or legacy */
 
 	int  listen_fd;
@@ -347,10 +356,20 @@ static void nl_log(const char* fmt, ...) {
 	fflush(stderr);
 }
 
-static int max_peer_slots(void) {
+/* The guests who play: player slots 0 .. max_players-2. */
+static int player_slots(void) {
 	if (nl.role == NETLINK_ROLE_CLIENT) return 1;
 	int n = (int)nl.max_players - 1;
 	return n < 1 ? 1 : n > NETLINK_MAX_PEERS ? NETLINK_MAX_PEERS : n;
+}
+
+/* Every peer slot a host services: the players', and on a LAN the rest up
+ * to NETLINK_MAX_PEERS for spectators - devices that came to a game already
+ * full of players (same game and core) and only watch: their client_id is
+ * past max_players, so no one waits on their input. */
+static int max_peer_slots(void) {
+	if (nl.role == NETLINK_ROLE_CLIENT || nl.inet) return player_slots();
+	return NETLINK_MAX_PEERS;
 }
 
 /* Advance both vectors after short writes; never resend a partial header. */
@@ -1063,6 +1082,66 @@ bool NetLink_configure(const char* session_path) {
 bool NetLink_isConfigured(void)  { return nl.configured; }
 NetLinkRole NetLink_getRole(void) { return nl.role; }
 
+void NetLink_setSeats(unsigned seats) {
+	pthread_mutex_lock(&nl.lock);
+	nl.seats = seats;
+	pthread_mutex_unlock(&nl.lock);
+}
+
+unsigned NetLink_seats(void) {
+	pthread_mutex_lock(&nl.lock);
+	unsigned s = nl.seats && nl.seats < nl.max_players ? nl.seats : nl.max_players;
+	pthread_mutex_unlock(&nl.lock);
+	return s;
+}
+
+static unsigned active_mask_before(uint32_t generation) {
+	pthread_mutex_lock(&nl.lock);
+	unsigned m = 0;
+	for (int i = 0; i < NETLINK_MAX_PEERS; i++)
+		if (nl.peers[i].active && nl.peers[i].client_id < 32 &&
+		    (!generation || nl.peers[i].since_generation < generation))
+			m |= 1u << nl.peers[i].client_id;
+	pthread_mutex_unlock(&nl.lock);
+	return m;
+}
+
+unsigned NetLink_activeMask(void) { return active_mask_before(0); }
+
+unsigned NetLink_activeMaskBefore(uint32_t generation) { return active_mask_before(generation); }
+
+unsigned NetLink_absentMask(void) {
+	pthread_mutex_lock(&nl.lock);
+	unsigned a = nl.absent;
+	pthread_mutex_unlock(&nl.lock);
+	return a;
+}
+
+bool NetLink_isSpectating(void) {
+	pthread_mutex_lock(&nl.lock);
+	bool w = nl.local_client_id >= nl.max_players || (nl.seats && nl.local_client_id >= nl.seats);
+	pthread_mutex_unlock(&nl.lock);
+	return w;
+}
+
+void NetLink_refusePeer(uint16_t client_id, const char* why) {
+	if (nl.role != NETLINK_ROLE_HOST || !client_id) return;
+	int idx = (int)client_id - 1;
+	if (idx < 0 || idx >= NETLINK_MAX_PEERS) return;
+	pthread_mutex_lock(&nl.lock);
+	uint32_t ip = nl.peers[idx].peer_ip;
+	int r = 0;
+	while (r < NETLINK_MAX_PEERS - 1 && nl.refused[r].ip && nl.refused[r].ip != ip) r++;
+	nl.refused[r].ip = ip;
+	nl_now(&nl.refused[r].until);
+	nl.refused[r].until.tv_sec += 20;
+	nl.refused[r].told = false;
+	/* A player's place is excused, not waited for, until it comes back. */
+	if (client_id < nl.max_players) nl.absent |= 1u << client_id;
+	pthread_mutex_unlock(&nl.lock);
+	drop_peer(idx, why);
+}
+
 unsigned NetLink_maxPlayers(void) {
 	pthread_mutex_lock(&nl.lock);
 	unsigned m = nl.max_players;
@@ -1079,9 +1158,16 @@ unsigned NetLink_connectedCount(void) {
 
 bool NetLink_allPeersConnected(void) {
 	pthread_mutex_lock(&nl.lock);
-	bool ok = (nl.role == NETLINK_ROLE_HOST)
-	        ? (nl.connected_count >= nl.max_players - 1)
-	        : (nl.connected_count > 0);
+	bool ok;
+	if (nl.role == NETLINK_ROLE_HOST) {
+		/* Every player slot connected or excused; spectators do not count. */
+		int slots = player_slots(), here = 0;
+		for (int i = 0; i < slots; i++)
+			if (nl.peers[i].active || (nl.absent & (1u << (i + 1)))) here++;
+		ok = here >= slots;
+	} else {
+		ok = nl.connected_count > 0;
+	}
 	pthread_mutex_unlock(&nl.lock);
 	return ok;
 }
@@ -1457,9 +1543,11 @@ static void activate_peer(int idx, int fd, uint32_t peer_ip) {
 	nl_now(&p->last_tx);
 	nl.connected_count++;
 	if (nl.connected_count == 1) nl.connect_event = true;
+	nl.absent &= ~(1u << p->client_id);   /* a refused player back with the right game */
 	push_peer_event_locked(true, p->client_id);
 	nl.connection_generation++;
 	if (!nl.connection_generation) nl.connection_generation++;
+	p->since_generation = nl.connection_generation;
 
 	bool have_options = nl.local_options_set;
 	char options[NETLINK_MAX_PACKET + 1];
@@ -1510,7 +1598,8 @@ static void handle_tcp_frame(int idx, const NetLinkHeader* hdr, const uint8_t* b
 		p->peer_features_known = true;
 		if (!nl.inet && (p->features & NPF_UDP_REDUNDANCY8)) p->redundancy = UDP_REDUNDANCY_MAX;
 		if (nl.role == NETLINK_ROLE_HOST) {
-			if (nl.max_players > 2 && !(p->features & NPF_MULTIPEER)) {
+			/* A spectator needs its id (past the players) from ASSIGN_ID. */
+			if ((nl.max_players > 2 || idx >= player_slots()) && !(p->features & NPF_MULTIPEER)) {
 				reject_legacy = true;
 			} else if (p->features & NPF_MULTIPEER) {
 				send_assign = true;
@@ -2061,18 +2150,43 @@ static void* worker(void* arg) {
 				 * free one no listed guest holds, else any free one. */
 				unsigned reserved;
 				int want = listed_seat(peer_ip, &reserved);
-				int free_idx = -1;
+				int free_idx = -1, players = player_slots();
+				bool refused = false;
 				pthread_mutex_lock(&nl.lock);
-				if (want >= 0 && want < slots && !nl.peers[want].active) free_idx = want;
-				for (int i = 0; i < slots && free_idx < 0; i++)
-					if (!nl.peers[i].active && !(reserved & (1u << i))) free_idx = i;
-				for (int i = 0; i < slots && free_idx < 0; i++)
-					if (!nl.peers[i].active) free_idx = i;
+				bool tell = false;
+				for (int i = 0; i < NETLINK_MAX_PEERS; i++)
+					if (nl.refused[i].ip == peer_ip && nl.refused[i].until.tv_sec) {
+						struct timeval now;
+						nl_now(&now);
+						if (timercmp(&now, &nl.refused[i].until, <)) {
+							refused = true;
+							tell = !nl.refused[i].told;
+							nl.refused[i].told = true;
+						} else memset(&nl.refused[i], 0, sizeof(nl.refused[i]));
+					}
+				if (!refused) {
+					if (want >= 0 && want < players && !nl.peers[want].active) free_idx = want;
+					for (int i = 0; i < players && free_idx < 0; i++)
+						if (!nl.peers[i].active && !(reserved & (1u << i))) free_idx = i;
+					for (int i = 0; i < players && free_idx < 0; i++)
+						if (!nl.peers[i].active) free_idx = i;
+					/* Every player's place taken: a spectator's. */
+					for (int i = players; i < slots && free_idx < 0; i++)
+						if (!nl.peers[i].active) free_idx = i;
+				}
 				pthread_mutex_unlock(&nl.lock);
+				if (refused) {
+					if (tell) nl_log("refusing a device refused moments ago (another game or core), for 20 s\n");
+					close(fd);
+					fd = -1;
+				} else if (free_idx >= players)
+					nl_log("every player's place is taken: the new device watches (spectator %d)\n",
+					       free_idx - players + 1);
 				if (free_idx >= 0 && want >= 0 && free_idx != want)
 					nl_log("seat %d is taken or past %u players: guest seated as player %d\n",
 					       want + 2, nl.max_players, free_idx + 2);
-				if (free_idx < 0) {
+				if (fd < 0) {
+				} else if (free_idx < 0) {
 					nl_log("session full (%u players) - refusing extra peer\n", nl.max_players);
 					close(fd);
 				} else {
@@ -2396,6 +2510,12 @@ bool NetLink_getAllFrameInputs(uint32_t frame, uint32_t buttons[NETLINK_MAX_PLAY
 	uint16_t me = nl.local_client_id;
 	for (unsigned s = 0; s < n; s++) {
 		if (s == me) continue;
+		/* Watching: past the game's seats, or refused - neutral, not waited. */
+		if ((nl.seats && s >= nl.seats) || (nl.absent & (1u << s))) {
+			if (buttons) buttons[s] = 0;
+			if (analog) analog[s] = 0;
+			continue;
+		}
 		RxInput* ri = &nl.player_inputs[s][slot];
 		if (ri->valid && ri->frame == frame) {
 			if (buttons) buttons[s] = ri->buttons;

@@ -155,11 +155,17 @@ static void pace_session_frames(void) {
 	usleep((useconds_t)(deadline_us - now));
 }
 
+/* Rollback was agreed before this connection came: a spectator joining a
+ * rollback game ends rollback for good (a spectator follows confirmed
+ * inputs, which rollback's input words and predictions are not). */
+static int rb_before_connection;
+
 static void netplay_handshake(void) {
 	if (!roster_ready() || !rom_hash_ready) return;
 	uint32_t generation = NetLink_connectionGeneration();
 	if (generation != connection_generation) {
 		connection_generation = generation;
+		rb_before_connection = rb_agreed && !rb_final;
 		connection_identity_sent = connection_identity_checked = 0;
 		roster_begin_connection();
 		connection_sync_pending = 1;
@@ -232,6 +238,13 @@ static void netplay_handshake(void) {
 		NetLinkSessionIdentity peer;
 		while (NetLink_takeSessionIdentityFrom(&from_id, &peer)) {
 			if (!identity_matches(&peer)) {
+				/* A spectator, or past two players any guest, with another
+				 * game or core is refused alone; the others play on. */
+				if (is_host && (from_id >= roster.players || roster.players > 2)) {
+					shim_log("device %u has another game or core: refused\n", from_id + 1);
+					NetLink_refusePeer(from_id, "another game or core");
+					continue;
+				}
 				recovery_fail("Peer game or core is incompatible. Exit the game.");
 				return;
 			}
@@ -246,6 +259,14 @@ static void netplay_handshake(void) {
 		         : "neutral (the peer's build does not carry them)");
 		shim_log("ROM and core identity match peer(s); agreed input delay %d\n",
 		         input_delay);
+		/* A device that only watches says so for a moment: its buttons do
+		 * nothing in this game. */
+		if (NetLink_isSpectating()) {
+			snprintf(startup_notice, sizeof(startup_notice), "Watching: this game takes %u players",
+			         NetLink_seats());
+			startup_notice_started.tv_sec = startup_notice_started.tv_usec = 0;
+			shim_log("this device watches (%s)\n", startup_notice);
+		}
 		/* If host waited for all guests' identities, send host's agreed
 		 * identity now before proceeding to state sync. */
 		if (host_waits_identities && !connection_identity_sent) {
@@ -312,7 +333,18 @@ static void netplay_handshake(void) {
 	recovery_resume_frame = (restored || netplay_ever_synced)
 	                      ? source_frame + RECOVERY_FRAME_JUMP : 0;
 	recovery_kind = NETLINK_RECOVERY_SYNC;
-	if (!NetLink_beginResync(recovery_epoch, recovery_resume_frame, recovery_kind, 0)) {
+	uint32_t recovery_arg = 0;
+	bool spectators = (NetLink_activeMask() & ~((1u << roster.players) - 1u)) != 0;
+	if (spectators && rb_before_connection) {
+		/* The players leave rollback with this sync, for the rest of the game. */
+		recovery_kind = NETLINK_RECOVERY_SYNC_LOCKSTEP;
+		recovery_arg = 1;
+		rb_before_connection = 0;
+		rb_agreed = 0;
+		rb_leave("host", 1);
+		shim_log("a spectator joined a rollback game: lockstep for the rest of it\n");
+	}
+	if (!NetLink_beginResync(recovery_epoch, recovery_resume_frame, recovery_kind, recovery_arg)) {
 		shim_log("could not begin resync %u; retrying\n", recovery_epoch);
 		free(buf); return;
 	}
@@ -729,7 +761,8 @@ static bool netplay_recovery_tick(void) {
 			recovery_epoch = epoch;
 			recovery_resume_frame = frame;
 			recovery_kind = kind;
-			if (kind == NETLINK_RECOVERY_SYNC_LOCKSTEP) rb_leave("guest", arg != 0 || !rb_peer_reenter);
+			if (kind == NETLINK_RECOVERY_SYNC_LOCKSTEP && rb_agreed)
+				rb_leave("guest", arg != 0 || !rb_peer_reenter);
 			if (kind == NETLINK_RECOVERY_SYNC_ROLLBACK) rb_enter("guest", (int)arg);
 			recovery_phase = RECOVERY_CLIENT_WAIT_STATE;
 			shim_log("authoritative %s %u beginning; resume frame %u\n",

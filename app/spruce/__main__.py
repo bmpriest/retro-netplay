@@ -810,6 +810,10 @@ def settings() -> None:
             ("disable_powersave", "Disable Wi-Fi Power Saving", "May improve connection timing",
              "On" if values.get("disable_powersave") == "1" else "Off"),
         ]
+        if fields(control("status")).get("can_host_adhoc") == "1":
+            rows.append(("adhoc_switch", "Ad Hoc Network Switch",
+                         "Leaves your Wi-Fi to host ad hoc on a quieter channel",
+                         "On" if values.get("adhoc_switch") == "1" else "Off"))
         choice = menu("Settings", rows, actions={row[0]: "CHANGE" for row in rows})
         if choice is None:
             return

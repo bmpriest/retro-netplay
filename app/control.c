@@ -625,10 +625,11 @@ int NC_ctlMain(int argc, char* argv[]) {
 		printf("nickname=%s\nnickname_custom=%s\nhost_protocol=%s\n", shown, c->nickname,
 		       c->host_protocol == NS_PROTO_RETROARCH ? "retroarch" : "linkplay");
 		printf("hybrid_network=%d\ncompatibility_cores=%d\nforce_compatibility=%d\nverbose_logs=%d\n"
-		       "session_save_backups=%d\ndisable_powersave=%d\nrollback=%d\ninst_gambatte=%d\ninst_mgba=%d\n",
+		       "session_save_backups=%d\ndisable_powersave=%d\nrollback=%d\ninst_gambatte=%d\ninst_mgba=%d\n"
+		       "adhoc_switch=%d\n",
 		       c->hybrid_network, c->compatibility_cores, c->force_compatibility, c->verbose_logs,
 		       c->session_save_backups, c->disable_powersave, c->rollback,
-		       c->inst_core[0], c->inst_core[1]);
+		       c->inst_core[0], c->inst_core[1], c->adhoc_switch ? 1 : 0);
 		return 0;
 	}
 

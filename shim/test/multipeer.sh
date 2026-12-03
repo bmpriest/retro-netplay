@@ -32,6 +32,10 @@ forbid() {
 	if grep -qE "$pat" "$file"; then miss "$label"; else ok "$label"; fi
 }
 
+# The shared-screen runs play a core that seats every player (a multitap):
+# with a two-seat core the third and fourth players only watch.
+export FAKE_CORE_NAME=Supafaust
+
 echo
 echo "== 3-player shared-screen lockstep (buttons + analog + checkpoints)"
 PORT=55601
@@ -193,6 +197,71 @@ expect "$OUT/snes-h.log" "all 3 players use the standard pad on ports 1-3" "ever
 three 55608 gpSP gpsp
 expect "$OUT/gpsp-h.log" "mode=link-cable for gpSP" "gpSP takes the link path with 3 players"
 expect "$OUT/gpsp-h.log" "gpSP: 3 players" "gpSP Plus's dual cable is told 3 players (gpsp_cable_players)"
+
+echo
+echo "== spectating: a game that takes two players, three in the session"
+three 55610 FakeCore seats HARNESS_BUTTONS=7
+expect "$OUT/seats-h.log" "this game takes 2 players; players 3-3 watch" "a two-seat game: player 3 watches"
+expect "$OUT/seats-g2.log" "this device watches" "the third device is told it watches"
+expect "$OUT/seats-h.log" "p0=7 p1=7 p2=0" "its input is neutral on the host"
+forbid "$OUT/seats-g1.log" "DESYNC" "no desync"
+
+echo
+echo "== spectating: a third device comes to a two-player game"
+PORT=55611
+printf 'role=host\nport=%d\ninput_delay=4\n' "$PORT" > "$OUT/sp-h.sess"
+printf 'role=client\npeer=127.0.0.1\nport=%d\ninput_delay=4\n' "$PORT" > "$OUT/sp-c.sess"
+FAKE_CORE_NAME=FakeCore HARNESS_BUTTONS=3 NETPLAY_REAL_CORE="$OUT/fake_libretro.so" NETPLAY_SESSION="$OUT/sp-h.sess" \
+	"$OUT/harness" "$SHIM" 1500 5 > "$OUT/sp-h.log" 2>&1 &
+P_H=$!
+sleep 0.1
+FAKE_CORE_NAME=FakeCore HARNESS_BUTTONS=4 NETPLAY_REAL_CORE="$OUT/fake_libretro.so" NETPLAY_SESSION="$OUT/sp-c.sess" \
+	"$OUT/harness" "$SHIM" 1500 5 > "$OUT/sp-g.log" 2>&1 &
+P_G=$!
+sleep 2
+FAKE_CORE_NAME=FakeCore HARNESS_BUTTONS=9 NETPLAY_REAL_CORE="$OUT/fake_libretro.so" NETPLAY_SESSION="$OUT/sp-c.sess" \
+	"$OUT/harness" "$SHIM" 700 5 > "$OUT/sp-w.log" 2>&1 &
+P_W=$!
+sleep 3
+# and one with another game: refused, the others play on
+FAKE_CORE_NAME=FakeCore HARNESS_ROM_ID=another-game NETPLAY_REAL_CORE="$OUT/fake_libretro.so" \
+	NETPLAY_SESSION="$OUT/sp-c.sess" "$OUT/harness" "$SHIM" 200 5 > "$OUT/sp-x.log" 2>&1 &
+P_X=$!
+wait "$P_H" "$P_G" "$P_W" || true
+kill "$P_X" 2>/dev/null || true; wait "$P_X" 2>/dev/null || true
+expect "$OUT/sp-h.log" "the new device watches" "the host takes the third device as a spectator"
+expect "$OUT/sp-w.log" "assigned client_id=2 \\(players=2\\)" "it is told it is past the two players"
+expect "$OUT/sp-w.log" "this device watches" "and that it watches"
+expect "$OUT/sp-w.log" "in sync at frame" "the spectator follows the game in sync"
+expect "$OUT/sp-h.log" "has another game or core: refused" "a device with another game is refused"
+forbid "$OUT/sp-h.log" "incompatible" "and the players' game is not ended"
+expect "$OUT/sp-g.log" "p0=3 p1=4 " "the players' inputs are theirs alone"
+expect "$OUT/sp-g.log" "session totals: 1[0-9]{3} frames" "the players play the whole game"
+forbid "$OUT/sp-g.log" "DESYNC" "no desync for the players"
+
+echo
+echo "== spectating: a spectator comes to a rollback game"
+PORT=55612
+printf 'role=host\nport=%d\ninput_delay=2\nrollback=1\n' "$PORT" > "$OUT/rb-h.sess"
+printf 'role=client\npeer=127.0.0.1\nport=%d\ninput_delay=2\nrollback=1\n' "$PORT" > "$OUT/rb-c.sess"
+FAKE_CORE_NAME=FakeCore HARNESS_BUTTONS=3 NETPLAY_REAL_CORE="$OUT/fake_libretro.so" NETPLAY_SESSION="$OUT/rb-h.sess" \
+	"$OUT/harness" "$SHIM" 1500 5 > "$OUT/rb-h.log" 2>&1 &
+P_H=$!
+sleep 0.1
+FAKE_CORE_NAME=FakeCore HARNESS_BUTTONS=4 NETPLAY_REAL_CORE="$OUT/fake_libretro.so" NETPLAY_SESSION="$OUT/rb-c.sess" \
+	"$OUT/harness" "$SHIM" 1500 5 > "$OUT/rb-g.log" 2>&1 &
+P_G=$!
+sleep 2.5
+FAKE_CORE_NAME=FakeCore NETPLAY_REAL_CORE="$OUT/fake_libretro.so" NETPLAY_SESSION="$OUT/rb-c.sess" \
+	"$OUT/harness" "$SHIM" 600 5 > "$OUT/rb-w.log" 2>&1 &
+P_W=$!
+wait "$P_H" "$P_G" "$P_W" || true
+expect "$OUT/rb-h.log" "rollback agreed with the peer" "the two players agreed rollback"
+expect "$OUT/rb-h.log" "a spectator joined a rollback game: lockstep" "a spectator turns the game to lockstep"
+expect "$OUT/rb-g.log" "rollback ended on the guest" "the guest leaves rollback with it"
+expect "$OUT/rb-g.log" "session totals: 1[0-9]{3} frames" "the players play on"
+expect "$OUT/rb-w.log" "in sync at frame" "the spectator follows in sync"
+forbid "$OUT/rb-g.log" "DESYNC" "no desync"
 
 echo
 echo "== legacy (2-player-only) peer rejected on 3-player host"

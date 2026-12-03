@@ -326,6 +326,9 @@ bool NS_setLinkOption(const char* key, const char* value);
  * changing one mid-session (false when the session never agreed that key). */
 bool NS_sessionLinkOption(const char* key, char* out, size_t cap);
 bool NS_setSessionLinkOption(const char* key, const char* value);
+/* Broker, every two seconds: keeps a switched host's station down on a
+ * firmware that brings it back by itself (spruce). */
+void NS_switchGuardTick(void);
 
 /* Is this core present anywhere we would load it from? Used to grey out an
  * instanced-core choice rather than offer something that cannot run. */

@@ -5070,8 +5070,40 @@ static bool on_own_adhoc(void);
  * network back out of it and have spruce's DHCP client start over once the
  * radio is on a network of the user's again. Until then wlan0 still holds the
  * ad hoc address, so an address alone does not mean we are back. */
+/* The PIDs of the station's wpa_supplicants on wlan0 (by program name, so
+ * no shell searching for them matches itself; not Netplay's own AP one). */
+static int station_supplicants(int* pids, int max) {
+	FILE* p = popen(
+		"for d in /proc/[0-9]*; do "
+		"  a0=$(tr '\\0' '\\n' < $d/cmdline 2>/dev/null | head -1); "
+		"  case \"$a0\" in */wpa_supplicant|wpa_supplicant) "
+		"    tr '\\0' ' ' < $d/cmdline 2>/dev/null | grep -q netplay_apwpa && continue; "
+		"    tr '\\0' ' ' < $d/cmdline 2>/dev/null | grep -q 'wlan0' && echo ${d#/proc/};; "
+		"  esac; "
+		"done 2>/dev/null", "r");
+	if (!p) return 0;
+	char line[32];
+	int n = 0;
+	while (fgets(line, sizeof(line), p) && n < max) {
+		int pid = atoi(line);
+		if (pid > 1) pids[n++] = pid;
+	}
+	pclose(p);
+	return n;
+}
+
 static bool spruce_stack_up(void) {
 	if (!wifi_restore_lock_acquire()) return false;
+	/* A host that took the Ad Hoc Network Switch stopped spruce's station
+	 * supplicant (and kept it stopped): bring WiFi up spruce's own way
+	 * before taking the ad hoc network out of it. */
+	int pids[4];
+	if (!station_supplicants(pids, 4)) {
+		ns_log("no station supplicant (the ad hoc switch stopped it): spruce brings WiFi up\n");
+		char cmd[600];
+		snprintf(cmd, sizeof(cmd), "sh '%s/spruce/scripts/network/wifi.sh' apply --wait >/dev/null 2>&1", ns_sd);
+		system(cmd);
+	}
 	wifi_plat("spruce-leave");
 	int renew_at = -1;
 	for (int i = 0; i < RESTORE_TOTAL_S; i++) {
@@ -5365,6 +5397,38 @@ static bool host_owes_reconnect(void) {
 	return file_exists(path);
 }
 
+/* The Ad Hoc Network Switch on a firmware that brings its station back on
+ * its own (spruce runs wifi.sh apply after every game): while this device
+ * hosts a switched ad hoc network, a station supplicant on wlan0 is the
+ * firmware's, and would pull the shared radio to the house network's channel
+ * mid-session - so it goes down again. By PID, never killall: an H700's AP
+ * is a wpa_supplicant too. The broker calls this every two seconds. */
+void NS_switchGuardTick(void) {
+#ifdef NETPLAY_SPRUCE
+	if (!host_owes_reconnect() || !NS_isArmed()) return;
+	NS_SessionInfo info;
+	if (!NS_sessionInfo(&info) || info.role != NS_ROLE_HOST || !info.network[0]) return;
+	int pids[4], n = station_supplicants(pids, 4), stopped = 0;
+	for (int i = 0; i < n; i++) if (kill(pids[i], SIGTERM) == 0) stopped++;
+	if (!stopped) return;
+	wifi_plat("dhcp-stop");
+	/* The interface itself only where the AP is elsewhere (a Brick's wlan1);
+	 * a one-radio device may serve the AP on wlan0. */
+	char apif[32] = "";
+	FILE* f = fopen(AP_IFACE, "r");
+	if (f) { if (fgets(apif, sizeof(apif), f)) apif[strcspn(apif, "\r\n")] = '\0'; fclose(f); }
+	if (!apif[0] && (f = fopen("/tmp/netplay_hostapd.conf", "r"))) {
+		char l[128];
+		while (fgets(l, sizeof(l), f)) if (sscanf(l, "interface=%31s", apif) == 1) break;
+		fclose(f);
+	}
+	if (strcmp(apif, "wlan0"))
+		system("ip addr flush dev wlan0 2>/dev/null; ip route flush dev wlan0 2>/dev/null; ip link set wlan0 down 2>/dev/null");
+	ns_log("ad hoc switch: the firmware brought the station back (%d supplicant%s); down again "
+	       "while this device hosts\n", stopped, stopped == 1 ? "" : "s");
+#endif
+}
+
 static void host_switch_back(void) {
 	if (!host_switched) return;
 	ns_log("ad hoc switch: back to the station network\n");
@@ -5422,14 +5486,9 @@ bool NS_hotspotStart(const char* ssid, const char* psk, char* err, int errlen) {
 
 	/* Follow the station if there is one - the radio permits a single channel.
 	 * Free of that constraint, survey and take the quietest. */
-	/* Not on spruce: it restarts its own supplicant on every game exit, which
-	 * would put a switched host back on the house network mid-session, on a
-	 * channel the AP is not on. */
-#ifdef NETPLAY_SPRUCE
-	bool adhoc_switch = false;
-#else
+	/* (spruce brings the station back after every game; the broker's
+	 * NS_switchGuardTick takes it down again while the session lasts) */
 	bool adhoc_switch = ns_set.adhoc_switch;
-#endif
 	/* Only an H700's dual-band radio can be on 5 GHz; a Brick's is 2.4 only. */
 	if (!adhoc_switch && supplicant_ap) station_steer_24();
 	int ch = station_home_channel();

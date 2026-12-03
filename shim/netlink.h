@@ -66,6 +66,21 @@ bool NetLink_isConnected(void);
 /* Multi-peer session roster helpers. Default max_players is 2 so 2-player
  * sessions keep identical semantics and zero extra overhead. */
 unsigned NetLink_maxPlayers(void);
+/* Spectating. setSeats: the players the game takes input from (the rest play
+ * neutral and are not waited for); 0 = all. seats: that, or the player count.
+ * isSpectating: this device only watches (a spectator past the players, or a
+ * player past the game's seats). refusePeer (host): drop a device with
+ * another game or core; it cannot reconnect for 20 s, and a player's place is
+ * excused until it comes back. */
+void NetLink_setSeats(unsigned seats);
+unsigned NetLink_seats(void);
+bool NetLink_isSpectating(void);
+void NetLink_refusePeer(uint16_t client_id, const char* why);
+unsigned NetLink_absentMask(void);   /* bit per refused player's client_id */
+unsigned NetLink_activeMask(void);   /* bit per connected peer's client_id */
+/* The same for links already up before connection `generation` (a guest
+ * that came back since is a new link, whatever its client_id). */
+unsigned NetLink_activeMaskBefore(uint32_t generation);
 unsigned NetLink_connectedCount(void);
 bool NetLink_allPeersConnected(void);
 bool NetLink_idAssigned(void);

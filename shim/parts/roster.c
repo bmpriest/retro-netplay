@@ -20,9 +20,13 @@ typedef struct {
 	unsigned players;          /* 2-4, this connection's */
 	unsigned identities;       /* slots whose identity matched ours */
 	unsigned checkpoint_acks;  /* guests that hold the host's checkpoint */
+	unsigned verified;         /* host: guests whose identity matched, kept
+	                            * while they stay connected (a device joining
+	                            * mid-game does not make the others prove it
+	                            * again - they never resend) */
 } Roster;
 
-static Roster roster = { 2, 0, 0 };
+static Roster roster = { 2, 0, 0, 0 };
 
 /* This device's slot (0-3). */
 static unsigned roster_slot(void) {
@@ -38,7 +42,8 @@ static int roster_is_host(void) {
 static void roster_begin_connection(void) {
 	unsigned n = NetLink_maxPlayers();
 	roster.players = n < 2 ? 2 : n > NETLINK_MAX_PLAYERS ? NETLINK_MAX_PLAYERS : n;
-	roster.identities = 0;
+	roster.verified &= NetLink_activeMaskBefore(NetLink_connectionGeneration());
+	roster.identities = roster_is_host() ? roster.verified : 0;
 	roster.checkpoint_acks = 0;
 }
 
@@ -50,7 +55,14 @@ static int roster_ready(void) {
 /* The slots that must answer this device: the host hears every guest, a guest
  * only the host. */
 static unsigned roster_must_answer(void) {
-	return roster_is_host() ? ((1u << roster.players) - 1u) & ~1u : 1u;
+	if (!roster_is_host()) return 1u;
+	/* Every player (one refused for another game is excused until it comes
+	 * back), and every connected spectator: its identity is what refuses
+	 * another game, and it must hold the state before the game resumes. It
+	 * never holds up a frame's input. */
+	unsigned players = ((1u << roster.players) - 1u) & ~1u & ~NetLink_absentMask();
+	unsigned spectators = NetLink_activeMask() & ~((1u << roster.players) - 1u);
+	return players | spectators;
 }
 
 static int roster_complete(unsigned answered) {
@@ -60,6 +72,7 @@ static int roster_complete(unsigned answered) {
 
 static void roster_note_identity(uint16_t from) {
 	if (from < NETLINK_MAX_PLAYERS) roster.identities |= 1u << from;
+	if (from < NETLINK_MAX_PLAYERS) roster.verified |= 1u << from;
 }
 
 static int roster_identities_complete(void) { return roster_complete(roster.identities); }

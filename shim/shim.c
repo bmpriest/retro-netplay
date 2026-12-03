@@ -677,13 +677,15 @@ void retro_run(void) {
 		// then run the same frame from different inputs.
 		uint32_t target = netplay_frame + (uint32_t)input_delay;
 		if (!input_scheduled || target > last_scheduled) {
-			uint32_t local = fe_input_state
+			/* A device that only watches plays neutral. */
+			bool watching = NetLink_isSpectating();
+			uint32_t local = fe_input_state && !watching
 				? (uint16_t)fe_input_state(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_MASK)
 				: 0;
 			if (armgba_together)
 				local &= ~((1u << RETRO_DEVICE_ID_JOYPAD_L2) | (1u << RETRO_DEVICE_ID_JOYPAD_R2));
 			local_inputs[target % 256] = local;
-			local_analog[target % 256] = sample_local_analog();
+			local_analog[target % 256] = watching ? 0 : sample_local_analog();
 			NetLink_sendInputAnalog(target, local, local_analog[target % 256]);
 			last_scheduled = target;
 			input_scheduled = 1;
@@ -1015,6 +1017,8 @@ static bool md_title_has(const unsigned char* header, const char* word) {
 	return false;
 }
 
+static bool md_four_pads;   /* PicoDrive's adapter is on for this game */
+
 static void md_adapter_for_game(const struct retro_game_info* game) {
 	if (NetLink_maxPlayers() <= 2) return;
 	struct retro_system_info info;
@@ -1040,11 +1044,30 @@ static void md_adapter_for_game(const struct retro_game_info* game) {
 		if (md_title_has(header, MD_4WAY_TITLES[i])) way4 = true;
 	if (team || way4) {
 		set_option_override("picodrive_input1", team ? "team player" : "4way play");
+		md_four_pads = true;
 		shim_log("PicoDrive: %s for %u players (%s)\n", team ? "Team Player" : "EA 4 Way Play",
 		         NetLink_maxPlayers(), team ? "the cartridge declares it" : "an EA multi-tap title");
 	} else {
 		shim_log("PicoDrive: this game supports no four-player adapter; two pads, the other players watch\n");
 	}
+}
+
+/* Spectating: how many players this game takes input from in a 3-4 player
+ * session - every one where the core has a four-player adapter on (FCEUmm's
+ * Four Score, the multitaps, PicoDrive's for a game that supports one) or
+ * takes the player count itself (armGBA, gpSP); two otherwise. The others
+ * watch: their input is neutral everywhere and no one waits for it. Every
+ * device works this out the same way from the same game and core. */
+static void session_seats(void) {
+	unsigned players = NetLink_maxPlayers();
+	if (players <= 2) { NetLink_setSeats(0); return; }
+	const CoreProfile* p = core_profile();
+	unsigned seats = 2;
+	if (p && (p->device_3p || p->multi[0].key || p->players)) seats = players;
+	if (md_four_pads) seats = players;
+	NetLink_setSeats(seats < players ? seats : 0);
+	if (seats < players)
+		shim_log("this game takes %u players; players %u-%u watch\n", seats, seats + 1, players);
 }
 
 static void gpsp_engine_gate(const struct retro_game_info* game) {
@@ -1103,6 +1126,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 	if (session_active && !ra_mode) {
 		gba_link_port_for_game(game);
 		md_adapter_for_game(game);
+		session_seats();
 		gpsp_engine_gate(game);
 	}
 	/* RetroArch's content_get_crc(): the CRC-32 of the content's bytes - the

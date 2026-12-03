@@ -254,6 +254,7 @@ int main(int argc, char* argv[]) {
 		NS_inviteTick();
 		/* Read only when someone opens Netplay.pak mid-session, so a few
 		 * seconds stale is fine; each refresh shells out to iw/pidof. */
+		if (status_tick % 20 == 0) NS_switchGuardTick();
 		if (status_tick++ % 50 == 0) publish_status(status_path, &session);
 		usleep(100 * 1000);
 	}
