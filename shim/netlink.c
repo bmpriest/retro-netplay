@@ -94,6 +94,8 @@ enum {
 	CMD_DELAY_SWITCH_ACK = 0x17,
 	CMD_FEATURES         = 0x18,
 	CMD_ASSIGN_ID        = 0x19, /* {assigned_id (u16), max_players (u16)} - NPF_MULTIPEER */
+	CMD_ABSENT           = 0x1A, /* {absent mask (u16)} host -> guests, NPF_MULTIPEER: player
+	                              * slots refused (another game) whose input is neutral */
 };
 
 typedef struct __attribute__((packed)) {
@@ -465,7 +467,7 @@ static const uint8_t* stream_classes(void) {
 	static const uint8_t urgent[] = {
 		CMD_PING, CMD_PAUSE, CMD_RESUME, CMD_INPUT, CMD_HASH, CMD_INPUT_REQUEST,
 		CMD_RTT_PROBE, CMD_RTT_ECHO, CMD_DELAY_SWITCH, CMD_DELAY_SWITCH_ACK,
-		CMD_FEATURES, CMD_ASSIGN_ID,
+		CMD_FEATURES, CMD_ASSIGN_ID, CMD_ABSENT,
 	};
 	for (size_t i = 0; i < sizeof(urgent); i++) c[urgent[i]] = INET_URGENT;
 	return c;
@@ -512,6 +514,7 @@ static bool store_player_input_locked(uint16_t src_id, uint32_t frame, uint32_t 
 			bool all = true;
 			for (unsigned s = 0; s < nl.max_players; s++) {
 				if (s == nl.local_client_id) continue;
+				if ((nl.seats && s >= nl.seats) || (nl.absent & (1u << s))) continue;
 				RxInput* e = &nl.player_inputs[s][slot];
 				if (!e->valid || e->frame != frame) { all = false; break; }
 			}
@@ -1117,11 +1120,35 @@ unsigned NetLink_absentMask(void) {
 	return a;
 }
 
+/* Caller holds nl.lock. A peer that only watches (a spectator: past the
+ * players, or past the game's seats): its menu or sleep pauses nobody. On a
+ * guest the one peer is the host, a player. */
+static bool peer_watches_locked(int idx) {
+	if (nl.role != NETLINK_ROLE_HOST) return false;
+	unsigned id = nl.peers[idx].client_id;
+	return id >= nl.max_players || (nl.seats && id >= nl.seats);
+}
+
 bool NetLink_isSpectating(void) {
 	pthread_mutex_lock(&nl.lock);
 	bool w = nl.local_client_id >= nl.max_players || (nl.seats && nl.local_client_id >= nl.seats);
 	pthread_mutex_unlock(&nl.lock);
 	return w;
+}
+
+/* Host: tells every 3-4 player guest which players are excused (refused for
+ * another game), so it plays their input neutral as the host does instead of
+ * waiting for input the host never relays. */
+static void send_absent_all(void) {
+	if (nl.role != NETLINK_ROLE_HOST) return;
+	int idx[NETLINK_MAX_PEERS], n = 0;
+	pthread_mutex_lock(&nl.lock);
+	if (nl.max_players <= 2) { pthread_mutex_unlock(&nl.lock); return; }
+	uint16_t wire = htons((uint16_t)nl.absent);
+	for (int i = 0; i < NETLINK_MAX_PEERS; i++)
+		if (nl.peers[i].active && (nl.peers[i].features & NPF_MULTIPEER)) idx[n++] = i;
+	pthread_mutex_unlock(&nl.lock);
+	for (int i = 0; i < n; i++) send_command_peer(idx[i], CMD_ABSENT, &wire, sizeof(wire), 0);
 }
 
 void NetLink_refusePeer(uint16_t client_id, const char* why) {
@@ -1140,6 +1167,7 @@ void NetLink_refusePeer(uint16_t client_id, const char* why) {
 	if (client_id < nl.max_players) nl.absent |= 1u << client_id;
 	pthread_mutex_unlock(&nl.lock);
 	drop_peer(idx, why);
+	send_absent_all();
 }
 
 unsigned NetLink_maxPlayers(void) {
@@ -1622,6 +1650,9 @@ static void handle_tcp_frame(int idx, const NetLinkHeader* hdr, const uint8_t* b
 		if (send_assign) {
 			uint16_t wire[2] = { htons(assign_id), htons(assign_max) };
 			send_command_peer(idx, CMD_ASSIGN_ID, wire, sizeof(wire), 0);
+			/* The newcomer learns who is excused; the others learn a
+			 * refused player came back. */
+			send_absent_all();
 		}
 	}
 	if (hdr->cmd == CMD_FEATURES) return;
@@ -1641,6 +1672,18 @@ static void handle_tcp_frame(int idx, const NetLinkHeader* hdr, const uint8_t* b
 			pthread_mutex_unlock(&nl.lock);
 			nl_log("assigned client_id=%u (players=%u)\n", assigned, maxp);
 		}
+		return;
+	}
+
+	if (hdr->cmd == CMD_ABSENT && size == 2 && nl.role == NETLINK_ROLE_CLIENT) {
+		uint16_t wire;
+		memcpy(&wire, buf, 2);
+		pthread_mutex_lock(&nl.lock);
+		unsigned before = nl.absent;
+		nl.absent = (unsigned)ntohs(wire) & ~(1u << nl.local_client_id) & ~1u;
+		unsigned now = nl.absent;
+		pthread_mutex_unlock(&nl.lock);
+		if (now != before) nl_log("players excused by the host: mask %02x\n", now);
 		return;
 	}
 
@@ -1997,7 +2040,8 @@ static void service_peer_timers(int idx) {
 	if (!want_pause && nl.role == NETLINK_ROLE_HOST && nl.connected_count > 1) {
 		int slots = max_peer_slots();
 		for (int j = 0; j < slots; j++) {
-			if (j != idx && nl.peers[j].active && nl.peers[j].peer_paused) {
+			if (j != idx && nl.peers[j].active && nl.peers[j].peer_paused &&
+			    !peer_watches_locked(j)) {
 				want_pause = true;
 				break;
 			}
@@ -2313,7 +2357,7 @@ bool NetLink_isPeerPaused(void) {
 	bool p = false;
 	int slots = max_peer_slots();
 	for (int i = 0; i < slots; i++) {
-		if (nl.peers[i].active && nl.peers[i].peer_paused) { p = true; break; }
+		if (nl.peers[i].active && nl.peers[i].peer_paused && !peer_watches_locked(i)) { p = true; break; }
 	}
 	pthread_mutex_unlock(&nl.lock);
 	return p;

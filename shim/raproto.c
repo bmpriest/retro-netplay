@@ -393,9 +393,18 @@ static bool read_all(int fd, void* buf, size_t len) {
 	return true;
 }
 
+/* Skips a payload this side does not read. Bounded in size and in time, so
+ * a peer that declares a huge command and sends it a byte at a time cannot
+ * keep the worker from pings, input and disconnects. */
+#define DISCARD_MAX     (RAPROTO_MAX_STATE + 65536u)
+#define DISCARD_TIME_MS 30000
 static bool discard(int fd, size_t len) {
 	uint8_t buf[1024];
+	if (len > DISCARD_MAX) return false;
+	struct timeval start;
+	ra_now(&start);
 	while (len) {
+		if (ms_since(&start) > DISCARD_TIME_MS) return false;
 		size_t n = len > sizeof(buf) ? sizeof(buf) : len;
 		if (!read_all(fd, buf, n)) return false;
 		len -= n;

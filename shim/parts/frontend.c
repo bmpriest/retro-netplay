@@ -116,6 +116,13 @@ static void present_paused_frame(unsigned frame_counter, const char* msg) {
 	// Dimming an already-black frame is a no-op, so this stays unconditional.
 	OVL_dim(&t);
 
+	// No message and no frame yet (a stall before the first core.run): the
+	// black frame alone, rather than wrapping no text.
+	if (!msg) {
+		fe_video_refresh(scratch, fw, fh, fpitch);
+		return;
+	}
+
 	const char* MSG = msg;
 
 	int scale = (fw >= 480) ? 2 : 1;
