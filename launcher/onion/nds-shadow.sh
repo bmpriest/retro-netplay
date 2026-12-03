@@ -34,6 +34,8 @@ PLATFORM=$(np_onion_platform) || exec "$real" "$@"
 export PLATFORM NETPLAY_SESSION
 # Wi-Fi power save, as for every session game.
 . "$NP/launcher/pre-launch.sh"
+# A stale session pre-launch.sh cleaned up: no radio.
+[ -f "$NETPLAY_SESSION" ] || exec "$real" "$@"
 
 rom=$1
 case "$rom" in "$SDCARD_PATH/Roms/"*|/mnt/sdcard/Roms/*)

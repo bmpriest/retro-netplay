@@ -260,7 +260,8 @@ do_hook_install() {
 			return 0
 		fi
 		# Update existing hook when switching between Netplay.pak and Netplay-Beta.pak.
-		grep -v "$HOOK_TAG" "$AUTO" > "$AUTO.tmp" && mv "$AUTO.tmp" "$AUTO"
+		# grep -v exits 1 when the hook was the only line: still a good file.
+		{ grep -v "$HOOK_TAG" "$AUTO" > "$AUTO.tmp"; [ $? -le 1 ]; } && mv "$AUTO.tmp" "$AUTO"
 	fi
 	if [ ! -f "$AUTO" ]; then
 		mkdir -p "$(dirname "$AUTO")"
@@ -275,7 +276,7 @@ do_hook_install() {
 do_hook_remove() {
 	[ -f "$AUTO" ] || return 0
 	grep -q "$HOOK_TAG" "$AUTO" 2>/dev/null || return 0
-	grep -v "$HOOK_TAG" "$AUTO" > "$AUTO.tmp" && mv "$AUTO.tmp" "$AUTO"
+	{ grep -v "$HOOK_TAG" "$AUTO" > "$AUTO.tmp"; [ $? -le 1 ]; } && mv "$AUTO.tmp" "$AUTO"
 	chmod 755 "$AUTO"
 	log "boot hook removed"
 }

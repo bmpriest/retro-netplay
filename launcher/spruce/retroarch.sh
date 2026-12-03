@@ -52,6 +52,15 @@ for a in "$@"; do
 	ROM="$a"
 done
 
+# Rejoin the ad hoc network, Wi-Fi power save, and a 3-4 player guest's sync
+# with its host (guest-sync.sh): as for every NextUI pak. Before the core and
+# word size are read below, which that sync can change.
+. "$NP/launcher/pre-launch.sh"
+if [ -n "$NETPLAY_SESSION" ] && [ ! -f "$NETPLAY_SESSION" ] &&
+   [ "$NETPLAY_FORCE_SHIM" != "1" ] && [ ! -f "$NETPLAY_STATE/force-shim" ]; then
+	PLATFORM="$SPRUCE_PLATFORM" exec "$REAL_RA" "$@"
+fi
+
 # The core the session agreed for this system (np_engine_core), from the
 # same cores directory as spruce's pick. The shim is still staged under
 # spruce's core's filename (SPRUCE_CORE), as for the paired Gambatte, so only
@@ -91,6 +100,9 @@ esac
 # RetroArch as RetroArch/retroarch (ra32.mini bound there at boot).
 [ "$PLATFORM" = my285 ] && SHIM_PLATFORM=my282
 RA32_OVERLAY=
+# What a stock fallback below runs: spruce's own command line, with the
+# binary it named, even after a 32-bit peer switched REAL_RA to ra32.
+STOCK_RA="$REAL_RA"
 if [ "$SHIM_PLATFORM" != "my282" ] && [ -n "$NETPLAY_SESSION" ] &&
    grep -q '^compat_ra32=1$' "$NETPLAY_SESSION" 2>/dev/null; then
 	# The covered binary's own twin first (ra64.h700 -> ra32.h700): the
@@ -107,6 +119,8 @@ if [ "$SHIM_PLATFORM" != "my282" ] && [ -n "$NETPLAY_SESSION" ] &&
 			case "$CORE" in
 				*/cores64/*) CORE="${CORE%/cores64/*}/cores/${CORE##*/}" ;;
 				*/cores/override/*/*) CORE="${CORE%/cores/override/*}/cores/override/my282/${CORE##*/}" ;;
+				# RACE and WonderSwan Dual ship in the compatibility set.
+				*/cores/compatibility/aarch64/*) CORE="${CORE%/cores/compatibility/aarch64/*}/cores/compatibility/armv7/${CORE##*/}" ;;
 			esac
 			case "$SPRUCE_CORE" in
 				*/cores64/*) SPRUCE_CORE="${SPRUCE_CORE%/cores64/*}/cores/${SPRUCE_CORE##*/}" ;;
@@ -154,25 +168,18 @@ if [ "${NETPLAY_ALLOW_ANY_CORE:-0}" != "1" ] && [ ! -f /tmp/netplay/allow-any-co
 		genesis_plus_gx_libretro.so|gearsystem_libretro.so|\
 		gearsystem_link_libretro.so|race_dual_libretro.so|\
 		mednafen_wswan_dual_libretro.so|tgbdual_libretro.so) ;;
-		*) PLATFORM="$SPRUCE_PLATFORM" exec "$REAL_RA" "$@" ;;
+		*) PLATFORM="$SPRUCE_PLATFORM" exec "$STOCK_RA" "$@" ;;
 	esac
 fi
 
 SHIM="$NP/bin/$SHIM_PLATFORM/netplay_shim.so"
 if [ ! -f "$SHIM" ]; then
 	echo "[netplay] shim missing at $SHIM, launching stock" >&2
-	PLATFORM="$SPRUCE_PLATFORM" exec "$REAL_RA" "$@"
-fi
-
-# Rejoin the ad hoc network, Wi-Fi power save: as for every NextUI pak.
-. "$NP/launcher/pre-launch.sh"
-if [ -n "$NETPLAY_SESSION" ] && [ ! -f "$NETPLAY_SESSION" ] &&
-   [ "$NETPLAY_FORCE_SHIM" != "1" ] && [ ! -f "$NETPLAY_STATE/force-shim" ]; then
-	PLATFORM="$SPRUCE_PLATFORM" exec "$REAL_RA" "$@"
+	PLATFORM="$SPRUCE_PLATFORM" exec "$STOCK_RA" "$@"
 fi
 
 np_route_core "$SPRUCE_CORE" "$CORE"
-np_stage_shim || PLATFORM="$SPRUCE_PLATFORM" exec "$REAL_RA" "$@"
+np_stage_shim || PLATFORM="$SPRUCE_PLATFORM" exec "$STOCK_RA" "$@"
 
 # The same command line with the shim as the core.
 count=$#

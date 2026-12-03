@@ -61,6 +61,16 @@ case "$CORE" in
 	?*) CORE="$(pwd)/$CORE" ;;
 esac
 
+# Wi-Fi power save, and a 3-4 player guest's sync with its host
+# (guest-sync.sh), as for every firmware: before the core is read below,
+# which that sync can change. A session pre-launch.sh found stale and
+# cleaned up plays stock.
+. "$NP/launcher/pre-launch.sh"
+if [ ! -f "$NETPLAY_SESSION" ] &&
+   [ "$NETPLAY_FORCE_SHIM" != "1" ] && [ ! -f "$NETPLAY_STATE/force-shim" ]; then
+	exec "$REAL_RA" "$@"
+fi
+
 # The core the session agreed for this system (np_engine_core). The shim is
 # still staged under Onion's core's filename (ONION_CORE), so only what loads
 # behind it changes.
@@ -102,9 +112,6 @@ if [ ! -f "$SHIM" ]; then
 	echo "[netplay] shim missing at $SHIM, launching stock" >&2
 	exec "$REAL_RA" "$@"
 fi
-
-# Wi-Fi power save, as for every firmware.
-. "$NP/launcher/pre-launch.sh"
 
 np_route_core "$ONION_CORE" "$CORE"
 np_stage_shim || exec "$REAL_RA" "$@"
