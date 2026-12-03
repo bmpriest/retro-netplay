@@ -60,7 +60,12 @@ if [ "$bin" = drastic ] || [ "$bin" = drastic64 ]; then
 	grep -q '^adhoc_ssid=' "$NETPLAY_SESSION" && DRASTIC_WIFI_LAN_TIMEOUT_MS=50
 	export DRASTIC_WIFI_LAN DRASTIC_WIFI_LAN_NAME DRASTIC_WIFI_LAN_TIMEOUT_MS
 	real=/tmp/netplay/nds/drastic
-	LD_PRELOAD="$radio${LD_PRELOAD:+:$LD_PRELOAD}" np_nds_run "$real" "$@"
+	# Exported, not a prefix: busybox sh keeps a prefix assignment on a
+	# function call out of the commands the function runs, so DraStic
+	# started without the radio.
+	LD_PRELOAD="$radio${LD_PRELOAD:+:$LD_PRELOAD}"
+	export LD_PRELOAD
+	np_nds_run "$real" "$@"
 fi
 # spruce's own DSperate. Netplay's LAN fixes are upstream from v3.5.0, which
 # spruce ships, so Netplay carries no DSperate of its own. One older than
