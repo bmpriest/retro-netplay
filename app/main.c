@@ -1102,7 +1102,7 @@ static const char* engine_label(const char* e) {
 		{ "armgba-together", "armGBA" }, { "armgba-separate", "armGBA (Separate)" },
 		{ "mgba-dual", "mGBA Dual" }, { "gpsp-plus", "gpSP Plus" }, { "gpsp-link", "gpSP" },
 		{ "race-dual", "RACE" }, { "wswan-dual", "WonderSwan Dual" },
-		{ "pcsx_rearmed", "PCSX reARMed" },
+		{ "pcsx_rearmed", "PCSX reARMed" }, { "superwhizkid", "superwhizkid" },
 	};
 	for (size_t i = 0; i < sizeof(L) / sizeof(L[0]); i++) if (!strcmp(L[i].id, e)) return L[i].label;
 	return e;
@@ -1180,7 +1180,7 @@ static void build_session_core_rows(void) {
 	bool host = NS_sessionInfo(&info) && info.role == NS_ROLE_HOST;
 	add_row(ROW_HEADING, 0, "Link Play", NULL)->small = true;
 	static const char* const GB[] = { "GB", "GBC" }, *const GG[] = { "GG" }, *const NGP[] = { "NGP", "NGPC" },
-	                         *const WS[] = { "WS", "WSC" }, *const GBA[] = { "GBA" };
+	                         *const WS[] = { "WS", "WSC" }, *const GBA[] = { "GBA" }, *const GAM[] = { "GAMATE" };
 	sc_system_row("GB/GBC", GB, 2);
 	sc_system_row("GBA", GBA, 1);
 	char engine[32];
@@ -1203,6 +1203,7 @@ static void build_session_core_rows(void) {
 	sc_system_row("Game Gear", GG, 1);
 	sc_system_row("NGP/NGPC", NGP, 2);
 	sc_system_row("WS/WSC", WS, 2);
+	sc_system_row("Gamate", GAM, 1);
 	add_row(ROW_HEADING, 0, "Shared Screen", NULL)->small = true;
 	static const char* const FC[] = { "FC", "FDS" }, *const SFC[] = { "SFC" }, *const MD[] = { "MD" },
 	                         *const CD[] = { "SEGACD", "32X" }, *const MS[] = { "MS" }, *const PS[] = { "PS" };

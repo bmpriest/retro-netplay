@@ -1438,7 +1438,7 @@ static const struct { const char *id, *label; } ENGINE_LABELS[] = {
     {"gambatte-dual", "Gambatte Dual"}, {"gambatte-link", "Gambatte Link"},
     {"armgba-together", "armGBA"}, {"armgba-separate", "armGBA (Separate)"},
     {"mgba-dual", "mGBA Dual"}, {"gpsp-plus", "gpSP Plus"}, {"gpsp-link", "gpSP"}, {"race-dual", "RACE"},
-    {"wswan-dual", "WonderSwan Dual"}, {"pcsx_rearmed", "PCSX reARMed"},
+    {"wswan-dual", "WonderSwan Dual"}, {"pcsx_rearmed", "PCSX reARMed"}, {"superwhizkid", "superwhizkid"},
 };
 
 static const char *engine_label(const char *e)
@@ -1451,7 +1451,7 @@ static const char *engine_label(const char *e)
 typedef struct { const char *label; const char *systems[2]; int n; } SystemGroup;
 static const SystemGroup LINK_SYSTEMS[] = {
     {"GB/GBC", {"GB", "GBC"}, 2}, {"GBA", {"GBA"}, 1}, {"Game Gear", {"GG"}, 1},
-    {"NGP/NGPC", {"NGP", "NGPC"}, 2}, {"WS/WSC", {"WS", "WSC"}, 2},
+    {"NGP/NGPC", {"NGP", "NGPC"}, 2}, {"WS/WSC", {"WS", "WSC"}, 2}, {"Gamate", {"GAMATE"}, 1},
 };
 static const SystemGroup SHARED_SYSTEMS[] = {
     {"NES/FC", {"FC", "FDS"}, 2}, {"SNES/SFC", {"SFC"}, 1}, {"Genesis/MD", {"MD"}, 1},

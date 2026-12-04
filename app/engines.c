@@ -83,6 +83,11 @@ static const NS_Engine ENGINES[] = {
 	{ "WS",     "wswan-dual",      "mednafen_wswan",     "together", 3, false, ENG_GATE_NONE, 2 },
 	{ "WSC",    "wswan-dual",      "mednafen_wswan",     "together", 3, false, ENG_GATE_NONE, 2 },
 	{ "PS",     "pcsx_rearmed",    "pcsx_rearmed",       NULL,       1, false, ENG_GATE_NONE, 4 },
+	/* Gamate: superwhizkid (ryanmsartor), Netplay's own build on every
+	 * firmware. Its UART link cable crosses over netpacket, one Gamate per
+	 * device (the link path). A 6502 at 4.4 MHz: every tier. Its 32-bit and
+	 * 64-bit builds are not yet measured against each other. */
+	{ "GAMATE", "superwhizkid",    "superwhizkid",       "link",     1, false, ENG_GATE_NONE, 2 },
 };
 #define ROWS ((int)(sizeof(ENGINES) / sizeof(ENGINES[0])))
 

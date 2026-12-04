@@ -1094,9 +1094,10 @@ ENGINE_LABELS = {
     "gambatte-dual": "Gambatte Dual", "gambatte-link": "Gambatte Link", "armgba-together": "armGBA",
     "armgba-separate": "armGBA (Separate)", "mgba-dual": "mGBA Dual", "gpsp-plus": "gpSP Plus", "gpsp-link": "gpSP",
     "race-dual": "RACE", "wswan-dual": "WonderSwan Dual", "pcsx_rearmed": "PCSX reARMed",
+    "superwhizkid": "superwhizkid",
 }
 LINK_SYSTEMS = [("GB/GBC", ("GB", "GBC")), ("GBA", ("GBA",)), ("Game Gear", ("GG",)),
-                ("NGP/NGPC", ("NGP", "NGPC")), ("WS/WSC", ("WS", "WSC"))]
+                ("NGP/NGPC", ("NGP", "NGPC")), ("WS/WSC", ("WS", "WSC")), ("Gamate", ("GAMATE",))]
 SHARED_SYSTEMS = [("NES/FC", ("FC", "FDS")), ("SNES/SFC", ("SFC",)), ("Genesis/MD", ("MD",)),
                   ("Sega CD/32X", ("SEGACD", "32X")), ("Master System", ("MS",)), ("PlayStation", ("PS",))]
 

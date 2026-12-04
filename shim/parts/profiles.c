@@ -158,6 +158,10 @@ static const CoreProfile CORE_PROFILES[] = {
 	 * Whole name only: "race" is inside too many words. A stock RACE has no
 	 * netpacket interface and so plays alone on this path. */
 	{ .label = "RACE", .exact = "RACE", .link = 1 },
+	/* superwhizkid (Gamate): its UART link cable over netpacket, one Gamate
+	 * per device; each received bit lands at the sender's clock mapped onto
+	 * this device's. */
+	{ .label = "superwhizkid", .exact = "superwhizkid", .link = 1 },
 	/* FCEUmm (NES): its plain pad on ports 3-4 turns the Four Score on only
 	 * for the games in its own list; its "gamepad" subclass turns it on for
 	 * any game. Harmless for a two-player game (it reads 8 bits per port). */
