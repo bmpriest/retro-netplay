@@ -1,4 +1,4 @@
-# Netplay for NextUI and Spruce
+# Netplay for NextUI, Spruce, and RedOnion
 
 Multiplayer between two to four handhelds: shared-screen games, GB/GBC, GBA,
 Game Gear, Neo Geo Pocket, WonderSwan and Gamate linking, Nintendo 64 on
@@ -244,8 +244,9 @@ and harness at their recording time; changed fixtures do not rewrite old runs.
 ## Credits
 
 - Many thanks to the [NextUI](https://github.com/LoveRetro/NextUI) and [Spruce](https://github.com/spruceUI/spruceOS/) teams
-- [mohammadsyuhada](https://github.com/mohammadsyuhada/nextui-netplay), for the original implementation
-- Onion menus drawn with Miyoo-UI (Jelly-Fish-Dev, MIT), on Onion's SDL 1.2
 - [DSperate](https://github.com/beebono/DSperate), and josegonzalez's DS emulator paks
+- [Ninoh-FOX](https://github.com/ninoh-FOX) and Squirbie's [handheld-link-cores](https://github.com/Squirbie/handheld-link-cores) for specific cores/patches for better performance
+- Onion menus drawn with Miyoo-UI (Jelly-Fish-Dev, MIT), on Onion's SDL 1.2
 - Cheevos button-glyph implementation by Andrii Balakhtar (MIT; bundled license)
+- [mohammadsyuhada](https://github.com/mohammadsyuhada/nextui-netplay), for the original implementation
 - My son, who wanted to trade Pokémon with me and started all of this
