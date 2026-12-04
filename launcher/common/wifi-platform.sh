@@ -409,9 +409,13 @@ np_spruce_cli() {
 	wpa_cli ${NP_CTRL_CACHE:+-p "$NP_CTRL_CACHE"} -i "$NP_WIFI_IF" "$@" 2>/dev/null
 }
 
-# Netplay's networks in the running supplicant, by id.
+# Netplay's networks in the running supplicant, by id. FS set in BEGIN, not
+# -F'\t': Onion's 2019 BusyBox awk takes -F'\t' literally, so this found
+# nothing there - a Mini Flip leaving a session never dropped the ad hoc
+# network, and select_network had disabled its house network, so it stayed
+# off every network (2026-12-04).
 np_spruce_adhoc_ids() {
-	np_spruce_cli list_networks | awk -F'\t' 'NR > 1 && $2 ~ /^netplay-/ { print $1 }'
+	np_spruce_cli list_networks | awk 'BEGIN { FS = "\t" } NR > 1 && $2 ~ /^netplay-/ { print $1 }'
 }
 
 # np_spruce_join SSID PSK - both already checked to be [A-Za-z0-9].
@@ -443,9 +447,17 @@ np_station_state() { np_spruce_cli status | sed -n 's/^wpa_state=//p'; }
 
 # select_network disabled every other network; put them back.
 np_spruce_leave() {
-	for _id in $(np_spruce_adhoc_ids); do np_spruce_cli remove_network "$_id" >/dev/null; done
+	_removed=
+	for _id in $(np_spruce_adhoc_ids); do np_spruce_cli remove_network "$_id" >/dev/null && _removed=1; done
 	np_spruce_cli set freq_list "" >/dev/null
 	np_spruce_cli enable_network all >/dev/null
+	# Onion keeps its networks in /appconfigs/wpa_supplicant.conf
+	# (update_config=1), and its own hotspot scripts save ad hoc networks
+	# there: a Mini Flip held three old netplay- networks, one at priority 10,
+	# which a supplicant restarted from the file (the power save reload at
+	# the session's end) preferred to the house network. Save the cleaned
+	# list back. Onion only: spruce manages its own file.
+	[ -n "$_removed" ] && np_is_onion && np_spruce_cli save_config >/dev/null
 	np_spruce_cli reassociate >/dev/null
 }
 
