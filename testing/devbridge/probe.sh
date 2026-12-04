@@ -397,7 +397,9 @@ summarize_log host "$host"
 [ $solo = 0 ] && summarize_log guest "$guest"
 
 if [ "$mode" != raw ] && [ $solo = 0 ]; then
-	rom_pat=$(basename "$rom" | sed 's/\.[^.]*$//' | cut -c1-12)
+	# The game log's folder is the ROM's file name with everything but
+	# [A-Za-z0-9._-] made "_" (core-route.sh): match that, not the raw name.
+	rom_pat=$(basename "$rom" | sed 's/\.[^.]*$//; s/[^A-Za-z0-9._-]/_/g' | cut -c1-12)
 	echo "--- host check.sh ($mode) ---"
 	dsh "$host" "sh $HELPERS/check.sh '$mode' '$rom_pat' '$min_fps'" || run_rc=1
 	echo "--- guest check.sh ($mode) ---"
