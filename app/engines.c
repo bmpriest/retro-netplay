@@ -86,13 +86,15 @@ static const NS_Engine ENGINES[] = {
 	/* Gamate: superwhizkid (ryanmsartor), Netplay's own builds on every
 	 * firmware. First its paired build (Netplay's patch): both Gamates and the
 	 * cable in one core, played shared screen, each device showing its own,
-	 * with rollback; two Gamates stepped together cost about twice one, so
-	 * 64-bit devices until the smaller ones are measured. Then the link build:
-	 * its cable over netpacket, one Gamate per device (the link path), every
-	 * tier. Neither's 32-bit and 64-bit builds are yet measured against each
-	 * other. */
-	{ "GAMATE", "superwhizkid-dual", "superwhizkid_dual", "together", 3, false, ENG_GATE_NONE, 2 },
-	{ "GAMATE", "superwhizkid",    "superwhizkid",       "link",     1, false, ENG_GATE_NONE, 2 },
+	 * with rollback. Two Gamates cost ~6 ms a frame on a Brick but ~14.6 ms
+	 * on a Mini Flip (a headless Flip session ran at half speed), so 64-bit
+	 * devices only. Then the link build: its cable over netpacket, one Gamate
+	 * per device (~7 ms on the Flip), every tier. Both compute bit-identically
+	 * as armv7, AArch64 and x86-64 (3000 frames of World Cup Soccer, state
+	 * hashes equal), and a Brick and a Flip stayed in sync in a paired session
+	 * with rollback (2026-12-03). */
+	{ "GAMATE", "superwhizkid-dual", "superwhizkid_dual", "together", 3, true, ENG_GATE_NONE, 2 },
+	{ "GAMATE", "superwhizkid",    "superwhizkid",       "link",     1, true,  ENG_GATE_NONE, 2 },
 };
 #define ROWS ((int)(sizeof(ENGINES) / sizeof(ENGINES[0])))
 

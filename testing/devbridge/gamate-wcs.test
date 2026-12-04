@@ -1,0 +1,67 @@
+# World Cup Soccer (Gamate) - superwhizkid Dual, two players linked.
+#
+# The superwhizkid-dual engine runs both Gamates and the link cable between
+# them in one core, in lockstep on both devices, with rollback; the host
+# shows Gamate 1 and the guest Gamate 2. A two-player game here is a real
+# link-cable match: each Gamate runs its own copy of the game and they talk
+# over the cable.
+#
+# The game's link protocol, as found running the core on a PC (no Netplay):
+# 2 PLAYERS on both titles takes both to SELECT GAME TIME; there each player
+# presses Start twice and the kickoff follows. Two confirms on the same frame
+# deadlock the cable (both consoles go quiet and the screens freeze) - the
+# game's own tie, as on NGP - so every confirm goes one player at a time,
+# the host first.
+#
+# BIOS logo -> title -> 2 PLAYERS on both -> host, then guest, Start ->
+# SELECT GAME TIME on both -> Start twice each, alternating -> kickoff ->
+# 60 seconds of play from both -> both logs must show agreement.
+# Run with run.sh.
+
+all:WAIT_FOR devbridge 30000
+host:OPEN_GAME GAMATE "Gamate (GAMATE)/World Cup Soccer (Bit Corporation) (199X).zip"
+WAIT 3000
+guest:OPEN_GAME GAMATE "Gamate (GAMATE)/World Cup Soccer (Bit Corporation) (199X).zip"
+all:WAIT_FOR game 30000
+
+# The title, after the BIOS's GAMATE / BIT logo: it shows from about 8 s to
+# about 21 s into the game, then the game's demo match takes over. --record
+# waits each VERIFY_WAIT's whole timeout, so these stay short enough for the
+# Starts below to land inside that window (a run recorded with 15 s here
+# pressed them into the demo).
+host:VERIFY_WAIT {host_refs}/gamate-wcs-title.png 12000 threshold=4
+guest:VERIFY_WAIT {guest_refs}/gamate-wcs-title.png 500 threshold=4
+
+# The ball cursor down to PLAYERS on both, then the confirms in turn.
+host:TRM sh {helpers}/keys.sh down:0.3:0.5
+guest:TRM sh {helpers}/keys.sh down:0.3:0.5
+host:VERIFY_WAIT {host_refs}/gamate-wcs-players.png 1500 threshold=3 region=0.2,0.65,0.6,0.25
+guest:VERIFY_WAIT {guest_refs}/gamate-wcs-players.png 500 threshold=3 region=0.2,0.65,0.6,0.25
+host:TRM sh {helpers}/keys.sh start:0.3:1
+guest:TRM sh {helpers}/keys.sh start:0.3:1
+
+# SELECT GAME TIME on both: only a two-player game comes here straight from
+# the title (one player picks a team first).
+host:VERIFY_WAIT {host_refs}/gamate-wcs-time.png 6000 threshold=4
+guest:VERIFY_WAIT {guest_refs}/gamate-wcs-time.png 1000 threshold=4
+
+host:TRM sh {helpers}/keys.sh start:0.3:1
+guest:TRM sh {helpers}/keys.sh start:0.3:1
+host:TRM sh {helpers}/keys.sh start:0.3:1
+guest:TRM sh {helpers}/keys.sh start:0.3:1
+
+# The kickoff on both: the teams lined up, the clock on 45:00, waiting for
+# the kick (a deadlocked cable leaves both on SELECT GAME TIME instead).
+host:VERIFY_WAIT {host_refs}/gamate-wcs-pitch.png 6000 threshold=4
+guest:VERIFY_WAIT {guest_refs}/gamate-wcs-pitch.png 1000 threshold=4
+
+host:TRM sh {helpers}/gameplay.sh --bg 60 right right+a a b up down left right+b
+guest:TRM sh {helpers}/gameplay.sh --bg 60 left left+a a b up down right left+b
+WAIT 63000
+all:SCREEN gamate-wcs-after-play
+
+host:TRM sh {helpers}/check.sh shared World_Cup_Soccer 55
+guest:TRM sh {helpers}/check.sh shared World_Cup_Soccer 55
+
+all:TRM sh {helpers}/quit.sh minarch
+all:WAIT_FOR devbridge 30000
