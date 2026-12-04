@@ -584,16 +584,19 @@ static int draw_rows(SDL_Surface* s, int sel, int* top, int y, int footer_h) {
 		y = draw_two_col(s, &rows[i], y, i == sel);
 		last = i;
 	}
-	/* More above or below: a chevron at the right edge, top or bottom of the
-	 * list, so the player knows to scroll. */
-	int c = SCALE1(5), t = SCALE1(2), cx = s->w - SCALE1(PADDING) - c - SCALE1(1);
+	/* More above or below: a chevron at the top or bottom of the list,
+	 * centred on the column of ">"s (right-aligned at the rows' right
+	 * padding), so the player knows to scroll. */
+	int c = SCALE1(5), t = SCALE1(2);
+	int cx = s->w - SCALE1(PADDING) - SCALE1(BUTTON_PADDING) - text_w(font.large, ">") / 2;
 	if (*top > 0) {
 		int cy = first_y + c / 2;
 		segment(s, cx - c, cy + c / 2, cx, cy - c / 2, t, COLOR_GRAY);
 		segment(s, cx, cy - c / 2, cx + c, cy + c / 2, t, COLOR_GRAY);
 	}
 	if (last < row_count - 1) {
-		int cy = y - c / 2 - SCALE1(2);
+		/* On the last row's bottom edge, clear of its ">". */
+		int cy = y;
 		segment(s, cx - c, cy - c / 2, cx, cy + c / 2, t, COLOR_GRAY);
 		segment(s, cx, cy + c / 2, cx + c, cy - c / 2, t, COLOR_GRAY);
 	}
