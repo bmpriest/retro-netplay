@@ -511,7 +511,20 @@ static bool identity_matches(const NetLinkSessionIdentity* peer) {
 		shim_log("refusing peer: mode differs (peer %u, ours 1)\n", peer->mode);
 		return false;
 	}
-	adopt_peer_delay(peer->input_delay, "peer");
+	if (peer->mode & MODE_DELAY_HELD) {
+		/* Joining a game the host plays with others: their delay, as it is. */
+		if (peer->input_delay >= 1 && peer->input_delay <= 20 && (int)peer->input_delay != input_delay) {
+			shim_log("joining a game in play at input delay %u (ours was %d)\n",
+			         peer->input_delay, input_delay);
+			input_delay = (int)peer->input_delay;
+		}
+	} else if (delay_held) {
+		if ((int)peer->input_delay != input_delay)
+			shim_log("the joining device proposed input delay %u; the game in play keeps %d\n",
+			         peer->input_delay, input_delay);
+	} else {
+		adopt_peer_delay(peer->input_delay, "peer");
+	}
 	/* Rollback needs both: the same discipline on both devices, or their
 	 * states stop being comparable. Both adopt the higher delay, as for
 	 * lockstep, so the two arrive at the same number in either order. */

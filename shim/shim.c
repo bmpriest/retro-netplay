@@ -383,6 +383,14 @@ static int      input_scheduled;
 /* This build can start shared-screen rollback again after a leave
  * (NETLINK_RECOVERY_SYNC_ROLLBACK). Both must offer it. */
 #define RB_MODE_REENTER 0x400u
+/* From a host already playing with others, who will not handshake again:
+ * the delay they run, which a device joining takes as it is (see
+ * delay_held). */
+#define MODE_DELAY_HELD 0x800u
+/* Host: this connection joins a game others play on. They do not handshake
+ * again, so the delay stays theirs: no measuring it again, no adopting the
+ * newcomer's, and the newcomer is told to take it (MODE_DELAY_HELD). */
+static int delay_held;
 /* In a resync request's frame: this guest is leaving rollback, and with
  * FINAL for good (a second mismatch or a failed save, not pacing). FINAL is
  * only sent to a host that offered re-entry. */

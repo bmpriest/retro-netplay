@@ -168,6 +168,10 @@ static void netplay_handshake(void) {
 		rb_before_connection = rb_agreed && !rb_final;
 		connection_identity_sent = connection_identity_checked = 0;
 		roster_begin_connection();
+		delay_held = roster_is_host() && netplay_ever_synced &&
+		             NetLink_activeMaskBefore(generation) != 0;
+		if (delay_held)
+			shim_log("a device joins a game in play: input delay stays %d\n", input_delay);
 		connection_sync_pending = 1;
 		netplay_synced = 0;
 		recovery_failed = 0;
@@ -194,7 +198,7 @@ static void netplay_handshake(void) {
 
 	if (!connection_identity_sent && (!host_waits_identities || connection_identity_checked)) {
 		if (!NetLink_peerFeaturesKnown()) return;
-		if (!input_delay_pinned && !host_waits_identities) {
+		if (!input_delay_pinned && !host_waits_identities && !delay_held) {
 			if (!rtt_settled(&recovery_started)) return;
 			input_delay = input_delay_floor;
 			delay_changed_at.tv_sec = delay_changed_at.tv_usec = 0;
@@ -211,6 +215,7 @@ static void netplay_handshake(void) {
 				mine.mode |= RB_MODE_OFFER | RB_MODE_REENTER | (rb_canon ? RB_MODE_CANON : 0) |
 				             ((uint32_t)rb_delay << 16);
 		}
+		if (delay_held) mine.mode |= MODE_DELAY_HELD;
 		mine.input_delay = (uint32_t)input_delay;
 		mine.core_identity = core_identity();
 		mine.state_size = (uint32_t)core.serialize_size();
@@ -228,7 +233,7 @@ static void netplay_handshake(void) {
 	}
 
 	if (!connection_identity_checked) {
-		if (host_waits_identities && !input_delay_pinned && !roster.identities) {
+		if (host_waits_identities && !input_delay_pinned && !roster.identities && !delay_held) {
 			if (!NetLink_peerFeaturesKnown() || !rtt_settled(&recovery_started)) return;
 			input_delay = input_delay_floor;
 			delay_changed_at.tv_sec = delay_changed_at.tv_usec = 0;
@@ -273,7 +278,7 @@ static void netplay_handshake(void) {
 			NetLinkSessionIdentity mine;
 			memset(&mine, 0, sizeof(mine));
 			memcpy(mine.rom_sha256, rom_sha256, 32);
-			mine.mode = 1;
+			mine.mode = 1 | (delay_held ? MODE_DELAY_HELD : 0);
 			mine.input_delay = (uint32_t)input_delay;
 			mine.core_identity = core_identity();
 			mine.state_size = (uint32_t)core.serialize_size();
