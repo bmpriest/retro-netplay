@@ -25,8 +25,11 @@ held) and one with the fault at boot (resynced in 1.1 s, then in sync).
 Build for the Brick: build-platforms tg5040, make platform=unix
 CC=${CROSS_COMPILE}gcc CXX=${CROSS_COMPILE}g++ AR=${CROSS_COMPILE}ar.
 
+A resync's load takes both machines or neither: the blob's layout is
+checked before either changes, and both are put back if a part fails.
+
 diff --git a/libretro/libretro.c b/libretro/libretro.c
-index a965552..536a80e 100755
+index a965552..3eb098a 100755
 --- a/libretro/libretro.c
 +++ b/libretro/libretro.c
 @@ -732,18 +732,13 @@ static uint32_t get32le(const uint8_t *p)
@@ -110,7 +113,7 @@ index a965552..536a80e 100755
  }
  
  static bool dual_hook_link(unsigned my_slot, const uint8_t *own, size_t own_size,
-@@ -869,6 +882,60 @@ static uint32_t dual_hook_hash(unsigned slot)
+@@ -869,6 +882,87 @@ static uint32_t dual_hook_hash(unsigned slot)
     return dual_is_own(slot) ? ngpm_hash() : ngpb_ngpm_hash();
  }
  
@@ -144,10 +147,22 @@ index a965552..536a80e 100755
 +
 +/* ...and back: both machines become exactly what the blob holds. The
 + * serial lines and their bytes in flight are in each state. */
-+static bool dual_hook_load_all(const uint8_t *blob, size_t size)
++static bool dual_apply_all(const uint8_t *blob, size_t size)
 +{
 +   size_t pos = 0;
 +   unsigned s;
++   /* The layout first, before either machine changes: two parts, each after
++    * its length, and nothing after them. */
++   for (s = 0; s < 2; s++)
++   {
++      uint32_t n;
++      if (size - pos < 4 || (n = get32le(blob + pos)) > size - pos - 4)
++         return false;
++      pos += 4 + n;
++   }
++   if (pos != size)
++      return false;
++   pos = 0;
 +   for (s = 0; s < 2; s++)
 +   {
 +      uint32_t n;
@@ -165,13 +180,28 @@ index a965552..536a80e 100755
 +         return false;
 +      pos += 4 + n;
 +   }
-+   return pos == size;
++   return true;
++}
++
++/* Both machines or neither: a part that does not apply (the second machine's,
++ * or the first's after its ROM was put back) must not leave the pair half
++ * replaced. Both as they are now are kept and put back if it fails. */
++static bool dual_hook_load_all(const uint8_t *blob, size_t size)
++{
++   uint8_t *keep = NULL;
++   size_t keep_size = 0;
++   bool kept = dual_hook_save_all(&keep, &keep_size);
++   bool ok = dual_apply_all(blob, size);
++   if (!ok && kept)
++      dual_apply_all(keep, keep_size);
++   free(keep);
++   return ok;
 +}
 +
  static void dual_hook_message(const char *text, unsigned ms)
  {
     struct retro_message msg;
-@@ -920,6 +987,8 @@ static void dual_register(void)
+@@ -920,6 +1014,8 @@ static void dual_register(void)
        dual_hook_reset_all,
        dual_hook_hash,
        dual_hook_message,

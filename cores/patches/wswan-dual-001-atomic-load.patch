@@ -1,0 +1,45 @@
+Netplay: Beetle WonderSwan Dual loads a state into both machines or neither
+
+A state whose second machine (or any Mednafen section of either) is refused
+left the first already replaced. Both machines are kept as they are until
+both loaded, and put back otherwise: rollback and resyncs rely on a failed
+load changing nothing.
+
+--- a/dual/libretro_dual.c
++++ b/dual/libretro_dual.c
+@@ -1726,10 +1726,31 @@
+          dual_log(RETRO_LOG_INFO, "밖에서 온 상태 #%u (넷플레이 접속 또는 CRC 재동기)", stats.outsideLoads);
+       }
+    }
+-   if (!inner[0].unserialize(p + DUAL_HEADER_SIZE, innerSize))
+-      return false;
+-   if (!inner[1].unserialize(p + DUAL_HEADER_SIZE + innerSize, innerSize))
+-      return false;
++   /* Netplay: both machines or neither. Mednafen loads a state section by
++    * section, so a refused second half (or a section in either that does not
++    * load) must not leave the pair half replaced - rollback and resyncs rely
++    * on a failed load changing nothing. Both machines as they are now are
++    * kept until both loaded, and put back otherwise. */
++   {
++      uint8_t *keep = (uint8_t *)malloc(2 * innerSize);
++      bool ok;
++      if (!keep || !inner[0].serialize(keep, innerSize) ||
++            !inner[1].serialize(keep + innerSize, innerSize))
++      {
++         free(keep);
++         return false;
++      }
++      ok = inner[0].unserialize(p + DUAL_HEADER_SIZE, innerSize) &&
++           inner[1].unserialize(p + DUAL_HEADER_SIZE + innerSize, innerSize);
++      if (!ok)
++      {
++         inner[0].unserialize(keep, innerSize);
++         inner[1].unserialize(keep + innerSize, innerSize);
++      }
++      free(keep);
++      if (!ok)
++         return false;
++   }
+    /* 불러온 상태에 두 세이브가 다 들어 있음 */
+    p2CopyPending = false;
+    memset(hb_own_token, 0, 16);

@@ -381,11 +381,13 @@ WSWAN_DUAL_REV   := 4b01295838ea89e3f1355bbe4cb5cf98aa6108cd
 HLC_SRC          := $(CORE_SRC_ROOT)/handheld-link-cores
 HLC_REPO         := https://github.com/Squirbie/handheld-link-cores.git
 HLC_REV          := db00c5f
+# Netplay's own fixes on top of handheld-link-cores' patches.
+WSWAN_DUAL_PATCH := cores/patches/wswan-dual-001-atomic-load.patch
 WSWAN_DUAL_STAMP := $(WSWAN_DUAL_SRC)/.netplay-patched-$(WSWAN_DUAL_REV)-$(HLC_REV)
 WSWAN_DUAL_CORE  := dist/cores-experimental/aarch64/mednafen_wswan_dual_libretro.so
 WSWAN_DUAL_CORE32 := dist/cores-experimental/armv7/mednafen_wswan_dual_libretro.so
 
-$(WSWAN_DUAL_STAMP):
+$(WSWAN_DUAL_STAMP): $(WSWAN_DUAL_PATCH)
 	@rm -rf "$(WSWAN_DUAL_SRC)" "$(HLC_SRC)"
 	@mkdir -p "$(CORE_SRC_ROOT)"
 	@git clone -q "$(HLC_REPO)" "$(HLC_SRC)"
@@ -395,6 +397,7 @@ $(WSWAN_DUAL_STAMP):
 	@for p in "$(HLC_SRC)"/cores/wswan-mednafen-dual/patches/*.patch; do \
 		patch -s -d "$(WSWAN_DUAL_SRC)" -p1 < "$$p" || exit 1; \
 	done
+	@patch -s -d "$(WSWAN_DUAL_SRC)" -p1 < $(WSWAN_DUAL_PATCH)
 	@touch "$@"
 
 cores-wswan-dual: $(WSWAN_DUAL_STAMP)
@@ -1045,6 +1048,7 @@ test:
 	@./cores/tests/run.sh
 	@./cores/tests/mgbalockstep.sh
 	@./cores/tests/mgbadual.sh
+	@./cores/tests/dualstate.sh
 	@./testing/test-mgba-launch.sh
 	@./testing/test-mgba-manage.sh
 	@./testing/test-dsp-manage.sh
@@ -1215,6 +1219,12 @@ check-netplay-cores:
 	@for c in $(RACE_DUAL_CORE) $(RACE_DUAL_CORE32); do test -f $$c || { \
 		echo "missing $$c - run 'make cores-race' first"; exit 1; }; done
 	@test -f $(WSWAN_DUAL_CORE) || { echo "missing $(WSWAN_DUAL_CORE) - run 'make cores-wswan-dual' first"; exit 1; }
+	@# The compatibility set ships RACE and WonderSwan Dual as copies of these
+	@# builds (compatibility-link): a rebuild not copied in would ship the old.
+	@for c in $(RACE_DUAL_CORE) $(WSWAN_DUAL_CORE) $(RACE_DUAL_CORE32) $(WSWAN_DUAL_CORE32); do \
+		a=$$(basename $$(dirname $$c)); f=dist/compatibility/$$a/$$(basename $$c); \
+		cmp -s $$c $$f || { echo "stale $$f: not $$c - run 'make compatibility-link'"; exit 1; }; \
+	done
 	@for c in $(GPSP_PLUS_CORE) $(GPSP_PLUS_CORE32); do test -f $$c || { \
 		echo "missing $$c - run 'make cores-gpsp-plus' first"; exit 1; }; done
 	@for c in $(SUPERWHIZKID_CORE) $(SUPERWHIZKID_CORE32) $(SUPERWHIZKID_DUAL_CORE) $(SUPERWHIZKID_DUAL_CORE32); do test -f $$c || { \

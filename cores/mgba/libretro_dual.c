@@ -753,9 +753,30 @@ bool retro_dual_unserialize(const void* data, size_t size) {
 	    a > size - sizeof(header) || b != size - sizeof(header) - a) {
 		return false;
 	}
+	/* Both consoles or neither: a second half mGBA refuses must not leave the
+	 * first already replaced (rollback and resyncs rely on a failed load
+	 * changing nothing). Each console as it is now, kept until both loaded. */
+	size_t sa = 0, sb = 0;
+	struct VFile* keep[NCONSOLES] = { NULL, NULL };
+	keep[0] = save_one_vf(&consoles[0], &sa);
+	keep[1] = keep[0] ? save_one_vf(&consoles[1], &sb) : NULL;
+	if (!keep[0] || !keep[1]) {
+		if (keep[0]) keep[0]->close(keep[0]);
+		return false;
+	}
 	const uint8_t* in = (const uint8_t*) data + sizeof(header);
-	return load_one(&consoles[0], in, a) &&
-	       load_one(&consoles[1], in + a, b);
+	bool ok = load_one(&consoles[0], in, a) && load_one(&consoles[1], in + a, b);
+	if (!ok) {
+		unsigned i;
+		for (i = 0; i < NCONSOLES; ++i) {
+			if (keep[i]->seek(keep[i], 0, SEEK_SET) >= 0) {
+				mCoreLoadStateNamed(consoles[i].core, keep[i], SAVESTATE_SAVEDATA | SAVESTATE_RTC);
+			}
+		}
+	}
+	keep[0]->close(keep[0]);
+	keep[1]->close(keep[1]);
+	return ok;
 }
 
 size_t retro_serialize_size(void) {
