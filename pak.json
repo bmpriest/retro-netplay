@@ -1,12 +1,13 @@
 {
   "name": "Netplay",
-  "version": "v1.3.0",
+  "version": "v1.3.1",
   "type": "TOOL",
   "description": "Multiplayer for two to four handhelds: shared-screen, linked-console and DS local wireless play over LAN, and two-player internet play (beta).",
   "author": "bmpriest",
   "repo_url": "https://github.com/bmpriest/retro-netplay",
   "release_filename": "NextUI-Netplay-Complete.zip",
   "changelog": {
+    "v1.3.1": "Fixes: every platform on the same mGBA build; the paired cores (Gamate, mGBA, WonderSwan, Neo Geo Pocket resync) load a state into both consoles or neither.",
     "v1.3.0": "Three and four players on LAN and ad hoc, with spectators. New link systems: Neo Geo Pocket, WonderSwan and Gamate; gpSP Plus for GBA; Nintendo 64 on 64-bit spruce devices. Onion/RedOnion app for the Miyoo Mini Plus and Mini Flip. A system no core can share plays offline instead of out of step.",
     "v1.2.0": "Internet play (beta): host a room, share its number and passkey. Rollback (experimental) for less input lag in shared-screen games. Input delay follows the Wi-Fi during play.",
     "v1.1.0": "Added initial usb cable support. Best support for TrimUI Bricks. Also added explicit Game Gear Link support via GearSystem.",

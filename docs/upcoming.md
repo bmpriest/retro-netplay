@@ -34,6 +34,16 @@ pull request with `App/Netplay` from the Spruce zip, as Cheevos does.
   aside 2026-12-04.
 - **Internet rooms past two players.**
 - **DS on the A30 and Mini family** is untested.
+- **Gambatte Dual's state round trip** (found 2026-12-04 by
+  `cores/tests/dualstate.c` on a Brick): a load followed by a save already
+  differs (byte 417 of Tetris's state), and 90 frames replayed from a loaded
+  state end with different game memory than the run that saved it - though
+  two replays agree with each other. Rollback sessions on two Bricks showed
+  no desyncs; whether the difference reaches a session is not known yet. Its
+  load is atomic (both consoles restored on a failure), but a game that
+  fails to load in the second console leaves the first loaded.
+- **TGB Dual** loads any state of the right size without checking it, and
+  replays differ outside the game's memory. It is ranked below Gambatte.
 
 ### USB-C cable
 
