@@ -1219,9 +1219,15 @@ check-netplay-cores:
 		echo "missing $$c - run 'make cores-gpsp-plus' first"; exit 1; }; done
 	@for c in $(SUPERWHIZKID_CORE) $(SUPERWHIZKID_CORE32) $(SUPERWHIZKID_DUAL_CORE) $(SUPERWHIZKID_DUAL_CORE32); do test -f $$c || { \
 		echo "missing $$c - run 'make cores-superwhizkid' first"; exit 1; }; done
-	@for p in $(MGBA_PLATFORMS); do \
-		test -f dist/cores/$$p/mgba_libretro.so || { echo "missing mGBA core $$p"; exit 1; }; \
-		test -f dist/cores-experimental/$$p/mgba_dual_libretro.so || { echo "missing mGBA dual core $$p"; exit 1; }; \
+	@# Every platform's mGBA and mGBA Dual on the pin: a release build once
+	@# mixed three mGBA builds, so a Brick and a Smart Pro S ran different
+	@# mGBA Dual in one session.
+	@m=$$(echo $(MGBA_REV) | cut -c1-9); for p in $(MGBA_PLATFORMS); do \
+		for f in dist/cores/$$p/mgba_libretro.so dist/cores-experimental/$$p/mgba_dual_libretro.so; do \
+			test -f $$f || { echo "missing mGBA core $$f"; exit 1; }; \
+			strings -n 6 $$f 2>/dev/null | grep -q -- "-$$m" || { \
+				echo "stale mGBA core $$f: want $$m, has '$$(strings -n 4 $$f | grep -m1 '^0\.1[0-9]')' - run 'make cores-mgba cores-mgba-dual'"; exit 1; }; \
+		done; \
 	done
 
 # Varnish's overlay alone, without its ffmpeg: recording is Varnish's own
