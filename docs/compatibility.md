@@ -51,7 +51,7 @@ peer's first frame, at most a heartbeat later even from v1.1.0).
 | v1.0.0 | 18 | none (legacy) |
 | v1.1.0 | 18 | none (legacy) |
 | v1.2.0 | 18 | `NPF_DELAY_SWITCH`, `NPF_UDP_REDUNDANCY8`, `NPF_RTT_DATAGRAM`, `NPF_ROLLBACK` |
-| next (unreleased) | 18 | v1.2.0's, and `NPF_ANALOG`, `NPF_BIG_PACKETS` |
+| v1.3.0 | 18 | v1.2.0's, and `NPF_ANALOG`, `NPF_BIG_PACKETS`, `NPF_MULTIPEER` |
 
 | Bit | Feature | What a legacy peer would do without the gate |
 |---|---|---|
@@ -93,11 +93,13 @@ the same way.
 ## Tests
 
 - `shim/test/compat.sh` builds the shim of each release in `COMPAT_RELEASES`
-  (v1.1.0 by default) from its git tag and plays it against this build in both
-  roles, with rollback asked for and a link that turns fast mid-game: the
-  current side must see a legacy build, offer no rollback, never switch the
-  delay, keep its datagrams to 3 entries, and stay in sync. Removing the
-  redundancy gate makes it fail (the old build asked for ~80 inputs again).
+  (v1.1.0 and v1.2.0 by default) from its git tag and plays it against this
+  build in both roles, with rollback asked for and a link that turns fast
+  mid-game. Against v1.1.0 the current side must see a legacy build, offer no
+  rollback and never switch the delay; against v1.2.0, which has feature bits,
+  it must read them, and rollback runs on both. Every pair must stay in sync
+  and the old build must get its inputs by datagram. Removing the redundancy
+  gate makes it fail (the old build asked for ~80 inputs again).
 - `NETLINK_TEST_FEATURES=legacy` makes a shim send no features, and hex bits
   make it announce fewer (`shim/test/adapt.sh` uses it for a legacy guest).
 - `shim/test/analog.sh`: with `NPF_ANALOG` on both sides each core sees both

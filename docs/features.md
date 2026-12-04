@@ -20,7 +20,11 @@ Status words:
 
 Both devices run the same game, and both see one console: inputs are exchanged
 every frame and both emulators advance in lockstep. Systems: NES, SNES, Genesis
-and its relatives, Master System, Game Gear, PlayStation. Two players.
+and its relatives, Master System, Game Gear, PlayStation, and Nintendo 64 on
+64-bit spruce devices (ParaLLEl N64, analog sticks synced; Mario Kart 64's
+two-player race at 56 fps on two Bricks). Up to four players: a game seats as
+many as its console's adapter allows (Super Multitap, PlayStation multitap,
+Team Player and EA 4 Way Play per game), and the other devices watch.
 
 - The two devices need the same ROM content (file names may differ) and a core
   that computes identically on both. When the installed cores differ, both load
@@ -32,18 +36,31 @@ and its relatives, Master System, Game Gear, PlayStation. Two players.
 - Either device can quit and relaunch the game; it rejoins the running session.
 - Host reset resets both. A guest reset is refused.
 
-Measured: 59-60 fps on NES, SNES and PlayStation, over ad hoc and house WiFi.
+Measured: 59-60 fps on NES, SNES and PlayStation, over ad hoc and house WiFi;
+Super Bomberman 2 with four players (two Bricks, a Mini Flip and an RG35XXH) at
+58-59 fps.
+
+A system with no core every device can run (PlayStation between a 32-bit and a
+64-bit device: the two PCSX builds compute differently) shows **Offline** under
+the session's cores, and its games start without Netplay rather than desync.
 
 ### Link cable (Stable)
 
 Each device runs its own game, and the core's emulated link cable or wireless
-adapter is carried over the network. Two players.
+adapter is carried over the network. Two players, GBA up to four.
 
 - **Game Boy / Game Boy Color** (Gambatte): Game Link. Linked games may differ:
   Red with Blue, Seasons with Ages.
-- **Game Boy Advance** (gpSP): the Wireless Adapter, plus gpSP's special cases
-  for Pokémon generation III and Advance Wars 1 and 2. Other GBA multiplayer
-  games are not reached by gpSP; see instanced mGBA below.
+- **Game Boy Advance** (gpSP Plus, Netplay's build of Ninoh-FOX's): every
+  player's GBA on each device over the cable link, or the Wireless Adapter for
+  the games that use one. Its armv7 and AArch64 builds play each other. Plain
+  gpSP (the Wireless Adapter, Pokémon generation III, Advance Wars 1 and 2) is
+  left for a peer from before gpSP Plus.
+- **Neo Geo Pocket / Color** (RACE Dual, Netplay's build): both consoles on
+  each device, the buttons over the network; SNK vs. Capcom's link fight.
+  Not between a 32-bit and a 64-bit device: their builds drift apart.
+- **Gamate** (superwhizkid, Netplay's build): the link cable for the devices
+  that cannot run both Gamates (below).
 - **armGBA** (spruce's GBA core): Netplay picks its Link Mode for the
   session, Together where both devices can run it (the A30 and up), Separate
   on the Mini family. **Separate** links one console per device over the
@@ -68,6 +85,11 @@ uses it whenever both devices can (see [engine-matrix.md](engine-matrix.md)).
 - **Gearsystem**: Game Gear Gear-to-Gear, on every device (Netplay's own
   3.9.25 build). Each device shows its own Game Gear; OutRun's VERSUS HUMAN
   races at 60 fps over ad hoc.
+- **WonderSwan Dual** (Beetle WonderSwan, handheld-link-cores' dual build):
+  WonderSwan and WonderSwan Color, every device, across word sizes (a Brick
+  and a Mini Flip held step at ~57 fps).
+- **superwhizkid Dual**: Gamate, 64-bit devices, with rollback; World Cup
+  Soccer's two-player match at 60 fps on two Bricks.
 
 Both devices need both games, because no ROM crosses the network. If either
 device lacks one, the game restarts on the ordinary link path.
@@ -86,7 +108,12 @@ not covered.
   LAN protocol.
 
 Mario Kart DS races at 54-58 fps over ad hoc and around 30 fps through a house
-access point. Asphalt: Urban GT 2 also races. DS wants ad hoc.
+access point; three consoles (two Bricks and a Mini Flip, DraStic) race at
+46-51 fps. Asphalt: Urban GT 2 also races. DS wants ad hoc. Each DraStic
+console gets its own wireless MAC, which three-console groups need.
+
+On spruce, Configuration > Cores > NDS picks the emulator sessions run when
+both are installed; until a player picks one, spruce's own choice decides.
 
 ## Connecting
 
@@ -96,8 +123,11 @@ access point. Asphalt: Urban GT 2 also races. DS wants ad hoc.
 - **Ad hoc** (Stable on Brick-class hosts): the host creates its own
   `netplay-XXXX` network and the guest joins it. Network quality and performance depend on the radio and topology;
   a nearby ad hoc host is not necessarily faster than a house access point. Hosts that can run an access point
-  alongside their station keep their house connection; **Ad Hoc Network
-  Switch** instead leaves it, for a quieter channel. Devices without an
+  alongside their station keep their house connection, held to the ad hoc
+  network's channel for the session so a roam cannot pull the network away;
+  **Ad Hoc Network Switch** instead leaves it, for a quieter channel (on
+  spruce the station is kept connected-but-idle, so spruce's own Wi-Fi
+  handling after each game does not bring it back). Devices without an
   AP-capable radio cannot host ad hoc (the option is hidden), but can join.
 
 - **USB-C cable** (Experimental): **Host over USB cable** / **Join over USB
@@ -125,6 +155,14 @@ which matters most for DS. On H700 devices the driver must be reloaded to
 change it, which drops WiFi briefly and lasts until reboot.
 
 ## Sessions
+
+### Three and four players (Experimental)
+
+Up to three guests join one host over house Wi-Fi or ad hoc; internet rooms
+stay two-player. Every player is listed on each device, P1 the host. A device
+that joins during a game, or whose game seats fewer players, spectates if it
+has the same game and core open; a different game is refused. A spectator
+never pauses the players, and a guest that leaves frees its place.
 
 ### A session outlives the app
 
@@ -183,9 +221,10 @@ session ends. See [analysis/core-options.md](analysis/core-options.md).
 ## Cores
 
 - **Session cores** (Experimental): Netplay picks one core per system for each
-  session from what both devices have, by device tier (64-bit, A30, Mini
+  session from what every device has, by device tier (64-bit, A30, Mini
   family), and loads it in place of the firmware's choice. Players don't pick
-  cores. The full table is [engine-matrix.md](engine-matrix.md); peers on
+  cores. On NextUI a system counts only with an emulator pak for it installed
+  (its ROM folder); Cores says where to get a missing one. The full table is [engine-matrix.md](engine-matrix.md); peers on
   builds before v1.0.0 keep each device's own core.
 - **Engine pins** (testing only, decided 2026-11-18): `ctl engine SYS ENGINE`
   on the host runs that engine for a system in the sessions it arms,
@@ -244,7 +283,12 @@ Spruce has a native PyUI front end, a combined core list and session-aware
 RetroArch/DS wrappers, on the devices above plus the Miyoo Mini family and
 spruce's dArkMoss devices. Its device coverage and validation limits are in
 [analysis/spruce-parity.md](analysis/spruce-parity.md). NextUI-only features are
-the quick menu, status icon, GameSwitcher shortcut and Ad Hoc Network Switch.
+the quick menu, status icon and GameSwitcher shortcut.
+
+Onion / RedOnion (Experimental) has a Miyoo-UI front end for the Miyoo Mini
+Plus and Mini Flip, with ad hoc hosting and joining, internet rooms and the
+3-4 player session screen; its sessions run Netplay's armv7 compatibility
+cores.
 
 Hybrid Network Traffic defaults on for LinkPlay (UDP inputs/hashes, reliable
 TCP state/control/link traffic and input retransmission). Off selects TCP-only

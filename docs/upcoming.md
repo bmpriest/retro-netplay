@@ -7,20 +7,12 @@ partly done along the way.
 
 ## Next
 
-### Core edition and downloads
+### One pak
 
-Releases ship `NextUI-Netplay-Complete.zip` (also the Pak Store download) and
-`Spruce-Netplay-Complete.zip`, with compatibility cores bundled for offline
-use. NDS.pak is no longer bundled; NextUI users install it from the Pak Store.
-See [release.md](release.md) for the layouts and supported targets.
-
-A smaller edition that downloads compatibility cores from a version-pinned
-release is still planned. Neither the in-app downloader nor the manifest
-tooling exists yet. Downloads need verified TLS (the Brick has no CA
-certificates), a pinned URL/size/hash manifest, atomic staging and recovery
-from interrupted installs. A store update unzips over the pak without deleting
-anything, so the downloader must check and replace cores a Complete install
-left behind. `pak.json`'s `release_filename` can change between releases.
+Releases ship one pak per firmware with its compatibility cores bundled
+(`NextUI-Netplay-Complete.zip`, also the Pak Store download, and
+`Spruce-Netplay-Complete.zip`). Decided 2026-12-04: no smaller "Core" edition
+and no in-app core downloader. See [release.md](release.md).
 
 ### Release automation
 
@@ -28,10 +20,20 @@ For 1.1.0: a workflow that, on a published (non-pre-release) GitHub release,
 checks the tag matches `pak.json` and `SOURCE_COMMIT`, then opens a spruceOS
 pull request with `App/Netplay` from the Spruce zip, as Cheevos does.
 
-### Spruce 32-bit gaps
+### Open for after v1.3.0
 
-No ARMv7 compatibility-core set or 32-bit DSperate ships for spruce yet, and DS
-on the A30 and Mini family is untested.
+- **Mini Flip off the network after a session**: the Flip drops off every
+  network when a session ends or the host's ad hoc network restarts.
+- **NextUI DS invitations**: DSP.pak and NDS.pak start their emulators
+  without MinArch, so a DS game on NextUI sends no invitation, and a spruce
+  host's DS invitation finds no `Roms/NDS` on NextUI. Set aside 2026-12-04.
+- **armN64 1.5 on Vulkan**: faster than ParaLLEl N64 (55-58 fps) but repeats
+  one desync at frame 300 that the resync fixes; not offered until that is
+  understood.
+- **Invitations without Varnish on NextUI** and **Vulkan on TrimUI**: set
+  aside 2026-12-04.
+- **Internet rooms past two players.**
+- **DS on the A30 and Mini family** is untested.
 
 ### USB-C cable
 
@@ -124,13 +126,10 @@ because a Pokémon trade needs two trainers.
 1. **Swappable controller ports**: a negotiated emulated port per device,
    independent of host/guest, changed at a frame barrier on both devices.
    Small, and the prerequisite for the rest.
-2. **Three or more players** in shared screen: a host-side peer table, stable
-   client IDs, the host relaying each frame's full input set, per-guest hashes
-   and recovery, and identical multitap options everywhere. Until then extra
-   guests are refused with `BUSY`. GB link stays two-player; GBA RFU could carry
-   more once NetLink routes libretro client IDs.
-3. **Drop-in seats**: a player leaves and rejoins (or is replaced) without
-   ending the host's game, with an explicit policy for the empty seat.
+2. Three and four players shipped in v1.3.0 (shared screen with the
+   consoles' adapters, GBA links, spectators; see [features.md](features.md)).
+   Left: **drop-in seats**, a player replaced mid-game rather than spectating
+   until the next one, with an explicit policy for the empty seat.
 
 ### In-game status and controls
 
@@ -174,8 +173,10 @@ a game that cached card state.
 ## Systems and cores
 
 - **PlayStation across architectures**: same-architecture play works (with
-  `drc_thread` off, which the shim forces); A30 to AArch64 is not established,
-  and the A30's deployed core predates its own pin.
+  `drc_thread` off, which the shim forces). A 32-bit PCSX against a 64-bit
+  one desyncs from frame 0, so such a session plays PS offline (v1.3.0).
+  SwanStation's builds agree across word sizes but are too heavy for the
+  Miyoo Mini family.
 - **A30 SNES margins**: 2.1x realtime headless on an ordinary ROM; SuperFX and
   SA-1 games are untested.
 - **Limited Extras coverage**: 32X, Sega CD, SG-1000, SMS, Game Gear and FDS.

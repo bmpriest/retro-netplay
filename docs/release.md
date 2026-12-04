@@ -21,11 +21,13 @@ headless engine behind PyUI (`app/spruce/engine.c`) and links only libc, so no
 NextUI runtime, SDL or stub libraries are packaged. It uses
 Spruce's installed RetroArch and DS emulators rather than installing NextUI
 paks. Its target device matrix is in [spruce-parity.md](analysis/spruce-parity.md).
-No ROMs are packaged. Neither edition downloads compatibility cores in-app.
+No ROMs are packaged, and nothing is downloaded in-app: each firmware gets one
+pak with its compatibility cores bundled (decided 2026-12-04; there is no
+separate Core edition).
 
 The old `Netplay.pak.zip` remains an intermediate base package, and
-`compatibility-cores.zip` remains a standalone compatibility pack. They are
-not the planned downloadable Core edition.
+`compatibility-cores.zip` remains a standalone compatibility pack, for builds
+and tests.
 
 ## Build
 
