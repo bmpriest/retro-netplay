@@ -2021,7 +2021,7 @@ static bool write_engines_file(const char* path) {
 	char line[700];
 	while (fgets(line, sizeof(line), in)) {
 		if (!strncmp(line, "engine.", 7) || !strncmp(line, "engine_core.", 12) ||
-		    !strncmp(line, "engine_hint.", 12)) continue;
+		    !strncmp(line, "engine_hint.", 12) || !strncmp(line, "engine_none.", 12)) continue;
 		if (decided && (!strncmp(line, "instanced_gambatte=", 19) ||
 		                !strncmp(line, "instanced_mgba=", 15))) continue;
 		fputs(line, out);
@@ -2030,9 +2030,14 @@ static bool write_engines_file(const char* path) {
 	for (int s = 0; decided && s < NS_engineSystemCount(); s++) {
 		const char* sys = NS_engineSystemAt(s);
 		const NS_Engine* e = chosen_engine(sys);
-		if (!e) continue;
 		char core[512];
-		if (!engine_local_core(e, core, sizeof(core), NULL)) continue;
+		if (!e || !engine_local_core(e, core, sizeof(core), NULL)) {
+			/* No engine every device can run (PS between a Brick and a Mini
+			 * Flip: pcsx differs between word sizes). Each device's own core
+			 * would only desync, so the launchers play it offline. */
+			fprintf(out, "engine_none.%s=1\n", sys);
+			continue;
+		}
 		fprintf(out, "engine.%s=%s\nengine_core.%s=%s\n", sys, e->name, sys, core);
 		if (!strcmp(e->name, "gambatte-dual")) gambatte_dual = true;
 		if (!strcmp(e->name, "mgba-dual")) mgba_dual = true;
@@ -5368,10 +5373,9 @@ static bool spruce_stack_up(void) {
 	 * before taking the ad hoc network out of it. */
 	int pids[4];
 	if (!station_supplicants(pids, 4)) {
-		ns_log("no station supplicant (the ad hoc switch stopped it): spruce brings WiFi up\n");
-		char cmd[600];
-		snprintf(cmd, sizeof(cmd), "sh '%s/spruce/scripts/network/wifi.sh' apply --wait >/dev/null 2>&1", ns_sd);
-		system(cmd);
+		/* spruce's wifi.sh, or Onion's own supplicant (Onion has no wifi.sh). */
+		ns_log("no station supplicant: the firmware's WiFi comes up first\n");
+		if (wifi_plat("station-start") != 0) ns_log("could not start the firmware's WiFi\n");
 	}
 	wifi_plat("spruce-leave");
 	int renew_at = -1;
@@ -5677,12 +5681,6 @@ void NS_switchGuardTick(void) {
 	if (!host_owes_reconnect() || !NS_isArmed()) return;
 	NS_SessionInfo info;
 	if (!NS_sessionInfo(&info) || info.role != NS_ROLE_HOST || !info.network[0]) return;
-	int pids[4], n = station_supplicants(pids, 4), stopped = 0;
-	for (int i = 0; i < n; i++) if (kill(pids[i], SIGTERM) == 0) stopped++;
-	if (!stopped) return;
-	wifi_plat("dhcp-stop");
-	/* The interface itself only where the AP is elsewhere (a Brick's wlan1);
-	 * a one-radio device may serve the AP on wlan0. */
 	char apif[32] = "";
 	FILE* f = fopen(AP_IFACE, "r");
 	if (f) { if (fgets(apif, sizeof(apif), f)) apif[strcspn(apif, "\r\n")] = '\0'; fclose(f); }
@@ -5691,9 +5689,27 @@ void NS_switchGuardTick(void) {
 		while (fgets(l, sizeof(l), f)) if (sscanf(l, "interface=%31s", apif) == 1) break;
 		fclose(f);
 	}
-	if (strcmp(apif, "wlan0"))
-		system("ip addr flush dev wlan0 2>/dev/null; ip route flush dev wlan0 2>/dev/null; ip link set wlan0 down 2>/dev/null");
-	ns_log("ad hoc switch: the firmware brought the station back (%d supplicant%s); down again "
+	if (strcmp(apif, "wlan0")) {
+		/* The AP elsewhere (a Brick's wlan1): spruce's supplicant stays,
+		 * disconnected. Something reconnected it: idle it again. */
+		char state[32] = "";
+		wifi_plat_out(state, sizeof(state), "station-state");
+		if (!state[0] || !strcmp(state, "DISCONNECTED") || !strcmp(state, "INACTIVE") ||
+		    !strcmp(state, "INTERFACE_DISABLED"))
+			return;
+		wifi_plat("station-idle");
+		wifi_plat("dhcp-stop");
+		system("ip addr flush dev wlan0 2>/dev/null; ip route flush dev wlan0 2>/dev/null");
+		ns_log("ad hoc switch: the station was %s again; idle again while this device hosts\n", state);
+		return;
+	}
+	/* A one-radio device serves the AP on wlan0 with a supplicant of its
+	 * own: the station's has to go. */
+	int pids[4], n = station_supplicants(pids, 4), stopped = 0;
+	for (int i = 0; i < n; i++) if (kill(pids[i], SIGTERM) == 0) stopped++;
+	if (!stopped) return;
+	wifi_plat("dhcp-stop");
+	ns_log("ad hoc switch: the firmware brought the station back (%d supplicant%s); stopped again "
 	       "while this device hosts\n", stopped, stopped == 1 ? "" : "s");
 #endif
 }
@@ -5842,7 +5858,25 @@ bool NS_hotspotStart(const char* ssid, const char* psk, char* err, int errlen) {
 	 * same wifi_restore record, so a crash or reboot mid-session still has a
 	 * way back. */
 	if (switch_station) {
+#ifdef NETPLAY_SPRUCE
+		if (strcmp(apif, "wlan0")) {
+			/* The AP on its own interface (a Brick's wlan1): spruce's
+			 * supplicant stays, disconnected, so spruce's wifi.sh apply after
+			 * each game finds it running and leaves it be (a killed one it
+			 * restarts, and that reconnected). spruce_stack_up reassociates
+			 * it at the end, the same way a guest's comes back. */
+			char path[512];
+			snprintf(path, sizeof(path), "%s/wifi_restore", ns_state);
+			FILE* w = fopen(path, "w");
+			if (w) { fprintf(w, "spruce\n"); fclose(w); }
+			wifi_plat("station-idle");
+			wifi_plat("dhcp-stop");
+			system("ip addr flush dev wlan0 2>/dev/null; ip route flush dev wlan0 2>/dev/null");
+		} else
+			wifi_client_stack_down();
+#else
 		wifi_client_stack_down();
+#endif
 		host_switched = true;
 	}
 
@@ -5903,6 +5937,17 @@ bool NS_hotspotStart(const char* ssid, const char* psk, char* err, int errlen) {
 		return false;
 	}
 	ns_log("AP up on %s as %s, serving %s\n", apif, ssid, NS_HOTSPOT_HOST_IP);
+
+	/* Following the station: pin it to this channel for the session, so a
+	 * roam or a scan cannot pull the shared radio - and the network with it -
+	 * elsewhere. NS_hotspotStop lifts it. */
+	if (!switch_station && station_channel() == ch) {
+		int freq = ch == 14 ? 2484 : 2407 + 5 * ch;
+		if (wifi_plat("station-pin %d", freq) == 0) {
+			system("touch /tmp/netplay_station_pinned");
+			ns_log("station held to %d MHz while hosting\n", freq);
+		}
+	}
 
 	snprintf(ns_ap_if, sizeof(ns_ap_if), "%s", apif);
 	hotspot_running = true;
@@ -6050,6 +6095,11 @@ bool NS_hotspotJoin(const char* ssid, const char* psk, char* err, int errlen) {
 void NS_hotspotStop(void) {
 	announce_ssid[0] = '\0';
 	announce_psk[0]  = '\0';
+	if (file_exists("/tmp/netplay_station_pinned")) {
+		wifi_plat("station-unpin");
+		remove("/tmp/netplay_station_pinned");
+		ns_log("station free to roam again\n");
+	}
 	/* Recover the AP interface before stopping its owner. A reopened app has no
 	 * process-local ns_ap_if, but still must return the interface to managed
 	 * mode when ending a broker-owned session. */

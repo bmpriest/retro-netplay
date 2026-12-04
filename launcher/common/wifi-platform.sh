@@ -425,9 +425,26 @@ np_spruce_join() {
 	np_spruce_cli select_network "$_id" | grep -q OK
 }
 
+# The station's supplicant while this device hosts an ad hoc network on the
+# same radio (any firmware: np_spruce_cli is the plain wpa_cli on wlan0).
+#
+# np_station_pin FREQ: scans and roams held to the ad hoc network's frequency,
+# so the station can no longer pull the shared radio - and the network with
+# it - to another channel. If the router itself moves, the station loses it
+# and the session keeps its channel. np_station_pin "" lifts the hold.
+np_station_pin() { np_spruce_cli set freq_list "${1:-}" | grep -q OK; }
+
+# np_station_idle: the station supplicant kept running but disconnected - no
+# scans, no reconnects - until a reassociate. Killing it instead only made
+# spruce start a fresh one at its next wifi.sh apply (after every game), which
+# reconnected; spruce leaves a running supplicant with its own config alone.
+np_station_idle() { np_spruce_cli disconnect | grep -q OK; }
+np_station_state() { np_spruce_cli status | sed -n 's/^wpa_state=//p'; }
+
 # select_network disabled every other network; put them back.
 np_spruce_leave() {
 	for _id in $(np_spruce_adhoc_ids); do np_spruce_cli remove_network "$_id" >/dev/null; done
+	np_spruce_cli set freq_list "" >/dev/null
 	np_spruce_cli enable_network all >/dev/null
 	np_spruce_cli reassociate >/dev/null
 }
@@ -683,6 +700,25 @@ np_onion_8188_load() {  # np_onion_8188_load [module parameters...]
 	np_has_ip
 }
 
+# The station back when no supplicant runs at all: spruce's own wifi.sh, or on
+# Onion (which has none) Onion's supplicant and DHCP client as its boot starts
+# them, without libpadsp (see np_onion_8188_load). Before this, an Onion guest
+# whose supplicant had gone ran spruce's missing wifi.sh and stayed off every
+# network.
+np_station_start() {
+	if np_is_onion; then
+		[ -x "$NP_ONION_SUPPLICANT" ] || { echo "[netplay-wifi] no $NP_ONION_SUPPLICANT" >&2; return 1; }
+		ifconfig "$NP_WIFI_IF" up 2>/dev/null
+		(unset LD_PRELOAD; exec "$NP_ONION_SUPPLICANT" -B -D nl80211 -i"$NP_WIFI_IF" -c "$NP_ONION_WPA_CONF") >/dev/null 2>&1
+		pidof udhcpc >/dev/null 2>&1 ||
+			(unset LD_PRELOAD; exec udhcpc -i "$NP_WIFI_IF" -s /etc/init.d/udhcpc.script) >/dev/null 2>&1 &
+		return 0
+	fi
+	_w=$(np_spruce_wifi_script)
+	[ -n "$_w" ] || return 1
+	sh "$_w" apply --wait >/dev/null 2>&1
+}
+
 np_onion_8188_reload() {  # np_onion_8188_reload on|off
 	case "$1" in
 	on)  set -- rtw_power_mgnt=2 rtw_ips_mode=1 ;;
@@ -841,6 +877,11 @@ wifi-platform.sh)
 	spruce-join)    np_spruce_join "${2:-}" "${3:-}" ;;
 	spruce-leave)   np_spruce_leave ;;
 	spruce-renew)   np_spruce_renew ;;
+	station-pin)    np_station_pin "${2:-}" ;;
+	station-unpin)  np_station_pin "" ;;
+	station-idle)   np_station_idle ;;
+	station-state)  np_station_state ;;
+	station-start)  np_station_start ;;
 	"")             : ;;
 	*)              echo "usage: wifi-platform.sh <assoc|has-ip|dhcp-start|...>" >&2; exit 2 ;;
 	esac

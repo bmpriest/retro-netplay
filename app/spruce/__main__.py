@@ -846,8 +846,9 @@ def settings() -> None:
 
 CORE_GROUPS = (
     ("GB", "GB/GBC"), ("GBA", "GBA"), ("GG", "Game Gear"), ("NDS", "NDS"),
+    ("NGP", "Neo Geo Pocket"), ("WS", "WonderSwan"), ("GAMATE", "Gamate"),
     ("FC", "NES / FC"), ("SFC", "SNES / SFC"), ("MD", "Genesis / MegaDrive"),
-    ("SEGACD", "SegaCD / 32X"), ("SMS", "Master System"), ("PS", "PS"),
+    ("SEGACD", "SegaCD / 32X"), ("SMS", "Master System"), ("PS", "PS"), ("N64", "Nintendo 64"),
 )
 CORE_HEADINGS = frozenset(("link", "shared"))
 
@@ -1133,9 +1134,15 @@ def view_cores() -> None:
         headings = set()
 
         def system_rows(label: str, systems: tuple[str, ...]) -> None:
-            engines = [status.get(f"engine.{s}", "") for s in systems]
+            # "-": no core every device can run, so its games play offline.
+            engines = ["-" if status.get(f"engine_none.{s}") == "1" else status.get(f"engine.{s}", "")
+                       for s in systems]
             pairs = [(label, engines[0])] if len(set(engines)) == 1 else list(zip(systems, engines))
             for name, engine in pairs:
+                if engine == "-":
+                    rows.append((f"sys:{name}", name, "No core every device can run: games play offline.",
+                                 "Offline"))
+                    continue
                 rows.append((f"sys:{name}", name, "Every device in this session runs this core." if engine
                              else "No core in common: each device plays with its own.",
                              ENGINE_LABELS.get(engine, engine) if engine else "Own core"))

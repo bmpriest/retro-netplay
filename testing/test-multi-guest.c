@@ -124,6 +124,14 @@ int main(void) {
 	snprintf(cmd, sizeof(cmd), "mkdir -p %s/host %s/guest1 %s/guest2 %s/guest3 %s/guest4",
 	         root, root, root, root, root);
 	assert(system(cmd) == 0);
+	/* An emulator pak for every system: NextUI offers a system only with
+	 * its pak installed (NS_systemPakInstalled). */
+	snprintf(ns_sd, sizeof(ns_sd), "%s/sd", root);
+	for (int s = 0; s < NS_engineSystemCount(); s++) {
+		snprintf(cmd, sizeof(cmd), "mkdir -p %s/Emus/%s/%s.pak && touch %s/Emus/%s/%s.pak/launch.sh",
+		         ns_sd, ns_platform, NS_engineSystemAt(s), ns_sd, ns_platform, NS_engineSystemAt(s));
+		assert(system(cmd) == 0);
+	}
 	snprintf(ns_state, sizeof(ns_state), "%s/host", root);
 	snprintf(ns_pak, sizeof(ns_pak), "%s/pakh", root);
 	char pak[300];

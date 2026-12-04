@@ -129,6 +129,8 @@ if [ ! -f "$SHIM" ]; then
 fi
 
 . "$NP/launcher/core-route.sh"
+# No core every device in the session can run for this system: offline.
+np_engine_offline "$1" && exec "$REAL_MINARCH" "$CORE" "$@"
 # The session's agreed core for this system, when it differs from the pak's;
 # the shim keeps the pak's core filename.
 np_route_core "$CORE" "$(np_engine_core "$1")"

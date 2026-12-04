@@ -1114,22 +1114,27 @@ static const char* engine_label(const char* e) {
 }
 
 /* engine.<SYS>= from the session, or "" (each device runs its own core). */
+/* The session's engine for a system: its name, "-" when no core every device
+ * can run (engine_none: its games play offline), "" when nothing was agreed
+ * (a peer from before engines: each device's own core). */
 static void session_engine(const char* sys, char* out, size_t cap) {
-	char path[512], line[160], want[32];
+	char path[512], line[160], want[32], none[40];
 	out[0] = '\0';
 	snprintf(path, sizeof(path), "%s/session", NS_statePath());
 	snprintf(want, sizeof(want), "engine.%s=", sys);
+	snprintf(none, sizeof(none), "engine_none.%s=1", sys);
 	FILE* f = fopen(path, "r");
-	while (f && fgets(line, sizeof(line), f))
-		if (!strncmp(line, want, strlen(want))) {
-			line[strcspn(line, "\r\n")] = '\0';
-			snprintf(out, cap, "%s", line + strlen(want));
-		}
+	while (f && fgets(line, sizeof(line), f)) {
+		line[strcspn(line, "\r\n")] = '\0';
+		if (!strncmp(line, want, strlen(want))) snprintf(out, cap, "%s", line + strlen(want));
+		else if (!strcmp(line, none)) snprintf(out, cap, "-");
+	}
 	if (f) fclose(f);
 }
 
 static const char* const SC_HINT_CORE = "Every device in this session runs this core.";
 static const char* const SC_HINT_OWN = "No core in common: each device plays with its own.";
+static const char* const SC_HINT_OFFLINE = "No core every device can run: games play offline.";
 
 static void sc_system_row(const char* label, const char* const* systems, int n) {
 	char first[32], e[32];
@@ -1141,9 +1146,11 @@ static void sc_system_row(const char* label, const char* const* systems, int n) 
 	}
 	for (int i = 0; i < (same ? 1 : n); i++) {
 		session_engine(systems[i], e, sizeof(e));
-		Row* r = add_row(ROW_VALUE, 0, same ? label : systems[i], e[0] ? SC_HINT_CORE : SC_HINT_OWN);
-		snprintf(r->value, sizeof(r->value), "%s", e[0] ? engine_label(e) : "Own core");
-		r->dim = !e[0];
+		bool offline = !strcmp(e, "-");
+		Row* r = add_row(ROW_VALUE, 0, same ? label : systems[i],
+		                 offline ? SC_HINT_OFFLINE : e[0] ? SC_HINT_CORE : SC_HINT_OWN);
+		snprintf(r->value, sizeof(r->value), "%s", offline ? "Offline" : e[0] ? engine_label(e) : "Own core");
+		r->dim = offline || !e[0];
 		r->small = true;   /* one line per system: more of them on a 480-line screen */
 	}
 }

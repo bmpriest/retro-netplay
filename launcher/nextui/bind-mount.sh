@@ -128,6 +128,7 @@ do_up() {
 	fi
 
 	mkdir -p "$(dirname "$MANIFEST")"
+	mount_clear_stale "$SYS_EMUS"
 	_n=0
 	_owned=0
 	_fail=0

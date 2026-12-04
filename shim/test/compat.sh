@@ -1,6 +1,6 @@
 #!/bin/sh
 # This build against a released one: the real shim of each release in
-# COMPAT_RELEASES (v1.1.0 by default), built from its git tag, paired with the
+# COMPAT_RELEASES (v1.1.0 and v1.2.0 by default), built from its git tag, paired with the
 # current shim in both roles over a loopback shaped by netem. Every feature
 # the old build lacks (shim/netplay_features.h) must stay off, and the session
 # must play in sync anyway.
@@ -10,9 +10,11 @@
 #
 # Each pair: rollback asked for on both sides, and a link that starts slow
 # (150 ms each way) and turns fast (10 ms) 8 s in - the case where the
-# current build would offer rollback and change its delay. Checks: the current
-# side sees a legacy build, offers no rollback, never switches the delay,
-# and both stay in sync with no resync after the first.
+# current build would offer rollback and change its delay. Against a legacy
+# release (no feature bits: v1.1.0) the current side must see a legacy build,
+# offer no rollback and never switch the delay; against one with feature bits
+# (v1.2.0) it must read them and rollback runs on both. Every pair must stay
+# in sync with no resync after the first.
 #
 # Skipped where unshare or netem is unavailable, or a tag is missing.
 
@@ -23,7 +25,7 @@ ROOT=$(cd ../.. && pwd)
 CC="${CC:-cc}"
 FRAMES="${FRAMES:-3000}"
 FRAME_MS="${FRAME_MS:-5}"
-RELEASES="${COMPAT_RELEASES:-v1.1.0}"
+RELEASES="${COMPAT_RELEASES:-v1.1.0 v1.2.0}"
 OUT=$(mktemp -d)
 PORT=${PORT:-$((45000 + ($$ % 15000)))}
 cleanup() {
@@ -87,6 +89,10 @@ for rel in $RELEASES; do
 		continue
 	fi
 	OLD="$src/bin/native/netplay_shim.so"
+	# Feature bits arrived after v1.1.0; a release that has them is no
+	# legacy peer, and what it supports may run.
+	featured=0
+	grep -q NPF_ROLLBACK "$src/shim/netplay_features.h" 2>/dev/null && featured=1
 
 	for order in new-host old-host; do
 		label="$rel-$order"
@@ -96,12 +102,21 @@ for rel in $RELEASES; do
 		checks=$(grep -c 'in sync at frame' "$OUT/$label-client.log")
 		resyncs=$(grep -c 'authoritative resync [2-9]' "$OUT/$label-host.log")
 		requests=$(grep -c 'requested missing input' "$O")
-		grep -q 'peer features 00000000, a legacy build' "$N"
-		say $? "$rel, current $new: it sees a legacy build"
-		! grep -q 'rollback on from frame' "$N" "$O" && grep -q 'rollback not offered: the peer' "$N"
-		say $? "$rel, current $new: no rollback offered, none run"
-		! grep -q 'input delay [0-9]* -> [0-9]* at frame\|proposed input delay' "$N"
-		say $? "$rel, current $new: the delay never switched"
+		if [ "$featured" = 1 ]; then
+			# A release with feature bits (v1.2.0 on): the current build
+			# reads them, and rollback, asked for on both sides, runs.
+			grep 'peer features' "$N" | grep -qv 'a legacy build'
+			say $? "$rel, current $new: it sees the release's features"
+			grep -q 'rollback on from frame' "$N" && grep -q 'rollback on from frame' "$O"
+			say $? "$rel, current $new: rollback runs on both"
+		else
+			grep -q 'peer features 00000000, a legacy build' "$N"
+			say $? "$rel, current $new: it sees a legacy build"
+			! grep -q 'rollback on from frame' "$N" "$O" && grep -q 'rollback not offered: the peer' "$N"
+			say $? "$rel, current $new: no rollback offered, none run"
+			! grep -q 'input delay [0-9]* -> [0-9]* at frame\|proposed input delay' "$N"
+			say $? "$rel, current $new: the delay never switched"
+		fi
 		! grep -q DESYNC "$N" "$O" && [ "$resyncs" -eq 0 ] && [ "$checks" -ge 3 ]
 		say $? "$rel, current $new: in sync ($checks checks, $resyncs resyncs after the first)"
 		[ "$requests" -lt 30 ]

@@ -84,6 +84,7 @@ do_sync() {
 do_up() {
 	command -v mount >/dev/null 2>&1 || { log "no mount available"; return 1; }
 
+	mount_clear_stale "$SD_EMUS"
 	_n=0
 	_owned=0
 	_fail=0

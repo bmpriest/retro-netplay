@@ -133,8 +133,29 @@ mount_stage_pak() {
 	mount_fingerprint "$_source" > "$_staged/.source-fingerprint"
 }
 
+# Mounts over ROOT's paks whose source directory has been deleted: left by a
+# Netplay folder that was replaced while its hooks were up. Each such pak
+# looks empty - no launch.sh, so nothing marks it as ours - and hid its
+# emulator until a reboot, while arming refused it as another tool's mount
+# (2026-12-04, RG35XXH). mountinfo marks such a mount's root "//deleted".
+# Matched on ROOT's last two components, because mountinfo holds the resolved
+# path (/mnt/sdcard) where NextUI's variables say /mnt/SDCARD. Nothing else
+# leaves a mount over a deleted directory there, so they are lifted.
+mount_clear_stale() {
+	[ -r "$MOUNTINFO_FILE" ] || return 0
+	_tail="$(basename "$(dirname "$1")")/$(basename "$1")"
+	awk -v tail="/$_tail/" '$4 ~ /\/\/deleted$/ && index($5, tail) && $5 ~ /\.pak$/ { print $5 }' \
+		"$MOUNTINFO_FILE" 2>/dev/null |
+	while IFS= read -r _target; do
+		_target=$(printf '%b' "$(printf '%s' "$_target" | sed 's/\\\([0-7][0-7][0-7]\)/\\0\1/g')")
+		umount -l "$_target" 2>/dev/null &&
+			log "lifted a stale mount over $(basename "$_target" .pak) (its source was deleted)"
+	done
+}
+
 mount_down_owned() {
 	_root="$1"
+	mount_clear_stale "$_root"
 	_count=0
 	for _target in "$_root"/*.pak; do
 		[ -d "$_target" ] || continue

@@ -880,12 +880,16 @@ static const CoreGroup CORE_GROUPS[] = {
     {"GBA", "GBA"},
     {"GG", "Game Gear"},
     {"NDS", "NDS"},
+    {"NGP", "Neo Geo Pocket"},
+    {"WS", "WonderSwan"},
+    {"GAMATE", "Gamate"},
     {"FC", "NES / FC"},
     {"SFC", "SNES / SFC"},
     {"MD", "Genesis / MegaDrive"},
     {"SEGACD", "SegaCD / 32X"},
     {"SMS", "Master System"},
     {"PS", "PS"},
+    {"N64", "Nintendo 64"},
 };
 #define CORE_GROUP_COUNT ((int)(sizeof CORE_GROUPS / sizeof *CORE_GROUPS))
 
@@ -1420,22 +1424,35 @@ static bool guest_needs_sync(const char *st)
 
 enum { CORES_GBA_MODE = 900, CORES_SYSTEM = 1000 };
 
+/* A system's session engine: its name, "-" when no core every device can
+ * run (engine_none: its games play offline), "" when nothing was agreed. */
+static const char *system_engine(const char *st, const char *sys, char *out, size_t cap)
+{
+    char key[40], none[8];
+    snprintf(key, sizeof key, "engine_none.%s", sys);
+    if (!strcmp(field(st, key, none, sizeof none), "1")) {
+        snprintf(out, cap, "-");
+        return out;
+    }
+    snprintf(key, sizeof key, "engine.%s", sys);
+    return field(st, key, out, cap);
+}
+
 static void add_system_rows(List *list, const char *st, const SystemGroup *g, int *next_id)
 {
-    char first[32], e[32], key[32];
-    snprintf(key, sizeof key, "engine.%s", g->systems[0]);
-    field(st, key, first, sizeof first);
+    char first[32], e[32];
+    system_engine(st, g->systems[0], first, sizeof first);
     bool same = true;
-    for (int i = 1; i < g->n; i++) {
-        snprintf(key, sizeof key, "engine.%s", g->systems[i]);
-        if (strcmp(field(st, key, e, sizeof e), first)) same = false;
-    }
+    for (int i = 1; i < g->n; i++)
+        if (strcmp(system_engine(st, g->systems[i], e, sizeof e), first)) same = false;
     for (int i = 0; i < (same ? 1 : g->n); i++) {
-        snprintf(key, sizeof key, "engine.%s", g->systems[i]);
-        field(st, key, e, sizeof e);
-        list_add(list, (*next_id)++, same ? g->label : g->systems[i], e[0] ? engine_label(e) : "Own core",
-                 e[0] ? "Every device in this session runs this core."
-                      : "No core in common: each device plays with its own.");
+        system_engine(st, g->systems[i], e, sizeof e);
+        bool offline = !strcmp(e, "-");
+        list_add(list, (*next_id)++, same ? g->label : g->systems[i],
+                 offline ? "Offline" : e[0] ? engine_label(e) : "Own core",
+                 offline ? "No core every device can run: games play offline."
+                 : e[0] ? "Every device in this session runs this core."
+                        : "No core in common: each device plays with its own.");
     }
 }
 

@@ -29,11 +29,11 @@ typedef struct {
 #define SHIPPED ",gpsp-plus,superwhizkid,superwhizkid-dual"
 
 static const Profile PROFILES[] = {
-	/* Netplay's own link cores: gearsystem-link and race-dual for every word
-	 * size, wswan-dual for 64-bit devices. */
+	/* Netplay's own link cores: gearsystem-link, race-dual and wswan-dual for
+	 * every word size. */
 	{ "spruce 64-bit",          3, "64+32", SPRUCE_CORES SHIPPED ",gearsystem-link,race-dual,wswan-dual,parallel_n64", "" },
-	{ "spruce A30",             2, "32",    SPRUCE_CORES SHIPPED ",gearsystem-link,race-dual", "" },
-	{ "spruce Mini",            1, "32",    SPRUCE_CORES SHIPPED ",gearsystem-link,race-dual", "" },
+	{ "spruce A30",             2, "32",    SPRUCE_CORES SHIPPED ",gearsystem-link,race-dual,wswan-dual", "" },
+	{ "spruce Mini",            1, "32",    SPRUCE_CORES SHIPPED ",gearsystem-link,race-dual,wswan-dual", "" },
 	{ "NextUI 64-bit",          3, "64",    NEXTUI_CORES SHIPPED ",gearsystem-link,race-dual,wswan-dual", "mgba-dual" },
 	{ "NextUI 64-bit + mGBA",   3, "64",    NEXTUI_CORES SHIPPED ",gearsystem-link,race-dual,wswan-dual,mgba-dual", "" },
 	/* NextUI with the armGBA pak (the RG35XXH on the rig). */
@@ -228,20 +228,21 @@ int main(int argc, char** argv) {
 	expect("spruce 64-bit", "spruce A30", "PS", "pcsx_rearmed", "");
 
 	/* Neo Geo Pocket: RACE's dual link everywhere, except where a 32-bit
-	 * build would face a 64-bit one (not measured yet). WonderSwan: the
-	 * dual core on 64-bit pairs only. */
+	 * build would face a 64-bit one (they do not keep step). WonderSwan: the
+	 * dual core everywhere, across word sizes too. */
 	expect("spruce 64-bit", "spruce 64-bit", "NGPC", "race-dual", "");
 	expect("spruce 64-bit", "spruce A30", "NGP", "race-dual", "");
 	expect("spruce Mini", "spruce A30", "NGPC", "race-dual", "");
 	expect("NextUI 64-bit", "spruce A30", "NGPC", "-", "");
 	expect("spruce 64-bit", "NextUI 64-bit", "WSC", "wswan-dual", "");
 	expect("NextUI 64-bit", "NextUI 64-bit", "WS", "wswan-dual", "");
-	expect("spruce 64-bit", "spruce A30", "WSC", "-", "");
+	expect("spruce 64-bit", "spruce A30", "WSC", "wswan-dual", "");
+	expect("NextUI 64-bit", "RedOnion Flip", "WSC", "wswan-dual", "");
 
 	printf("== three and four devices\n");
 	/* Everyone must have it; the slowest tier and any 32-bit device narrow it. */
 	expect_n("spruce 64-bit,NextUI 64-bit,spruce 64-bit", "WSC", "wswan-dual", "");
-	expect_n("spruce 64-bit,NextUI 64-bit,spruce A30", "WSC", "-", "");
+	expect_n("spruce 64-bit,NextUI 64-bit,spruce A30", "WSC", "wswan-dual", "");
 	/* NextUI 64-bit cannot drop to 32-bit: with an A30 the session is mixed,
 	 * and RACE's two word sizes are not measured against each other yet. */
 	expect_n("spruce 64-bit,NextUI 64-bit,spruce A30", "NGPC", "-", "");

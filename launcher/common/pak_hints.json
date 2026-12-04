@@ -140,6 +140,12 @@
       "ready": "Link cable between two Gamates.",
       "unavailable": "Both Gamates on one device need a 64-bit device.",
       "present": "Netplay's Gamate core is missing from this install."
+    },
+    "N64": {
+      "ready": "Shared screen, analog sticks synced. 64-bit devices only.",
+      "unavailable": "Needs a 64-bit device: too slow here.",
+      "present": "Netplay plays N64 with ParaLLEl N64, which this device lacks.",
+      "nopak": "Netplay plays N64 on spruce's 64-bit devices."
     }
   },
   "gambatte": {

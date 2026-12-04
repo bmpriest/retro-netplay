@@ -73,15 +73,19 @@ static const NS_Engine ENGINES[] = {
 	{ "GBA",    "gpsp-link",       "gpsp",               "link",     1, true,  ENG_GATE_GPSP_GAMES, 4 },
 	/* Neo Geo Pocket: Netplay's RACE dual link (Ninoh-FOX's, with Netplay's
 	 * resync): both consoles on each device, buttons over netpacket. Light
-	 * enough for every tier; its 32-bit and 64-bit builds are not yet
-	 * measured against each other. No fallback: a stock core links nothing. */
+	 * enough for every tier. Its 32-bit and 64-bit builds do not keep step
+	 * (a Brick against a Mini Flip, 2026-12-03: out of sync 2 s in, and the
+	 * resync then hangs the armv7 side). No fallback: a stock core links
+	 * nothing. */
 	{ "NGP",    "race-dual",       "race",               "link",     1, false, ENG_GATE_NONE, 2 },
 	{ "NGPC",   "race-dual",       "race",               "link",     1, false, ENG_GATE_NONE, 2 },
 	/* WonderSwan: Beetle WonderSwan Dual (handheld-link-cores), both consoles
 	 * and the cable in one core, played shared screen; two WonderSwans cost
-	 * ~6.6 ms a frame on a Brick, so 64-bit devices only. */
-	{ "WS",     "wswan-dual",      "mednafen_wswan",     "together", 3, false, ENG_GATE_NONE, 2 },
-	{ "WSC",    "wswan-dual",      "mednafen_wswan",     "together", 3, false, ENG_GATE_NONE, 2 },
+	 * ~6.6 ms a frame on a Brick. Every tier, and across word sizes: a Brick
+	 * against a Mini Flip (armv7) held step, 0 desyncs at ~57 fps, the Flip
+	 * setting the pace (2026-12-03). */
+	{ "WS",     "wswan-dual",      "mednafen_wswan",     "together", 1, true,  ENG_GATE_NONE, 2 },
+	{ "WSC",    "wswan-dual",      "mednafen_wswan",     "together", 1, true,  ENG_GATE_NONE, 2 },
 	{ "PS",     "pcsx_rearmed",    "pcsx_rearmed",       NULL,       1, false, ENG_GATE_NONE, 4 },
 	/* Nintendo 64: ParaLLEl N64, the firmware's own (spruce ships it in its
 	 * 64-bit cores), shared screen with the analog sticks synced. In step

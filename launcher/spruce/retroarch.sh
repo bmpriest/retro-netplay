@@ -78,6 +78,8 @@ fi
 # what loads behind it changes.
 SPRUCE_CORE="$CORE"
 . "$NP/launcher/core-route.sh"
+# No core every device in the session can run for this system: offline.
+np_engine_offline "$ROM" && PLATFORM="$SPRUCE_PLATFORM" exec "$REAL_RA" "$@"
 ENGINE_CORE=$(np_engine_core "$ROM")
 if [ -n "$ENGINE_CORE" ] && [ "$ENGINE_CORE" != "$CORE" ]; then
 	echo "[netplay] session core $(basename "$ENGINE_CORE" _libretro.so) in place of $(basename "$CORE" _libretro.so)" >&2

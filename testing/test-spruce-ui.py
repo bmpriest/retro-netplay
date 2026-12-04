@@ -112,7 +112,8 @@ class MenuTests(unittest.TestCase):
         ))
         rows, actions = ui.core_rows(output)
         self.assertEqual([row[0] for row in rows],
-                         ['link', 'GB', 'GBA', 'GG', 'NDS', 'shared', 'FC', 'SFC', 'MD', 'SEGACD', 'SMS', 'PS'])
+                         ['link', 'GB', 'GBA', 'GG', 'NDS', 'NGP', 'WS', 'GAMATE',
+                          'shared', 'FC', 'SFC', 'MD', 'SEGACD', 'SMS', 'PS', 'N64'])
         self.assertFalse(any('/' in row[0] for row in rows))
         rows, actions = ui.core_rows(output, {'GB', 'GG', 'NDS', 'SFC'})
         entries = {row[0]: row for row in rows}
@@ -312,6 +313,6 @@ class WhatsNew(unittest.TestCase):
     def test_the_paks_pages(self):
         import json
         pages=json.loads((Path(__file__).resolve().parents[1]/'launcher/common/pak_onboarding.json').read_text())['pages']
-        self.assertEqual((len(ui.onboarding_pages(pages,False,'')),len(ui.onboarding_pages(pages,True,'1'))),(10,4))
+        self.assertEqual((len(ui.onboarding_pages(pages,False,'')),len(ui.onboarding_pages(pages,True,'1'))),(12,7))
 
 if __name__=='__main__':unittest.main()

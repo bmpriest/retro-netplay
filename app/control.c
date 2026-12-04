@@ -47,6 +47,7 @@ const CoreGroup CORE_GROUPS[] = {
 	{ "NGP", "Neo Geo Pocket" }, { "WS", "WonderSwan" }, { "GAMATE", "Gamate" },
 	{ "FC", "NES / FC" }, { "SFC", "SNES / SFC" }, { "MD", "Genesis / MegaDrive" },
 	{ "SEGACD", "SegaCD / 32X" }, { "SMS", "Master System" }, { "PS", "PS" },
+	{ "N64", "Nintendo 64" },
 };
 
 const CoreDef CORE_DEFS[] = {
@@ -94,6 +95,7 @@ const CoreDef CORE_DEFS[] = {
 	{ "WS", "WonderSwan Dual", "wswan-dual", CK_ENGINE, GROUP_WS },
 	{ "GAMATE", "superwhizkid Dual", "superwhizkid-dual", CK_ENGINE, GROUP_GAMATE },
 	{ "GAMATE", "superwhizkid", "superwhizkid", CK_ENGINE, GROUP_GAMATE },
+	{ "N64", "ParaLLEl N64", "parallel_n64", CK_ENGINE, GROUP_N64 },
 };
 const int core_def_count = (int)(sizeof(CORE_DEFS) / sizeof(CORE_DEFS[0]));
 
@@ -132,6 +134,7 @@ static bool group_has_pak(int group) {
 		[GROUP_NGP] = { "NGP", "NGPC" }, [GROUP_WS] = { "WS", "WSC" }, [GROUP_GAMATE] = { "GAMATE" },
 		[GROUP_NES] = { "FC", "FDS" }, [GROUP_SNES] = { "SFC" }, [GROUP_MD] = { "MD" },
 		[GROUP_CD32] = { "SEGACD", "32X" }, [GROUP_SMS] = { "MS" }, [GROUP_PS] = { "PS" },
+		[GROUP_N64] = { "N64" },
 	};
 	if (group == GROUP_NDS) return true;   /* DSP.pak and NDS.pak are Netplay's to manage */
 	for (int i = 0; i < 3 && SYSTEMS[group][i]; i++)
@@ -588,7 +591,8 @@ static void ctl_print_status(void) {
 		if (!strncmp(line, "inet_room=", 10) || !strncmp(line, "inet_passkey=", 13)) printf("%s\n", line);
 		/* The cores the session agreed on (View Cores), and the link
 		 * options it agreed (option.gba_link_port: the GBA link). */
-		else if (!strncmp(line, "engine.", 7) || !strncmp(line, "option.gba_link_port=", 21) ||
+		else if (!strncmp(line, "engine.", 7) || !strncmp(line, "engine_none.", 12) ||
+		         !strncmp(line, "option.gba_link_port=", 21) ||
 		         !strncmp(line, "option.armgba_link_port=", 24)) printf("%s\n", line);
 	}
 	if (f) fclose(f);
