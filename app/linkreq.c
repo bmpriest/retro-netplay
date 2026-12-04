@@ -47,3 +47,9 @@ bool SL_request(const char* state_dir, const char* request, char* reply, size_t 
 	close(s);
 	return ok;
 }
+
+/* A program that holds no link (the quick menu, the cable daemon) is never
+ * connected through one; sessionlink.c's definition replaces this wherever
+ * the link is linked in. Without it, netsetup.c's session-end wait left the
+ * cable daemon unlinkable. */
+__attribute__((weak)) bool SL_isConnected(void) { return false; }
