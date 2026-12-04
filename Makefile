@@ -1006,6 +1006,7 @@ test:
 	@./shim/test/pipe.sh
 	@./shim/test/session-link.sh
 	@./shim/test/multipeer.sh
+	@./shim/test/multipeer-edge.sh
 	@./shim/test/analog.sh
 	@./shim/test/inet.sh
 	@./shim/test/turn.sh
