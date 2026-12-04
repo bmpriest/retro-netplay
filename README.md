@@ -132,9 +132,10 @@ Spruce has one **Cores** list, grouped by system, with the same checks. It
 covers spruce's 64-bit and 32-bit RetroArch; a 64-bit device playing a 32-bit
 one runs 32-bit RetroArch and cores for the session, so both run the same
 build. Outside a session spruce's own emulator choices apply. DS local
-wireless covers DraStic and DSperate; in a session on a 64-bit device Netplay
-runs its own DSperate build, which links where spruce's 3.4 and older do not. DS on
-the A30 and Mini family is untested.
+wireless covers DraStic and spruce's DSperate (v3.5.0 or later; an older one
+plays offline). With both installed, **Cores > NDS** picks the one sessions
+run: highlight the other and press A (USE). Until then spruce's own choice
+decides. DS on the A30 and Mini family is untested.
 
 For DS, start the same game and use its local wireless menu to create and join
 a group. DraStic and DSperate use the same radio protocol, so either can play

@@ -272,6 +272,10 @@ typedef struct {
 	bool        rollback;      /* experimental, host decides: shared-screen play predicts and replays (shim) */
 	bool        dsperate;      /* DSP.pak installed by this pak for DS local wireless */
 	bool        drastic;       /* local wireless added to the user's NDS.pak (DraStic) */
+	/* spruce: the DS emulator a session runs - "" for spruce's own choice,
+	 * else "drastic" or "dsperate" (launcher/spruce/nds-shadow.sh reads it
+	 * from the settings file at each launch). */
+	char        ds_core[16];
 	NS_IconMode status_icon;    /* Varnish.pak overlay icon: dim, half lit hosting, lit connected */
 	bool        quick_menu;     /* START in NextUI's menus opens a Varnish-drawn menu */
 	/* The quick menu's button combination as evdev key codes ("314,315"), and

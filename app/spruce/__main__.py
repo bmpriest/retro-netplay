@@ -143,10 +143,14 @@ def enter() -> None:
             return original(bottom_bar_text, render_bottom_bar_icons_and_images, **more)
         original(bottom_bar_text=None, render_bottom_bar_icons_and_images=False, **more)
         left = FOOTER_CONTEXT() if FOOTER_CONTEXT else footer.hints(HINT)
+        # A context may lay out both sides itself: (left, right).
+        right = None
+        if isinstance(left, tuple):
+            left, right = left
         footer.X_LABEL = "LEAVE" if session_role() == "client" else "END SESSION"
         # An invitation's X is Browse, not End session.
         footer.render(left, session_active() and HINT != "PLEASE WAIT" and not PROMPTING,
-                      HINT if not left else "")
+                      HINT if not left else "", right=right)
 
     bar.render_bottom_bar = bottom_bar
 
@@ -887,7 +891,9 @@ def core_rows(output: str, expanded: set[str] | None = None):
             key = f"{tag}/{core}"
             mark = "✓" if state in ("ready", "dual", "paired", "instanced") else "○"
             rows.append((key, name, "", mark + ("  >" if more else "")))
-            actions[key] = "SELECT" if more else None
+            # DS: the player picks the emulator sessions run (ds_core); the
+            # one that is not the default can be made it.
+            actions[key] = "USE" if (tag, state) == ("NDS", "available") else "SELECT" if more else None
     return rows, actions
 
 
@@ -1017,6 +1023,14 @@ def cores() -> None:
                 expanded.remove(tag)
             else:
                 expanded.add(tag)
+            continue
+        if actions.get(selected_key) == "USE" and pressed == "A":
+            try:
+                control("set", "ds_core", engine)
+                output = working("Cores", "Checking cores", lambda: control("cores"))
+                CORE_RESULTS["all"] = (True, output)
+            except RuntimeError as error:
+                message("Cores", str(error))
             continue
         if "/" in selected_key:
             label = next(row[1] for row in rows if row[0] == selected_key)
@@ -1263,8 +1277,10 @@ def session_screen() -> bool:
                 except Exception:
                     wifi_icon = None
             host = status.get("role") == "host"
-            FOOTER_CONTEXT = lambda: [(Button.B, "EXIT"), (Button.SELECT, "CORES"),
-                                      (Button.X, "END SESSION" if host else "LEAVE"), (Button.A, "CONFIGURATION")]
+            # A opens Configuration, which the screen shows selected; the
+            # footer keeps to Exit and End session, with Cores on the right.
+            FOOTER_CONTEXT = lambda: ([(Button.B, "EXIT"), (Button.X, "END SESSION" if host else "LEAVE")],
+                                      [(Button.SELECT, "CORES")])
             left, right = session_lines(status)
             width = int(Device.get_device().screen_width())
             height = int(Device.get_device().screen_height())

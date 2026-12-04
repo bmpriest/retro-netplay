@@ -22,6 +22,55 @@ bin=$NETPLAY_NDS_BIN
 real=/tmp/netplay/nds/$bin
 [ -x "$real" ] || exit 127
 [ -f "$NETPLAY_STATE/session" ] || exec "$real" "$@"
+# The player's DS emulator for sessions (Configuration > Cores, ds_core in
+# Netplay's settings), when spruce launched the other one. spruce already set
+# up for the emulator it chose, so this runs spruce's own launch function for
+# the other (run_dsperate, run_drastic), which ends in its binary - this
+# launcher again, under the right name. What the first emulator's setup put
+# under Emu/NDS in the library paths and preload is taken back out first:
+# DraStic's libraries and preloads are not DSperate's. Once only.
+np_ds_switch() {
+	[ -z "${NETPLAY_DS_SWITCHED:-}" ] || return 0
+	want=$(sed -n 's/^ds_core=//p' "$NETPLAY_STATE/settings" 2>/dev/null | head -n 1)
+	case "$want:$bin" in
+		dsperate:drastic|dsperate:drastic64) [ -x /tmp/netplay/nds/dsperate ] || return 0 ;;
+		drastic:dsperate) [ -x /tmp/netplay/nds/drastic ] || return 0 ;;
+		*) return 0 ;;
+	esac
+	[ -n "${EMU_DIR:-}" ] && [ -n "${ROM_FILE:-}" ] && [ -f /mnt/SDCARD/spruce/scripts/emu/lib/"$want"_functions.sh ] || return 0
+	np_strip() {
+		_out= _ifs=$IFS; IFS=:
+		for _p in $1; do case "$_p" in ''|"$EMU_DIR"/*) ;; *) _out=${_out:+$_out:}$_p ;; esac; done
+		IFS=$_ifs; printf '%s' "$_out"
+	}
+	LD_LIBRARY_PATH=$(np_strip "${LD_LIBRARY_PATH:-}")
+	LD_PRELOAD=$(np_strip "${LD_PRELOAD:-}")
+	[ -n "$LD_PRELOAD" ] || unset LD_PRELOAD
+	unset SDL_AUDIODRIVER SDL_GAMECONTROLLERCONFIG DS_ROTATE NETPLAY_NDS_BIN NETPLAY_SHADOW_CURRENT
+	NETPLAY_DS_SWITCHED=1
+	export LD_LIBRARY_PATH NETPLAY_DS_SWITCHED
+	. /mnt/SDCARD/spruce/scripts/helperFunctions.sh
+	. /mnt/SDCARD/spruce/scripts/emu/lib/general_functions.sh
+	if [ "$want" = dsperate ]; then
+		CORE=DSperate
+	else
+		# This device's first DraStic build in spruce's Emulator menu.
+		section=
+		for name in $(platform_names); do
+			jq -e ".menuOptions.Emulator_$name" "$EMU_JSON_PATH" >/dev/null 2>&1 && { section=Emulator_$name; break; }
+		done
+		[ -n "$section" ] || section=$(emu_option_key_for_device)
+		CORE=$(jq -r --arg k "$section" '.menuOptions[$k].options[]? | select(startswith("DraStic"))' \
+			"$EMU_JSON_PATH" 2>/dev/null | head -n 1)
+		[ -n "$CORE" ] || CORE=DraStic-original
+	fi
+	export CORE
+	echo "[netplay] session DS emulator: $want ($CORE), not spruce's $bin" >&2
+	. /mnt/SDCARD/spruce/scripts/emu/lib/"$want"_functions.sh
+	run_"$want"
+	exit $?
+}
+np_ds_switch
 SPRUCE_PLATFORM=$PLATFORM
 PLATFORM=$(np_spruce_platform "$SPRUCE_PLATFORM") || exec "$real" "$@"
 NETPLAY_SESSION=$NETPLAY_STATE/session

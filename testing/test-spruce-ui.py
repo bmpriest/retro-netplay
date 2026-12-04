@@ -274,6 +274,43 @@ class MenuTests(unittest.TestCase):
         for first,second in zip(drawn,drawn[1:]):self.assertLessEqual(first[1]+first[2],second[1]-26)
         self.assertLessEqual(drawn[-1][1]+drawn[-1][2],640-12*len('000/0000'))
 
+    def test_ds_default_offers_use_on_the_other_emulator(self):
+        output = "\n".join((
+            "core_engine\tNDS\tdsperate\tDSperate\tready\t0",
+            "core_engine\tNDS\tdrastic\tDraStic\tavailable\t0",
+        ))
+        rows, actions = ui.core_rows(output, {'NDS'})
+        entries = {row[0]: row for row in rows}
+        self.assertEqual(entries['NDS/dsperate'][3], '✓')
+        self.assertEqual(entries['NDS/drastic'][3], '○')
+        self.assertIsNone(actions['NDS/dsperate'])
+        self.assertEqual(actions['NDS/drastic'], 'USE')
+
+    def test_session_footer_end_session_left_cores_right(self):
+        drawn=[]
+        class Font(Enum):
+            DESCRIPTIVE_LIST_TITLE=16
+            DESCRIPTIVE_LIST_DESCRIPTION=12
+        display=types.SimpleNamespace(
+            bottom_bar=types.SimpleNamespace(get_bottom_bar_height=lambda:40),
+            get_image_dimensions=lambda path:(26,26),
+            get_text_dimensions=lambda purpose,label:(purpose.value*len(label),26),
+            render_image=lambda *args:None,
+            render_text=lambda label,x,y,color,purpose,mode:drawn.append((label,x,purpose.value*len(label))))
+        modules={
+            'devices.device':types.SimpleNamespace(Device=types.SimpleNamespace(get_device=lambda:types.SimpleNamespace(screen_width=lambda:640,screen_height=lambda:480))),
+            'display.display':types.SimpleNamespace(Display=display),
+            'display.font_purpose':types.SimpleNamespace(FontPurpose=Font),
+            'display.render_mode':types.SimpleNamespace(RenderMode=types.SimpleNamespace(MIDDLE_LEFT_ALIGNED=0)),
+            'themes.theme':types.SimpleNamespace(Theme=types.SimpleNamespace(text_color=lambda purpose:0)),
+        }
+        with patch.dict(sys.modules,modules),patch.object(footer.glyphs,'glyph',return_value=Path('badge.png')):
+            footer.render([(Button.B,'EXIT'),(Button.X,'END SESSION')],True,right=[(Button.SELECT,'CORES')])
+        self.assertEqual([row[0] for row in drawn],['EXIT','END SESSION','CORES'])
+        self.assertLess(drawn[1][1]+drawn[1][2],drawn[2][1])
+        self.assertLessEqual(drawn[2][1]+drawn[2][2],640)
+        self.assertGreater(drawn[2][1],320)
+
 class WhatsNew(unittest.TestCase):
     """spruce picks the same onboarding pages as app/onboarding.c's OB_select
     (testing/test-whats-new.c holds the C side to the same counts)."""

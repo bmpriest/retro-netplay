@@ -860,6 +860,12 @@ void NS_settingsLoad(void) {
 			NS_sanitizeNickname(ns_set.nickname);
 			continue;
 		}
+		if (!strcmp(k, "ds_core")) {
+			const char* v2 = eq + 1;
+			snprintf(ns_set.ds_core, sizeof(ns_set.ds_core), "%s",
+			         !strcmp(v2, "drastic") || !strcmp(v2, "dsperate") ? v2 : "");
+			continue;
+		}
 		if (!strcmp(k, "rendezvous") || !strcmp(k, "stun")) {
 			/* host:port only - the value lands in the session file. */
 			char* dst = !strcmp(k, "stun") ? ns_set.stun : ns_set.rendezvous;
@@ -930,6 +936,7 @@ void NS_settingsSave(void) {
 	fprintf(f, "adhoc_switch=%d\n", ns_set.adhoc_switch ? 1 : 0);
 	fprintf(f, "dsperate=%d\n", ns_set.dsperate ? 1 : 0);
 	fprintf(f, "drastic=%d\n", ns_set.drastic ? 1 : 0);
+	fprintf(f, "ds_core=%s\n", ns_set.ds_core);
 	fprintf(f, "status_icon=%d\n", (int)ns_set.status_icon);
 	fprintf(f, "quick_menu=%d\n", ns_set.quick_menu ? 1 : 0);
 	fprintf(f, "quick_menu_keys=%s\n", ns_set.quick_keys);

@@ -138,9 +138,14 @@ static void refresh_core(const CoreDef* d, CoreState* st) {
 				snprintf(path, sizeof(path), "/tmp/netplay/nds/dsperate");
 			radio = NS_dsperateLanAvailable(path);
 		}
-		st->mark = present && radio ? MARK_CHECK : present ? MARK_CIRCLE : MARK_DASH;
+		/* The player's DS default (Configuration > Cores): the other one,
+		 * ready or not, is only available. With no default, spruce's own
+		 * emulator choice decides and both stay ready. */
+		const char* pick = NS_settings()->ds_core;
+		bool other = pick[0] && strcmp(pick, d->core);
+		st->mark = present && radio && !other ? MARK_CHECK : present ? MARK_CIRCLE : MARK_DASH;
 		st->dim = !present;
-		st->state = present && radio ? "ready" : present ? "present" : "absent";
+		st->state = !present ? "absent" : !radio ? "present" : other ? "available" : "ready";
 		break;
 	}
 #endif
@@ -1067,6 +1072,17 @@ int NC_ctlMain(int argc, char* argv[]) {
 			char shown[NS_NICK_LEN];
 			NS_nickname(shown, sizeof(shown));
 			snprintf(status, sizeof(status), "nickname=%s", shown);
+			return ctl_result(true);
+		}
+		/* set ds_core drastic|dsperate|spruce   spruce: the DS emulator a
+		 * session runs; "spruce" (or empty) leaves it to spruce's choice. */
+		if (!strcmp(arg, "ds_core") && argc >= 3 &&
+		    (!strcmp(argv[2], "drastic") || !strcmp(argv[2], "dsperate") ||
+		     !strcmp(argv[2], "spruce") || !argv[2][0])) {
+			snprintf(c->ds_core, sizeof(c->ds_core), "%s", strcmp(argv[2], "spruce") ? argv[2] : "");
+			NS_settingsSave();
+			cores_fresh = false;
+			snprintf(status, sizeof(status), "ds_core=%s", c->ds_core[0] ? c->ds_core : "spruce");
 			return ctl_result(true);
 		}
 		if (!strcmp(arg, "host_protocol") && argc >= 3 &&
