@@ -201,6 +201,12 @@ typedef struct {
 
 	struct timeval last_rx;
 	struct timeval last_tx;
+
+	/* The stream's frame being received: header, then payload. The worker
+	 * takes what has arrived and goes back to polling, so one peer's frame
+	 * cut short holds up nobody else. Worker thread only. */
+	uint8_t  rx[sizeof(NetLinkHeader) + NETLINK_MAX_DATA];
+	size_t   rx_have;
 } NetLinkPeer;
 
 static struct {
@@ -1552,6 +1558,7 @@ static void activate_peer(int idx, int fd, uint32_t peer_ip) {
 	p->active = true;
 	p->client_id = (nl.role == NETLINK_ROLE_HOST) ? (uint16_t)(idx + 1) : 0;
 	p->fd = fd;
+	p->rx_have = 0;
 	p->peer_ip = peer_ip;
 	p->my_udp_token = make_udp_token();
 	p->peer_udp_token = 0;
@@ -2107,8 +2114,190 @@ static void service_peer_timers(int idx) {
 	}
 }
 
+/* Host, LAN: accepted streams whose greeting is still arriving. Each is
+ * polled with the peers and seated once its whole greeting is in, so a
+ * device that connects and goes quiet holds up nobody (it is closed after
+ * TIMEOUT_MS). */
+typedef struct {
+	int      fd;
+	uint32_t ip;
+	struct timeval since;
+	uint8_t  buf[sizeof(NetLinkHeader) + sizeof(NetLinkHello)];
+	size_t   have;
+} PendingGreeting;
+static PendingGreeting pending[NETLINK_MAX_PEERS];
+
+/* The place a greeted LAN guest takes: its seat from the player list when
+ * that is free, else the first free one no listed guest holds, else any
+ * free player's, else a spectator's. -1: none (session full, or refused). */
+static int choose_place(uint32_t peer_ip) {
+	unsigned reserved;
+	int want = listed_seat(peer_ip, &reserved);
+	int free_idx = -1, players = player_slots(), slots = max_peer_slots();
+	bool refused = false, tell = false;
+	pthread_mutex_lock(&nl.lock);
+	for (int i = 0; i < NETLINK_MAX_PEERS; i++)
+		if (nl.refused[i].ip == peer_ip && nl.refused[i].until.tv_sec) {
+			struct timeval now;
+			nl_now(&now);
+			if (timercmp(&now, &nl.refused[i].until, <)) {
+				refused = true;
+				tell = !nl.refused[i].told;
+				nl.refused[i].told = true;
+			} else memset(&nl.refused[i], 0, sizeof(nl.refused[i]));
+		}
+	if (!refused) {
+		if (want >= 0 && want < players && !nl.peers[want].active) free_idx = want;
+		for (int i = 0; i < players && free_idx < 0; i++)
+			if (!nl.peers[i].active && !(reserved & (1u << i))) free_idx = i;
+		for (int i = 0; i < players && free_idx < 0; i++)
+			if (!nl.peers[i].active) free_idx = i;
+		/* Every player's place taken: a spectator's. */
+		for (int i = players; i < slots && free_idx < 0; i++)
+			if (!nl.peers[i].active) free_idx = i;
+	}
+	pthread_mutex_unlock(&nl.lock);
+	if (refused) {
+		if (tell) nl_log("refusing a device refused moments ago (another game or core), for 20 s\n");
+		return -1;
+	}
+	if (free_idx < 0) {
+		nl_log("session full (%u players) - refusing extra peer\n", nl.max_players);
+		return -1;
+	}
+	if (free_idx >= players)
+		nl_log("every player's place is taken: the new device watches (spectator %d)\n",
+		       free_idx - players + 1);
+	if (want >= 0 && free_idx != want)
+		nl_log("seat %d is taken or past %u players: guest seated as player %d\n",
+		       want + 2, nl.max_players, free_idx + 2);
+	return free_idx;
+}
+
+/* A greeting that has fully arrived: ours went out at accept. */
+static bool greeting_ok(const uint8_t* buf) {
+	NetLinkHeader rhdr;
+	NetLinkHello theirs;
+	memcpy(&rhdr, buf, sizeof(rhdr));
+	memcpy(&theirs, buf + sizeof(rhdr), sizeof(theirs));
+	if (rhdr.cmd != CMD_HELLO || ntohs(rhdr.size) != sizeof(NetLinkHello)) {
+		nl_log("peer sent an unexpected greeting\n");
+		return false;
+	}
+	if (ntohl(theirs.magic) != NETLINK_MAGIC) {
+		nl_log("peer is not speaking netlink\n");
+		return false;
+	}
+	if (ntohl(theirs.protocol) != NETLINK_PROTOCOL) {
+		nl_log("protocol mismatch: peer=%u ours=%u\n", ntohl(theirs.protocol), NETLINK_PROTOCOL);
+		return false;
+	}
+	return true;
+}
+
+static void pending_close(PendingGreeting* g) {
+	if (g->fd >= 0) close(g->fd);
+	g->fd = -1;
+}
+
+/* Host: a stream just accepted. Our greeting goes out now; theirs is
+ * collected by service_pending. */
+static void pending_add(int fd, uint32_t ip) {
+	configure_socket(fd);
+	NetLinkHello mine = { .magic = htonl(NETLINK_MAGIC), .protocol = htonl(NETLINK_PROTOCOL) };
+	NetLinkHeader hdr = { .cmd = CMD_HELLO, .size = htons(sizeof(mine)), .client_id = 0 };
+	PendingGreeting* g = NULL;
+	for (int i = 0; i < NETLINK_MAX_PEERS && !g; i++) if (pending[i].fd < 0) g = &pending[i];
+	if (!g || !write_all(fd, &hdr, sizeof(hdr)) || !write_all(fd, &mine, sizeof(mine))) {
+		if (!g) nl_log("too many devices greeting at once - refusing one\n");
+		close(fd);
+		return;
+	}
+	g->fd = fd;
+	g->ip = ip;
+	g->have = 0;
+	nl_now(&g->since);
+}
+
+/* Host: what has arrived of each pending greeting; a complete one is seated. */
+static void service_pending(const struct pollfd* pfds, const int* pos) {
+	for (int k = 0; k < NETLINK_MAX_PEERS; k++) {
+		PendingGreeting* g = &pending[k];
+		if (g->fd < 0) continue;
+		short rev = pos[k] >= 0 ? pfds[pos[k]].revents : 0;
+		if (rev & (POLLIN | POLLHUP | POLLERR)) {
+			ssize_t n = recv(g->fd, g->buf + g->have, sizeof(g->buf) - g->have, 0);
+			if (n == 0 || (n < 0 && errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK)) {
+				pending_close(g);
+				continue;
+			}
+			if (n > 0) g->have += (size_t)n;
+		}
+		if (g->have == sizeof(g->buf)) {
+			int fd = g->fd, idx;
+			uint32_t ip = g->ip;
+			g->fd = -1;
+			if (!greeting_ok(g->buf) || (idx = choose_place(ip)) < 0) close(fd);
+			else activate_peer(idx, fd, ip);
+			continue;
+		}
+		if (ms_since(&g->since) > TIMEOUT_MS) {
+			nl_log("a device connected but did not finish its greeting - closed\n");
+			pending_close(g);
+		}
+	}
+}
+
+/* Peer slot i's stream: every complete frame that has arrived, handled; a
+ * frame cut short stays in p->rx for the next poll. */
+static void service_stream(int i, int fd) {
+	NetLinkPeer* p = &nl.peers[i];
+	for (int frames = 0; frames < 32 && p->active; ) {
+		size_t need = sizeof(NetLinkHeader);
+		uint16_t size = 0;
+		NetLinkHeader hdr;
+		if (p->rx_have >= need) {
+			memcpy(&hdr, p->rx, sizeof(hdr));
+			size = ntohs(hdr.size);
+			/* Only a core's link packet may be larger, and only up to
+			 * NETLINK_MAX_DATA (NPF_BIG_PACKETS; a peer without it never
+			 * sends one). */
+			if (size > (hdr.cmd == CMD_DATA ? NETLINK_MAX_DATA : NETLINK_MAX_PACKET)) {
+				nl_log("oversized packet (%u bytes)\n", size);
+				drop_peer(i, "framing lost");
+				return;
+			}
+			need += size;
+		}
+		if (p->rx_have < need) {
+			ssize_t n = recv(fd, p->rx + p->rx_have, need - p->rx_have, 0);
+			if (n == 0) { drop_peer(i, "peer closed the socket"); return; }
+			if (n < 0) {
+				if (errno == EINTR) continue;
+				if (errno == EAGAIN || errno == EWOULDBLOCK) return;
+				drop_peer(i, strerror(errno));
+				return;
+			}
+			p->rx_have += (size_t)n;
+			/* Bytes arriving are not silence, even before a frame ends. */
+			pthread_mutex_lock(&nl.lock);
+			nl_now(&p->last_rx);
+			pthread_mutex_unlock(&nl.lock);
+			continue;
+		}
+		p->rx_have = 0;
+		handle_tcp_frame(i, &hdr, p->rx + sizeof(hdr), size);
+		frames++;
+		pthread_mutex_lock(&nl.lock);
+		unsigned queued = (nl.q_tail - nl.q_head + QUEUE_SIZE) % QUEUE_SIZE;
+		pthread_mutex_unlock(&nl.lock);
+		if (queued >= QUEUE_HIGH_WATER) return;   /* the loop's backpressure takes it */
+	}
+}
+
 static void* worker(void* arg) {
 	(void)arg;
+	for (int k = 0; k < NETLINK_MAX_PEERS; k++) pending[k].fd = -1;
 
 	while (nl.running) {
 		int slots = max_peer_slots();
@@ -2148,11 +2337,18 @@ static void* worker(void* arg) {
 		}
 
 		/* Build pollfd array: [listen_fd (only if seats open), udp_fd, active peer fds] */
-		struct pollfd pfds[NETLINK_MAX_PEERS + 2];
+		struct pollfd pfds[2 * NETLINK_MAX_PEERS + 2];
 		int nfds = 0;
 		int listen_pos = -1, udp_pos = -1;
 		int peer_pos[NETLINK_MAX_PEERS];
 		int peer_fds[NETLINK_MAX_PEERS];
+		int pend_pos[NETLINK_MAX_PEERS];
+		for (int k = 0; k < NETLINK_MAX_PEERS; k++) {
+			pend_pos[k] = -1;
+			if (pending[k].fd < 0) continue;
+			pend_pos[k] = nfds;
+			pfds[nfds++] = (struct pollfd){ .fd = pending[k].fd, .events = POLLIN, .revents = 0 };
+		}
 
 		if (want_accept && nl.listen_fd >= 0) {
 			listen_pos = nfds;
@@ -2187,71 +2383,22 @@ static void* worker(void* arg) {
 		/* Always drain UDP first so inputs/hashes never wait behind TCP. */
 		if (pr > 0 && udp_pos >= 0 && (pfds[udp_pos].revents & POLLIN)) drain_udp();
 
-		/* Accept new LAN guest if a seat is open. */
+		/* Accept new LAN guest if a seat is open: its greeting is collected
+		 * with the peers' traffic (service_pending), never waited on here. */
 		if (pr > 0 && listen_pos >= 0 && (pfds[listen_pos].revents & POLLIN)) {
 			uint32_t peer_ip = 0;
 			int fd = accept_one(&peer_ip);
-			if (fd >= 0) {
-				/* The guest's own seat from the player list, so the
-				 * numbers players see are their ports; else the first
-				 * free one no listed guest holds, else any free one. */
-				unsigned reserved;
-				int want = listed_seat(peer_ip, &reserved);
-				int free_idx = -1, players = player_slots();
-				bool refused = false;
-				pthread_mutex_lock(&nl.lock);
-				bool tell = false;
-				for (int i = 0; i < NETLINK_MAX_PEERS; i++)
-					if (nl.refused[i].ip == peer_ip && nl.refused[i].until.tv_sec) {
-						struct timeval now;
-						nl_now(&now);
-						if (timercmp(&now, &nl.refused[i].until, <)) {
-							refused = true;
-							tell = !nl.refused[i].told;
-							nl.refused[i].told = true;
-						} else memset(&nl.refused[i], 0, sizeof(nl.refused[i]));
-					}
-				if (!refused) {
-					if (want >= 0 && want < players && !nl.peers[want].active) free_idx = want;
-					for (int i = 0; i < players && free_idx < 0; i++)
-						if (!nl.peers[i].active && !(reserved & (1u << i))) free_idx = i;
-					for (int i = 0; i < players && free_idx < 0; i++)
-						if (!nl.peers[i].active) free_idx = i;
-					/* Every player's place taken: a spectator's. */
-					for (int i = players; i < slots && free_idx < 0; i++)
-						if (!nl.peers[i].active) free_idx = i;
-				}
-				pthread_mutex_unlock(&nl.lock);
-				if (refused) {
-					if (tell) nl_log("refusing a device refused moments ago (another game or core), for 20 s\n");
-					close(fd);
-					fd = -1;
-				} else if (free_idx >= players)
-					nl_log("every player's place is taken: the new device watches (spectator %d)\n",
-					       free_idx - players + 1);
-				if (free_idx >= 0 && want >= 0 && free_idx != want)
-					nl_log("seat %d is taken or past %u players: guest seated as player %d\n",
-					       want + 2, nl.max_players, free_idx + 2);
-				if (fd < 0) {
-				} else if (free_idx < 0) {
-					nl_log("session full (%u players) - refusing extra peer\n", nl.max_players);
-					close(fd);
-				} else {
-					configure_socket(fd);
-					if (!exchange_hello(fd)) {
-						close(fd);
-					} else {
-						activate_peer(free_idx, fd, peer_ip);
-					}
-				}
-			}
+			if (fd >= 0) pending_add(fd, peer_ip);
 		}
+		service_pending(pfds, pend_pos);
 
 		/* Service each active peer: errors, timers, and inbound TCP frame. */
 		for (int i = 0; i < slots; i++) {
 			if (peer_pos[i] < 0) continue;
 			short rev = pfds[peer_pos[i]].revents;
-			if (rev & (POLLERR | POLLHUP | POLLNVAL)) {
+			/* A hang-up with data still waiting reads it first: the peer's
+			 * last frames (inet.c flushes them before it shuts down). */
+			if ((rev & (POLLERR | POLLNVAL)) || ((rev & POLLHUP) && !(rev & POLLIN))) {
 				drop_peer(i, "socket error from poll");
 				continue;
 			}
@@ -2278,30 +2425,11 @@ static void* worker(void* arg) {
 				nl_log("queue drained to %u - resuming\n", queued);
 			}
 
-			NetLinkHeader hdr;
-			const char* why = "header read failed";
-			if (!read_all_why(peer_fds[i], &hdr, sizeof(hdr), TIMEOUT_MS, &why)) {
-				drop_peer(i, why);
-				continue;
-			}
-			uint16_t size = ntohs(hdr.size);
-			/* Only a core's link packet may be larger, and only up to
-			 * NETLINK_MAX_DATA (NPF_BIG_PACKETS; a peer without it never
-			 * sends one). */
-			if (size > (hdr.cmd == CMD_DATA ? NETLINK_MAX_DATA : NETLINK_MAX_PACKET)) {
-				nl_log("oversized packet (%u bytes)\n", size);
-				drop_peer(i, "framing lost");
-				continue;
-			}
-			uint8_t buf[NETLINK_MAX_DATA];
-			if (size && !read_all(peer_fds[i], buf, size, TIMEOUT_MS)) {
-				drop_peer(i, "payload read failed");
-				continue;
-			}
-			handle_tcp_frame(i, &hdr, buf, size);
+			service_stream(i, peer_fds[i]);
 		}
 	}
 
+	for (int k = 0; k < NETLINK_MAX_PEERS; k++) pending_close(&pending[k]);
 	int slots = max_peer_slots();
 	for (int i = 0; i < slots; i++)
 		if (nl.peers[i].active) drop_peer(i, "worker stopping");
