@@ -72,7 +72,7 @@ def check(path, spruce):
             require('spruce_ui/CHEEVOS-LICENSE')
             require('spruce_ui/footer.py')
             config = json.loads(require('config.json'))
-            assert set(config['devices']) == {'TRIMUI_A133P', 'TRIMUI_SMART_PRO_S', 'MIYOO_FLIP', 'MIYOO_A30', 'MIYOO_MINI_FAMILY', 'ANBERNIC_RGXX', 'DARKMOSS'}
+            assert set(config['devices']) == {'TRIMUI_A133P', 'TRIMUI_SMART_PRO_S', 'MIYOO_FLIP', 'MIYOO_A30', 'MIYOO_MINI_FAMILY', 'ANBERNIC_RGXX', 'DARKMOSS', 'AISLPC'}
             for platform in platforms:
                 elf(f'bin/{platform}/libdrastic_wifi.so', platform)
             # The engine behind PyUI is headless: no SDL, GL or NextUI runtime.
