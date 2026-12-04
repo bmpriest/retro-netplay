@@ -613,6 +613,20 @@ static bool wifi_powerSaveGet(char* out, int len) {
 	return out[0] != '\0';
 }
 
+/* The radio's power save as it is now: 1 saving, 0 not, -1 unknown (no way to
+ * ask on this device). Asked at most every 3 s - Settings redraws every frame -
+ * unless fresh. */
+int NS_wifiPowerSaveState(bool fresh) {
+	static time_t when;
+	static int cached = -1;
+	time_t now = time(NULL);
+	if (!fresh && when && now >= when && now - when < 3) return cached;
+	char v[16] = "";
+	cached = !wifi_powerSaveGet(v, sizeof(v)) ? -1 : !strcmp(v, "on") ? 1 : !strcmp(v, "off") ? 0 : -1;
+	when = now;
+	return cached;
+}
+
 void NS_wifiPowerSaveDisable(void) {
 	char prior[16] = "";
 	char path[512];

@@ -819,8 +819,9 @@ def settings() -> None:
              "On" if values.get("rollback") == "1" else "Off"),
             ("compatibility_cores", "Compatibility cores", "Use matched cores when builds differ",
              "On" if values.get("compatibility_cores") == "1" else "Off"),
-            ("disable_powersave", "Disable Wi-Fi Power Saving", "May improve connection timing",
-             "On" if values.get("disable_powersave") == "1" else "Off"),
+            ("disable_powersave", "Disable Wi-Fi Power Saving", POWERSAVE_HINTS.get(
+                values.get("powersave_hint", ""), "May improve connection timing"),
+             "On" if powersave_shown(values) else "Off"),
         ]
         if fields(control("status")).get("can_host_adhoc") == "1":
             rows.append(("adhoc_switch", "Ad Hoc Network Switch",
@@ -832,6 +833,10 @@ def settings() -> None:
         key = choice[0]
         if key == "host_protocol":
             value = "linkplay" if values[key] == "retroarch" else "retroarch"
+        elif key == "disable_powersave":
+            # A changes what the row shows (the radio's own state where only
+            # a reload changes it).
+            value = "0" if powersave_shown(values) else "1"
         else:
             value = "0" if values.get(key, "1" if key == "hybrid_network" else "0") == "1" else "1"
             if key == "disable_powersave" and value == "1" and not confirm(
@@ -842,6 +847,21 @@ def settings() -> None:
             attempt("Settings", "Applying change", "powersave", "off" if value == "1" else "on")
         else:
             attempt("Settings", "Applying change", "set", key, value)
+
+
+# "Disable Wi-Fi Power Saving": the app says what to show (powersave_shown:
+# the radio's own state where only a reload changes it) and why; an older app
+# sends only the saved setting.
+POWERSAVE_HINTS = {
+    "reset": "A reboot turned power saving back on; A turns it off",
+    "stray": "Power saving stays off until the next reboot",
+    "unapplied": "The radio is still saving power in this session",
+}
+
+
+def powersave_shown(values: dict[str, str]) -> bool:
+    shown = values.get("powersave_shown")
+    return shown == "1" if shown is not None else values.get("disable_powersave") == "1"
 
 
 CORE_GROUPS = (

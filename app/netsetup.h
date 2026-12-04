@@ -387,6 +387,8 @@ bool NS_gambatteDualAvailable(void);
 bool NS_ggLinkAvailable(void);
 /* NextUI: an emulator pak plays SYSTEM here (always true on spruce/Onion). */
 bool NS_systemPakInstalled(const char* system);
+/* The radio's power save now: 1 saving, 0 not, -1 unknown. */
+int NS_wifiPowerSaveState(bool fresh);
 /* absent | present | unavailable | ready: one engine on this device. */
 const char* NS_engineLocalState(const char* name);
 bool NS_mgbaDualAvailable(void);

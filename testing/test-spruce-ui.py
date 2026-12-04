@@ -270,6 +270,16 @@ class MenuTests(unittest.TestCase):
         self.assertIsNone(actions['NDS/dsperate'])
         self.assertEqual(actions['NDS/drastic'], 'USE')
 
+    def test_powersave_row_shows_the_radio_where_the_app_says(self):
+        # A reboot turned power saving back on: the setting still says 1, the
+        # app says the radio shows Off, and A turns it off (powersave off).
+        values = {"disable_powersave": "1", "powersave_shown": "0", "powersave_hint": "reset"}
+        self.assertFalse(ui.powersave_shown(values))
+        self.assertIn("reboot", ui.POWERSAVE_HINTS[values["powersave_hint"]])
+        # An app from before powersave_shown: the saved setting.
+        self.assertTrue(ui.powersave_shown({"disable_powersave": "1"}))
+        self.assertFalse(ui.powersave_shown({}))
+
     def test_session_footer_end_session_left_cores_right(self):
         drawn=[]
         class Font(Enum):

@@ -1027,9 +1027,13 @@ static void build_settings_rows(void) {
 	snprintf(r->value, sizeof(r->value), "%s", on_off(c->compatibility_cores));
 
 
-	r = add_row(ROW_VALUE, SET_POWERSAVE, "Disable Wi-Fi Power Saving",
-	            HINT_getf("settings.powersave.%s", c->disable_powersave ? "on" : "off"));
-	snprintf(r->value, sizeof(r->value), "%s", on_off(c->disable_powersave));
+	{
+		const char* ps_hint;
+		bool ps_shown = NC_powersaveShown(&ps_hint);
+		r = add_row(ROW_VALUE, SET_POWERSAVE, "Disable Wi-Fi Power Saving",
+		            HINT_getf("settings.powersave.%s", ps_hint));
+		snprintf(r->value, sizeof(r->value), "%s", on_off(ps_shown));
+	}
 
 	/* Only where this device can host an ad hoc network at all, and not on
 	 * spruce (see NS_hotspotStart). */
@@ -2321,6 +2325,10 @@ static void change_setting(int id, int dir) {
 		                                                          : NS_PROTO_RETROARCH;
 		break;
 	case SET_POWERSAVE:
+		/* A changes what the row shows: where a reboot turned power saving
+		 * back on, that is Off, so A turns it off again (the setting alone
+		 * still said On, and A used to flip that). */
+		c->disable_powersave = NC_powersaveShown(NULL);
 		/* Applies to an armed session now, not only from the next game
 		 * launch: Restore is a no-op when nothing was recorded. */
 		if (!c->disable_powersave && NS_wifiPowerSaveNeedsReload()) {
@@ -2338,6 +2346,7 @@ static void change_setting(int id, int dir) {
 			if (!strcmp(PLATFORM, "h700"))
 				snprintf(status, sizeof(status), "Power saving returns after the next reboot.");
 		}
+		NS_wifiPowerSaveState(true);
 		break;
 	}
 	NS_settingsSave(); cores_fresh = false;
@@ -3337,6 +3346,7 @@ int main(int argc, char* argv[]) {
 					if (!status[0])
 						snprintf(status, sizeof(status), "Power saving off until the device reboots.");
 				}
+				NS_wifiPowerSaveState(true);   /* the row shows the radio */
 				set_progress("Joining", "This can take up to a minute.");
 				wifi_poll(true);
 				screen = SCREEN_SETTINGS;

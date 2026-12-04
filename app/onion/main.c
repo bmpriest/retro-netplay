@@ -1191,9 +1191,18 @@ static void settings(void)
         list_add(&list, SET_COMPAT, "Compatibility cores",
                  field_on(out, "compatibility_cores") ? "On" : "Off",
                  "Use matched cores when builds differ");
-        list_add(&list, SET_POWERSAVE, "Disable Wi-Fi Power Saving",
-                 field_on(out, "disable_powersave") ? "On" : "Off",
-                 "May improve connection timing");
+        /* The radio's own state where only a reload changes it (the app's
+         * powersave_shown, NC_powersaveShown); an older app sends only the
+         * saved setting. */
+        bool ps_on = field(out, "powersave_shown", v, sizeof v)[0] ? !strcmp(v, "1")
+                                                                    : field_on(out, "disable_powersave");
+        char ps_hint[24];
+        field(out, "powersave_hint", ps_hint, sizeof ps_hint);
+        list_add(&list, SET_POWERSAVE, "Disable Wi-Fi Power Saving", ps_on ? "On" : "Off",
+                 !strcmp(ps_hint, "reset") ? "A reboot turned power saving back on; A turns it off"
+                 : !strcmp(ps_hint, "stray") ? "Power saving stays off until the next reboot"
+                 : !strcmp(ps_hint, "unapplied") ? "The radio is still saving power in this session"
+                 : "May improve connection timing");
         list_select_id(&list, keep);
         int r = menu_ex("Settings", NULL, &list, "{A} Change    {B} Back", BTN_NONE, 0, true);
         if (r == MENU_BACK) return;
@@ -1216,7 +1225,9 @@ static void settings(void)
                                field_on(out, "compatibility_cores") ? "0" : "1", NULL};
             attempt("Settings", "Applying change", a);
         } else if (id == SET_POWERSAVE) {
-            bool off_now = field_on(out, "disable_powersave");
+            /* A changes what the row shows. */
+            bool off_now = field(out, "powersave_shown", v, sizeof v)[0] ? !strcmp(v, "1")
+                                                                         : field_on(out, "disable_powersave");
             if (!off_now && !confirm("Wi-Fi Power Saving",
                                      "This may reload the Wi-Fi driver for several seconds."))
                 continue;

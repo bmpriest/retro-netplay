@@ -71,6 +71,11 @@ void refresh_cores(void);
 /* Arming. A joiner's protocol is set by the caller just before NC_arm. */
 extern int join_protocol_override;
 extern NS_Protocol join_peer_protocol;
+/* "Disable Wi-Fi Power Saving" as Settings shows it (true: On) and its hint
+ * key (settings.powersave.<key>): the radio's own state where only a reload
+ * changes it, else the saved setting. */
+bool NC_powersaveShown(const char** hint);
+
 typedef enum { NC_ARM_OK, NC_ARM_FAILED, NC_ARM_CHECKS_FAILED } NC_ArmResult;
 /* Told when arming starts a slow step (stage set) and when it is over
  * (stage NULL). Unset, arming says nothing. */

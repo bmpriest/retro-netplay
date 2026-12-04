@@ -619,6 +619,27 @@ static bool slow_powersave(void) {
 	return !strcmp(PLATFORM, "h700") || !strcmp(PLATFORM, "my285");
 }
 
+/* What Settings shows for "Disable Wi-Fi Power Saving" (true: On) and the
+ * hint for it (pak_hints settings.powersave.<hint>). Where only a reload
+ * changes the radio (slow_powersave), the radio's own state is the truth -
+ * a reboot turns power saving back on whatever the setting says - so it is
+ * what shows. Elsewhere the setting is a policy, applied while a session
+ * runs, and shows as saved; the hint says when the radio disagrees. */
+bool NC_powersaveShown(const char** hint) {
+	bool set = NS_settings()->disable_powersave;
+	int radio = NS_wifiPowerSaveState(false);
+	const char* h = set ? "on" : "off";
+	bool shown = set;
+	if (slow_powersave() && radio >= 0) {
+		shown = radio == 0;
+		if (shown != set) h = set ? "reset" : "stray";
+	} else if (set && radio == 1 && NS_isArmed()) {
+		h = "unapplied";
+	}
+	if (hint) *hint = h;
+	return shown;
+}
+
 /* Before a session starts: the setting says power save off, but on those
  * radios a reboot has put it back. Apply it again now - it takes the radio
  * down for a few seconds, which only a session not yet started can afford. */
@@ -672,6 +693,13 @@ int NC_ctlMain(int argc, char* argv[]) {
 		NS_nickname(shown, sizeof(shown));
 		printf("nickname=%s\nnickname_custom=%s\nhost_protocol=%s\n", shown, c->nickname,
 		       c->host_protocol == NS_PROTO_RETROARCH ? "retroarch" : "linkplay");
+		{
+			const char* ps_hint;
+			bool ps_shown = NC_powersaveShown(&ps_hint);
+			int radio = NS_wifiPowerSaveState(false);
+			printf("powersave_shown=%d\npowersave_hint=%s\nradio_powersave=%s\n", ps_shown ? 1 : 0, ps_hint,
+			       radio == 1 ? "on" : radio == 0 ? "off" : "unknown");
+		}
 		printf("hybrid_network=%d\ncompatibility_cores=%d\nforce_compatibility=%d\nverbose_logs=%d\n"
 		       "session_save_backups=%d\ndisable_powersave=%d\nrollback=%d\ninst_gambatte=%d\ninst_mgba=%d\n"
 		       "adhoc_switch=%d\n",
