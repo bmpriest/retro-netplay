@@ -44,6 +44,7 @@ bool nc_room_missing;
 
 const CoreGroup CORE_GROUPS[] = {
 	{ "GB", "GB/GBC" }, { "GBA", "GBA" }, { "GG", "Game Gear" }, { "NDS", "NDS" },
+	{ "NGP", "Neo Geo Pocket" }, { "WS", "WonderSwan" }, { "GAMATE", "Gamate" },
 	{ "FC", "NES / FC" }, { "SFC", "SNES / SFC" }, { "MD", "Genesis / MegaDrive" },
 	{ "SEGACD", "SegaCD / 32X" }, { "SMS", "Master System" }, { "PS", "PS" },
 };
@@ -87,6 +88,12 @@ const CoreDef CORE_DEFS[] = {
 	{ "SMS", "Genesis Plus GX", "genesis_plus_gx", CK_SHIM, GROUP_SMS },
 	{ "SMS", "Gearsystem", "gearsystem", CK_SHIM, GROUP_SMS },
 	{ "PS", "PCSX ReARMed", "pcsx_rearmed", CK_SHIM, GROUP_PS },
+	/* Netplay's own link builds: the system's pak (Extras, the Pak Store)
+	 * gives the ROM folder, the session swaps in the engine's core. */
+	{ "NGP", "RACE Dual", "race-dual", CK_ENGINE, GROUP_NGP },
+	{ "WS", "WonderSwan Dual", "wswan-dual", CK_ENGINE, GROUP_WS },
+	{ "GAMATE", "superwhizkid Dual", "superwhizkid-dual", CK_ENGINE, GROUP_GAMATE },
+	{ "GAMATE", "superwhizkid", "superwhizkid", CK_ENGINE, GROUP_GAMATE },
 };
 const int core_def_count = (int)(sizeof(CORE_DEFS) / sizeof(CORE_DEFS[0]));
 
@@ -118,9 +125,38 @@ void set_instanced(int core, bool on) {
 	NS_settingsSave();
 }
 
+/* NextUI: a pak plays one of the group's systems (always on spruce/Onion). */
+static bool group_has_pak(int group) {
+	static const char* const SYSTEMS[GROUP_COUNT][3] = {
+		[GROUP_GB] = { "GB", "GBC" }, [GROUP_GBA] = { "GBA" }, [GROUP_GG] = { "GG" },
+		[GROUP_NGP] = { "NGP", "NGPC" }, [GROUP_WS] = { "WS", "WSC" }, [GROUP_GAMATE] = { "GAMATE" },
+		[GROUP_NES] = { "FC", "FDS" }, [GROUP_SNES] = { "SFC" }, [GROUP_MD] = { "MD" },
+		[GROUP_CD32] = { "SEGACD", "32X" }, [GROUP_SMS] = { "MS" }, [GROUP_PS] = { "PS" },
+	};
+	if (group == GROUP_NDS) return true;   /* DSP.pak and NDS.pak are Netplay's to manage */
+	for (int i = 0; i < 3 && SYSTEMS[group][i]; i++)
+		if (NS_systemPakInstalled(SYSTEMS[group][i])) return true;
+	return false;
+}
+
 static void refresh_core(const CoreDef* d, CoreState* st) {
 	memset(st, 0, sizeof(*st));
+	if (d->kind != CK_DSP && d->kind != CK_NDS && d->kind != CK_MGBA && d->kind != CK_SPRUCE_DS &&
+	    !group_has_pak(d->group)) {
+		st->mark = MARK_DASH;
+		st->dim = true;
+		st->state = "absent";
+		return;
+	}
 	switch (d->kind) {
+	case CK_ENGINE: {
+		const char* s = NS_engineLocalState(d->core);
+		bool ready = !strcmp(s, "ready");
+		st->mark = ready ? MARK_DOUBLE : strcmp(s, "absent") ? MARK_CIRCLE : MARK_DASH;
+		st->dim = !ready;
+		st->state = s;
+		break;
+	}
 #ifdef NETPLAY_SPRUCE
 	case CK_SPRUCE_DS: {
 		char path[512];
@@ -173,9 +209,9 @@ static void refresh_core(const CoreDef* d, CoreState* st) {
 		st->dim = !present;
 		st->state = !present ? "absent" : !supported ? "unsupported" : !picked && works ? "available" :
 					dual ? "dual" : paired ? "paired" : works ? "ready" : "present";
-		/* Options left to the player: link settings (armGBA, gpSP). Which
-		 * core, paired or not, and armGBA's Link Mode are Netplay's call. */
-		st->more = present && (d->kind == CK_ARMGBA || (d->kind == CK_GBA && !strcmp(d->core, "gpsp")));
+		/* Options left to the player: gpSP's link type. Which core, paired
+		 * or not, and all of armGBA's link settings are Netplay's call. */
+		st->more = present && d->kind == CK_GBA && !strcmp(d->core, "gpsp");
 		break;
 	}
 	case CK_GGLINK: {

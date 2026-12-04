@@ -1707,9 +1707,60 @@ static int engine_device_tier(void) {
 /* Where this device would load an engine's core from; false if it cannot run
  * the engine. *installable says the player could add it (NextUI's MGBA.pak,
  * which Netplay installs from Cores). */
+/* NextUI: the systems this device has an emulator pak for, the system paks
+ * and any under Emus/<platform> (Extras, the Pak Store's), by the pak's tag:
+ * SUPA.pak plays SFC, MGBA.pak GBA, SMS.pak MS (NS_engineSystem). A system
+ * with no pak has no ROM folder to pick a game from, so Netplay offers it
+ * nothing, whatever cores it carries itself. Scanned at most every 5 s. */
+#ifndef NETPLAY_SPRUCE
+static void pak_systems_scan(char* list, size_t cap) {
+	char dirs[2][512];
+	snprintf(dirs[0], sizeof(dirs[0]), "%s/.system/%s/paks/Emus", ns_sd, ns_platform);
+	snprintf(dirs[1], sizeof(dirs[1]), "%s/Emus/%s", ns_sd, ns_platform);
+	snprintf(list, cap, ",");
+	for (int d = 0; d < 2; d++) {
+		DIR* dir = opendir(dirs[d]);
+		if (!dir) continue;
+		struct dirent* ent;
+		while ((ent = readdir(dir))) {
+			size_t n = strlen(ent->d_name);
+			if (n <= 4 || n > 40 || strcmp(ent->d_name + n - 4, ".pak")) continue;
+			char tag[48], launch[640];
+			snprintf(tag, sizeof(tag), "%.*s", (int)(n - 4), ent->d_name);
+			snprintf(launch, sizeof(launch), "%s/%s/launch.sh", dirs[d], ent->d_name);
+			if (!file_exists(launch)) continue;
+			const char* sys = NS_engineSystem(tag);
+			if (!sys) sys = tag;
+			size_t used = strlen(list);
+			if (used + strlen(sys) + 2 < cap) snprintf(list + used, cap - used, "%s,", sys);
+		}
+		closedir(dir);
+	}
+}
+#endif
+
+bool NS_systemPakInstalled(const char* system) {
+#ifdef NETPLAY_SPRUCE
+	(void)system;
+	return true;   /* spruce and Onion have a folder for every system */
+#else
+	static char list[1024];
+	static time_t when;
+	time_t now = time(NULL);
+	if (!when || now - when > 5 || now < when) {
+		pak_systems_scan(list, sizeof(list));
+		when = now;
+	}
+	char key[48];
+	snprintf(key, sizeof(key), ",%s,", system);
+	return strstr(list, key) != NULL;
+#endif
+}
+
 static bool engine_local_core(const NS_Engine* e, char* out, int len, bool* installable) {
 	char p[512];
 	if (installable) *installable = false;
+	if (!NS_systemPakInstalled(e->system)) return false;
 	/* Link cores that are Netplay's own builds on every firmware: the device
 	 * has one when the pak carries it for this platform, or (RACE and
 	 * WonderSwan Dual, which ship in the compatibility set) when the
@@ -2096,6 +2147,19 @@ static bool engine_own_core(const char* tag, char* core, int len) {
 }
 
 bool NS_engineCore(const char* tag, char* core, int len) { return engine_own_core(tag, core, len); }
+
+/* One engine on this device, for the Cores screen: "absent" (no pak for its
+ * system), "present" (the pak, not the core), "unavailable" (too slow a
+ * device for it) or "ready". */
+const char* NS_engineLocalState(const char* name) {
+	int i = NS_engineIndex(name);
+	if (i < 0) return "absent";
+	const NS_Engine* e = NS_engineAt(i);
+	if (!NS_systemPakInstalled(e->system)) return "absent";
+	char path[512];
+	if (!engine_local_core(e, path, sizeof(path), NULL)) return "present";
+	return engine_device_tier() < e->min_tier ? "unavailable" : "ready";
+}
 
 static bool link_opt_value(const char* text, const char* key, char* out, size_t cap) {
 	size_t kl = strlen(key);

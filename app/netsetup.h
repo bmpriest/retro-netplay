@@ -385,6 +385,10 @@ NS_SystemState NS_systemStatus(const char* tag, char* core, int core_len);
 /* The paired Gambatte core that dual-instance link play needs is staged. */
 bool NS_gambatteDualAvailable(void);
 bool NS_ggLinkAvailable(void);
+/* NextUI: an emulator pak plays SYSTEM here (always true on spruce/Onion). */
+bool NS_systemPakInstalled(const char* system);
+/* absent | present | unavailable | ready: one engine on this device. */
+const char* NS_engineLocalState(const char* name);
 bool NS_mgbaDualAvailable(void);
 
 /* --- core manifest ------------------------------------------------------

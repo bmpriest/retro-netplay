@@ -30,8 +30,9 @@ extern int  hosting_hotspot;
 enum { MARK_NONE = 0, MARK_CHECK = 1, MARK_DOUBLE = 2, MARK_CIRCLE = -1, MARK_DASH = -2 };
 
 typedef struct { const char* tag; const char* label; } CoreGroup;
-typedef enum { CK_SHIM, CK_GAMBATTE, CK_GBA, CK_DSP, CK_MGBA, CK_NDS, CK_SPRUCE_DS, CK_ARMGBA, CK_UNSUPPORTED, CK_GGLINK } CoreKind;
-enum { GROUP_GB, GROUP_GBA, GROUP_GG, GROUP_NDS, GROUP_NES, GROUP_SNES,
+typedef enum { CK_SHIM, CK_GAMBATTE, CK_GBA, CK_DSP, CK_MGBA, CK_NDS, CK_SPRUCE_DS, CK_ARMGBA, CK_UNSUPPORTED, CK_GGLINK,
+               CK_ENGINE /* one of Netplay's own engines; CoreDef.core is its name */ } CoreKind;
+enum { GROUP_GB, GROUP_GBA, GROUP_GG, GROUP_NDS, GROUP_NGP, GROUP_WS, GROUP_GAMATE, GROUP_NES, GROUP_SNES,
 	   GROUP_MD, GROUP_CD32, GROUP_SMS, GROUP_PS, GROUP_COUNT };
 
 typedef struct {

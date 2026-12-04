@@ -910,28 +910,6 @@ static int find_in_list(const char *val, const char *const *vals, int count)
     return -1;
 }
 
-typedef struct {
-    const char *key;
-    const char *label;
-    const char *values[6];
-    const char *labels[6];
-    int count;
-    const char *system;
-} CoreOption;
-
-static const CoreOption ARMGBA_OPTIONS[] = {
-    {"armgba_link_players", "Number of Players", {"2", "3", "4"}, {"2", "3", "4"}, 3, NULL},
-    {"armgba_link_port", "Link Port", {"cable", "wireless"},
-     {"Link Cable", "Wireless Adapter"}, 2, "GBA"},
-    {"armgba_gb_link_port", "Link Port", {"cable", "adapter"},
-     {"Link Cable", "Four Player Adapter"}, 2, "GB"},
-    {"armgba_gb_link_timing", "Link Timing", {"standard", "exact"},
-     {"Standard", "Exact"}, 2, "GB"},
-    {"armgba_gb_model", "Game Boy Model",
-     {"Auto", "Game Boy", "Game Boy Pocket", "Game Boy Color", "Game Boy Advance"},
-     {"Auto", "Game Boy", "Game Boy Pocket", "Game Boy Color", "Game Boy Advance"}, 5, "GB"},
-};
-#define ARMGBA_OPT_COUNT ((int)(sizeof ARMGBA_OPTIONS / sizeof *ARMGBA_OPTIONS))
 
 static bool core_options_gpsp(const char *title, const char *initial_out)
 {
@@ -986,54 +964,6 @@ static bool core_options_gpsp(const char *title, const char *initial_out)
             snprintf(serial, sizeof serial, "%s", new_serial);
             if (find_in_list(serial, GPSP_CABLE_VALUES, GPSP_CABLE_COUNT) >= 0)
                 snprintf(cable_game, sizeof cable_game, "%s", serial);
-            changed = true;
-        }
-    }
-    return changed;
-}
-
-static bool core_options_armgba(const char *system, const char *title, const char *initial_out)
-{
-    char values[ARMGBA_OPT_COUNT][64];
-    for (int i = 0; i < ARMGBA_OPT_COUNT; i++) {
-        field(initial_out, ARMGBA_OPTIONS[i].key, values[i], sizeof values[i]);
-        if (!values[i][0])
-            snprintf(values[i], sizeof values[i], "%s", ARMGBA_OPTIONS[i].values[0]);
-    }
-
-    bool changed = false;
-    int keep = -1;
-    ListRow rows[ARMGBA_OPT_COUNT];
-    List list;
-
-    while (!quit_app && !session_ended) {
-        list_init(&list, rows, ARMGBA_OPT_COUNT);
-        for (int i = 0; i < ARMGBA_OPT_COUNT; i++) {
-            const CoreOption *opt = &ARMGBA_OPTIONS[i];
-            if (opt->system && strcmp(opt->system, system)) continue;
-            int idx = find_in_list(values[i], opt->values, opt->count);
-            if (idx < 0) idx = 0;
-            char val[LIST_VALUE_MAX];
-            snprintf(val, sizeof val, "< %s >", opt->labels[idx]);
-            list_add(&list, i, opt->label, val, NULL);
-        }
-        if (keep >= 0) list_select_id(&list, keep);
-
-        int r = menu_ex(title, NULL, &list, "{A} / {LEFT}{RIGHT} Change    {B} Back",
-                        BTN_NONE, 0, true);
-        if (r == MENU_BACK) return changed;
-        ListRow *sel = list_selected(&list);
-        if (!sel) continue;
-        int i = sel->id;
-        keep = i;
-        const CoreOption *opt = &ARMGBA_OPTIONS[i];
-        int cur = find_in_list(values[i], opt->values, opt->count);
-        if (cur < 0) cur = 0;
-        int dir = (r == MENU_LEFT) ? -1 : 1;
-        int next = (cur + dir + opt->count) % opt->count;
-        char *const args[] = {"core-option", (char *)opt->key, (char *)opt->values[next], NULL};
-        if (attempt(title, "Saving link option", args)) {
-            snprintf(values[i], sizeof values[i], "%s", opt->values[next]);
             changed = true;
         }
     }
@@ -1185,9 +1115,7 @@ static void cores(void)
                 if (e->more) {
                     char title[96];
                     snprintf(title, sizeof title, "%s - %s", CORE_GROUPS[g].label, e->label);
-                    bool changed = !strcmp(e->core, "gpsp")
-                        ? core_options_gpsp(title, out)
-                        : core_options_armgba(e->system, title, out);
+                    bool changed = core_options_gpsp(title, out);
                     if (changed && working("Cores", "Checking cores", args, out, sizeof out))
                         eng_count = parse_engines(out, engines, ROWS_MAX);
                 } else {
@@ -1214,9 +1142,7 @@ static void cores(void)
             if (e->more) {
                 char title[96];
                 snprintf(title, sizeof title, "%s - %s", CORE_GROUPS[g].label, e->label);
-                bool changed = !strcmp(e->core, "gpsp")
-                    ? core_options_gpsp(title, out)
-                    : core_options_armgba(e->system, title, out);
+                bool changed = core_options_gpsp(title, out);
                 if (changed && working("Cores", "Checking cores", args, out, sizeof out))
                     eng_count = parse_engines(out, engines, ROWS_MAX);
             } else {

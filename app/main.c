@@ -521,7 +521,9 @@ static int draw_two_col(SDL_Surface* s, const Row* r, int y, bool selected) {
 	int marks = r->mark == MARK_DOUBLE ? 2 : r->mark ? 1 : 0;
 	int mw = marks ? marks * size + (marks - 1) * gap : 0;
 	int vw = text_w(value_font, r->value);
-	int gw = r->accordion ? size : r->more ? text_w(value_font, ">") : 0;
+	/* The accordion's caret takes the ">" column's width, so it lines up
+	 * with the ">"s of the rows below it rather than reaching past them. */
+	int gw = r->accordion || r->more ? text_w(value_font, ">") : 0;
 	int group = mw + vw + gw;
 	if (mw && vw) group += gap * 2;
 	if (gw && (mw || vw)) group += gap * 2;
@@ -557,8 +559,8 @@ static int draw_two_col(SDL_Surface* s, const Row* r, int y, bool selected) {
 	if (vw) cx += blit_text(s, value_font, r->value, cx, cy, rc) + gap * 2;
 	if (r->accordion) {
 		int t = SCALE1(2);
-		segment(s, cx, cy - size / 4, cx + size / 2, cy + size / 4, t, COLOR_GRAY);
-		segment(s, cx + size / 2, cy + size / 4, cx + size, cy - size / 4, t, COLOR_GRAY);
+		segment(s, cx, cy - gw / 4, cx + gw / 2, cy + gw / 4, t, COLOR_GRAY);
+		segment(s, cx + gw / 2, cy + gw / 4, cx + gw, cy - gw / 4, t, COLOR_GRAY);
 	} else if (gw) blit_text(s, value_font, ">", cx, cy, rc);
 	return y + row_h;
 }
@@ -881,7 +883,11 @@ static void build_core_rows(void) {
 			parent->hint = HINT_getf("cores.%s.%s", CORE_DEFS[only].tag, core_state[only].state);
 			continue;
 		}
-		if (count == 0) continue;
+		if (count == 0) {
+			/* No pak plays this system here: say where to get one. */
+			parent->hint = HINT_getf("cores.%s.nopak", CORE_GROUPS[group].tag);
+			continue;
+		}
 		if (!core_expanded[group]) continue;
 		for (int i = 0; i < CORE_COUNT; i++) {
 			if (CORE_DEFS[i].group != group || !core_visible(i)) continue;
@@ -915,12 +921,6 @@ typedef struct {
 static const CoreOption LINK_OPTIONS[] = {
 	{ "gpsp_serial", "Link Type", { "auto", "rfu", "mul_poke", "mul_aw1", "mul_aw2" },
 	  { "Automatic", "Wireless Adapter", "Cable: Pokemon Gen III", "Cable: Advance Wars 1", "Cable: Advance Wars 2" }, 5, 4 },
-	{ "armgba_link_players", "Number of Players", { "2", "3", "4" }, { "2", "3", "4" }, 3, 3 },
-	{ "armgba_gb_link_port", "Link Port", { "cable", "adapter" }, { "Link Cable", "Four Player Adapter" }, 2, 1 },
-	{ "armgba_gb_link_timing", "Link Timing", { "standard", "exact" }, { "Standard", "Exact" }, 2, 1 },
-	{ "armgba_gb_model", "Game Boy Model", { "Auto", "Game Boy", "Game Boy Pocket", "Game Boy Color", "Game Boy Advance" },
-	  { "Auto", "Game Boy", "Game Boy Pocket", "Game Boy Color", "Game Boy Advance" }, 5, 1 },
-	{ "armgba_link_port", "Link Port", { "cable", "wireless" }, { "Link Cable", "Wireless Adapter" }, 2, 2 },
 };
 #define LINK_OPTION_COUNT (int)(sizeof(LINK_OPTIONS) / sizeof(LINK_OPTIONS[0]))
 #define OPT_LINK_BASE 100
@@ -941,8 +941,8 @@ static int link_option_index(const CoreOption* option) {
 static void build_option_rows(void) {
 	row_count = 0;
 	const CoreDef* engine = &CORE_DEFS[opt_engine];
-	if (opt_core == CK_ARMGBA || (opt_core == CK_GBA && !strcmp(engine->core, "gpsp"))) {
-		int mask = opt_core == CK_GBA ? 4 : engine->group == GROUP_GB ? 1 : 2;
+	if (opt_core == CK_GBA && !strcmp(engine->core, "gpsp")) {
+		int mask = 4;
 		for (int i = 0; i < LINK_OPTION_COUNT; i++) {
 			const CoreOption* option = &LINK_OPTIONS[i];
 			if (!(option->systems & mask)) continue;

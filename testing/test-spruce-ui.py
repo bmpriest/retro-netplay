@@ -129,29 +129,12 @@ class MenuTests(unittest.TestCase):
         self.assertEqual(actions['GBA'], 'SELECT')
         self.assertIsNone(actions['GG'])
 
-    def test_gb_core_options_cycle_with_a_left_and_right(self):
-        # Netplay decides Gambatte Dual and armGBA's Link Mode; the player
-        # keeps armGBA's link settings.
-        selections = iter([('< 2 >', ('armgba_link_players', 'A')),
-                           ('< 3 >', ('armgba_link_players', 'DPAD_LEFT')),
-                           ('< 2 >', ('armgba_link_players', 'DPAD_LEFT')),
-                           ('< 4 >', None)])
-        def pick(title, rows, **kwargs):
-            value, selection = next(selections)
-            self.assertEqual(title, 'GB/GBC')
-            self.assertEqual(kwargs['extra'], ('DPAD_LEFT', 'DPAD_RIGHT'))
-            labels = [row[1] for row in rows]
-            self.assertNotIn('  Gambatte Dual', labels)
-            self.assertNotIn('  Link Mode', labels)
-            self.assertEqual(rows[0][1], '  Number of Players')
-            self.assertEqual(rows[0][3], value)
-            return selection
-        with patch.object(ui, 'menu', side_effect=pick), patch.object(ui, 'control') as control:
-            self.assertTrue(ui.core_options('GB', 'GB/GBC', 'armgba_link_players=2'))
-        self.assertEqual([call.args for call in control.call_args_list],
-                         [('core-option', 'armgba_link_players', '3'),
-                          ('core-option', 'armgba_link_players', '2'),
-                          ('core-option', 'armgba_link_players', '4')])
+    def test_armgba_has_no_settings(self):
+        # armGBA's link settings are Netplay's call now: no menu, GB or GBA.
+        with patch.object(ui, 'menu') as menu:
+            self.assertFalse(ui.core_options('GB', 'GB/GBC', 'armgba_link_players=2', engine='armgba'))
+            self.assertFalse(ui.core_options('GBA', 'armGBA', '', engine='armgba'))
+        menu.assert_not_called()
 
     def test_gpsp_cable_mode_exposes_supported_games(self):
         selections = iter([('gpsp_mode', 'A'), ('gpsp_mode', 'A'), ('gpsp_serial', 'A'), None])
@@ -169,11 +152,11 @@ class MenuTests(unittest.TestCase):
 
     def test_selecting_one_core_exposes_only_its_settings(self):
         def pick(title, rows, **kwargs):
-            self.assertEqual(title, 'armGBA')
-            self.assertEqual([row[0] for row in rows], ['armgba_link_players', 'armgba_link_port'])
+            self.assertEqual(title, 'gpSP')
+            self.assertEqual([row[0] for row in rows], ['gpsp_mode'])
             return None
         with patch.object(ui, 'menu', side_effect=pick):
-            self.assertFalse(ui.core_options('GBA', 'armGBA', '', engine='armgba'))
+            self.assertFalse(ui.core_options('GBA', 'gpSP', '', engine='gpsp'))
 
     def test_a_core_netplay_configures_itself_has_no_settings(self):
         # mGBA Dual is Netplay's call (app/engines.c): no menu at all.

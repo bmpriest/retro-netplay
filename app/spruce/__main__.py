@@ -899,25 +899,11 @@ def core_rows(output: str, expanded: set[str] | None = None):
 
 DUAL_CHOICES = (("0", "No"), ("1", "Yes"))
 GPSP_CABLE = (("mul_poke", "Pokémon Gen III"), ("mul_aw1", "Advance Wars 1"), ("mul_aw2", "Advance Wars 2"))
-ARMGBA_COMMON = (
-    ("armgba_link_players", "Number of Players", (("2", "2"), ("3", "3"), ("4", "4"))),
-)
 CORE_OPTIONS = {
-    "GB": (
-        ("armGBA", ARMGBA_COMMON + (
-            ("armgba_gb_link_port", "Link Port", (("cable", "Link Cable"), ("adapter", "Four Player Adapter"))),
-            ("armgba_gb_link_timing", "Link Timing", (("standard", "Standard"), ("exact", "Exact"))),
-            ("armgba_gb_model", "Game Boy Model", tuple((model, model) for model in
-                ("Auto", "Game Boy", "Game Boy Pocket", "Game Boy Color", "Game Boy Advance"))),
-        )),
-    ),
     "GBA": (
         ("gpSP", (("gpsp_mode", "Link Type", (
             ("auto", "Automatic"), ("rfu", "Wireless Adapter"), ("cable", "Link Cable"),
         )),)),
-        ("armGBA", ARMGBA_COMMON + (
-            ("armgba_link_port", "Link Port", (("cable", "Link Cable"), ("wireless", "Wireless Adapter"))),
-        )),
     ),
 }
 
@@ -928,8 +914,8 @@ def core_options(tag: str, title: str, output: str, engine: str | None = None) -
     sections = CORE_OPTIONS.get(tag, ())
     if engine is not None:
         sections = tuple((name, options) for name, options in sections if name.lower() == engine)
-    # Which core, paired or not, and armGBA's Link Mode are Netplay's call
-    # (app/engines.c): a core with only those has nothing here.
+    # Which core, paired or not, and armGBA's link settings are Netplay's
+    # call (app/engines.c): a core with only those has nothing here.
     if not sections:
         return False
     selected = 0
