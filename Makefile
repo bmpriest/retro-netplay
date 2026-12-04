@@ -110,7 +110,7 @@ GAMBATTE_SRC := $(CORE_SRC_ROOT)/gambatte
 GAMBATTE_DUAL_SRC := $(CORE_SRC_ROOT)/gambatte-dual
 GPSP_SRC     := $(CORE_SRC_ROOT)/gpsp
 GAMBATTE_REPO := https://github.com/bmpriest/gambatte-libretro.git
-GAMBATTE_REV  := b3803b3dd27a2a7f28ce39a426e1453eee7376c9
+GAMBATTE_REV  := b6a7f6facc51fac98db9c72624a8b8c14e728ab6
 GPSP_REPO     := https://github.com/libretro/gpsp.git
 GPSP_REV      := 5819380c2ffb0900219d700a382ee68c464ebb99
 GPSP_PATCHES := cores/patches/gpsp-platforms.patch cores/patches/gpsp-001-rfu-disconnect.patch cores/patches/gpsp-002-rfu-queue-size.patch cores/patches/gpsp-003-netplay-version.patch
@@ -1161,6 +1161,24 @@ check-netplay-cores:
 	test -f dist/cores-experimental/$$p/gambatte_dual_libretro.so || { \
 		echo "missing netplay core $$p/gambatte_dual - run 'make cores' first"; exit 1; }; \
 	done
+	@# Every platform must carry the pinned link cores: a partial rebuild once
+	@# shipped two gambatte and two gpSP builds in one release, so a cross-device
+	@# session ran different cores on each end. The hash is the source checkout's
+	@# HEAD, so this also catches a cache checkout moved off the pin.
+	@g=$$(echo $(GAMBATTE_REV) | cut -c1-7); s=$$(echo $(GPSP_REV) | cut -c1-7); bad=0; \
+	chk() { strings -n 6 "$$1" 2>/dev/null | grep -q -- "$$2" || { \
+		echo "stale link core $$1: want '$$2', has '$$(strings -n 6 "$$1" 2>/dev/null | grep -m1 -- "$$3")'"; bad=1; }; }; \
+	for p in $(PLATFORMS); do \
+		chk dist/cores/$$p/gambatte_libretro.so "^v0\.5\.0-netlink[0-9]* $$g$$" '^v0\.5\.0-'; \
+		chk dist/cores-experimental/$$p/gambatte_dual_libretro.so "^v0\.5\.0-netdual[0-9]* $$g$$" '^v0\.5\.0-'; \
+		chk dist/cores/$$p/gpsp_libretro.so "-netplay-$$s$$" '-netplay-'; \
+	done; \
+	for a in armv7 aarch64; do for c in gambatte gpsp; do f=dist/compatibility/$$a/$${c}_libretro.so; \
+		test -f $$f || continue; \
+		case $$c in gambatte) chk $$f "^v0\.5\.0-netlink[0-9]* $$g$$" '^v0\.5\.0-' ;; \
+		            gpsp) chk $$f "-netplay-$$s$$" '-netplay-' ;; esac; \
+	done; done; \
+	[ $$bad = 0 ] || { echo "rebuild with 'make cores' for every platform (and reset any .cache/cores checkout off its pin)"; exit 1; }
 	@for c in $(GEARSYSTEM_LINK_CORE) $(GEARSYSTEM_LINK_CORE32); do test -f $$c || { \
 		echo "missing $$c - run 'make cores-gearsystem' first"; exit 1; }; done
 	@for c in $(RACE_DUAL_CORE) $(RACE_DUAL_CORE32); do test -f $$c || { \
