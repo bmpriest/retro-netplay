@@ -31,9 +31,9 @@ No ROMs are included. On NextUI, DS play through DraStic or DSperate needs NDS.p
 NextUI builds cover `tg5040` (TrimUI Brick, Smart Pro), `tg5050` (Smart Pro S),
 `my282` (Miyoo A30), `my355` (Miyoo Flip) and `h700` (Anbernic RG XX family).
 Spruce builds cover the TrimUI Brick, Brick Pro, Smart Pro and Smart Pro S,
-Miyoo Flip, Miyoo A30, the Miyoo Mini family, the Anbernic H700 XX family and
+Miyoo Flip, Miyoo A30, the Miyoo Mini family, the Anbernic H700 XX family,
 spruce's dArkMoss devices (Powkiddy RGB30, RGB20SX, Miniloong Pocket 1 and
-others).
+others) and the Pocket AIS on AisOS.
 
 Hardware testing has been on the Brick, RG35XX H, A30 and Mini Flip;
 other models are covered by their builds but untested. Details:
