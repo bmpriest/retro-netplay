@@ -881,8 +881,13 @@ static int link_delay_proposal(const char* how) {
 /* Host: offer the guest a new delay from `frame` + DUAL_SWITCH_LEAD. */
 static void propose_delay_switch(uint32_t frame) {
 	int d = link_delay_proposal("at an agreed frame");
-	if (d && NetLink_sendDelaySwitch(frame + DUAL_SWITCH_LEAD, (uint32_t)d)) {
+	/* More than one guest: none switches until all have answered (one past
+	 * the frame refuses, and the rest must not switch alone). */
+	bool verdict = NetLink_connectedCount() > 1;
+	if (d && NetLink_sendDelaySwitch(frame + DUAL_SWITCH_LEAD,
+	                                 (uint32_t)d | (verdict ? NETLINK_SWITCH_VERDICT : 0))) {
 		dual_switch_state = 1;
+		dual_switch_verdict = verdict;
 		dual_switch_frame = frame + DUAL_SWITCH_LEAD;
 		dual_switch_delay = d;
 		shim_log("proposed input delay %d from frame %u\n", d, dual_switch_frame);

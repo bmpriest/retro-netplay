@@ -807,6 +807,7 @@ static void rb_propose_leave(void) {
 	uint32_t at = RB_NOW + DUAL_SWITCH_LEAD;
 	if (!NetLink_sendDelaySwitch(at, (uint32_t)input_delay | DUAL_SWITCH_LEAVE)) return;
 	dual_switch_state = 1;
+	dual_switch_verdict = 0;
 	dual_switch_frame = at;
 	dual_switch_delay = input_delay;
 	dual_switch_leave = 1;
@@ -820,12 +821,17 @@ static void rb_propose_leave(void) {
 static bool rb_leave_at(uint32_t frame) {
 	if (dual_switch_state != 2 || !dual_switch_leave || frame != dual_switch_frame) return false;
 	if (rb_confirmed != frame) {
+		/* The inputs before the frame: asked for, as any stall does, and
+		 * waited for no longer than one. */
+		if (!leave_wait.since.tv_sec) NetLink_requestInput(rb_confirmed);
+		if (agreed_wait_expired(&leave_wait)) return true;
 		if (fe_input_poll) fe_input_poll();
 		present_paused_frame(stall_run, NULL);
 		present_paused_audio();
 		stat_stalls++;
 		return true;
 	}
+	agreed_wait_done(&leave_wait);
 	int old = rb_delay_agreed;
 	if (dual_switch_delay > old) {
 		dual_gap_lo = frame + (uint32_t)old;

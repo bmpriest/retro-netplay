@@ -140,6 +140,16 @@ bool NetLink_featureAgreed(uint32_t feature);
  * past it unanswered. */
 bool NetLink_sendDelaySwitch(uint32_t frame, uint32_t delay);
 bool NetLink_takeDelaySwitch(uint32_t* frame, uint32_t* delay);
+/* With more than one guest a switch is two-phase: the proposal's delay word
+ * carries NETLINK_SWITCH_VERDICT, a guest that accepts waits at the frame for
+ * the host's verdict (GO or CANCEL, sent once every answer is in) rather than
+ * switching on its own answer. A verdict travels as CMD_DELAY_SWITCH too, in
+ * a slot of its own so a proposal and its verdict in one frame both land. */
+#define NETLINK_SWITCH_VERDICT 0x200u
+#define NETLINK_SWITCH_GO      0x400u
+#define NETLINK_SWITCH_CANCEL  0x800u
+bool NetLink_sendDelayVerdict(uint32_t frame, bool go);
+bool NetLink_takeDelayVerdict(uint32_t* frame, bool* go);
 bool NetLink_sendDelaySwitchAck(uint32_t frame, bool accepted);
 bool NetLink_takeDelaySwitchAck(uint32_t* frame, bool* accepted);
 

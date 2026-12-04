@@ -315,6 +315,8 @@ static struct {
 	bool     resync_commit_ready;
 	uint32_t switch_frame, switch_delay;
 	bool     switch_ready;
+	uint32_t verdict_frame;
+	bool     verdict_go, verdict_ready;
 
 	/* Frontend liveness */
 	struct timeval last_run;
@@ -1923,10 +1925,21 @@ static void handle_tcp_frame(int idx, const NetLinkHeader* hdr, const uint8_t* b
 	}
 
 	if (hdr->cmd == CMD_DELAY_SWITCH && size == 8) {
+		uint32_t f, d;
+		memcpy(&f, buf, 4);
+		memcpy(&d, buf + 4, 4);
+		f = ntohl(f);
+		d = ntohl(d);
 		pthread_mutex_lock(&nl.lock);
-		nl.switch_frame = ntohl(*(const uint32_t*)buf);
-		nl.switch_delay = ntohl(*(const uint32_t*)(buf + 4));
-		nl.switch_ready = true;
+		if (d & (NETLINK_SWITCH_GO | NETLINK_SWITCH_CANCEL)) {
+			nl.verdict_frame = f;
+			nl.verdict_go = (d & NETLINK_SWITCH_GO) != 0;
+			nl.verdict_ready = true;
+		} else {
+			nl.switch_frame = f;
+			nl.switch_delay = d;
+			nl.switch_ready = true;
+		}
 		pthread_mutex_unlock(&nl.lock);
 		return;
 	}
@@ -3392,6 +3405,19 @@ bool NetLink_takeDelaySwitch(uint32_t* frame, uint32_t* delay) {
 	pthread_mutex_lock(&nl.lock);
 	bool ok = nl.switch_ready;
 	if (ok) { *frame = nl.switch_frame; *delay = nl.switch_delay; nl.switch_ready = false; }
+	pthread_mutex_unlock(&nl.lock);
+	return ok;
+}
+
+bool NetLink_sendDelayVerdict(uint32_t frame, bool go) {
+	uint32_t wire[2] = { htonl(frame), htonl(go ? NETLINK_SWITCH_GO : NETLINK_SWITCH_CANCEL) };
+	return send_command(CMD_DELAY_SWITCH, wire, sizeof(wire));
+}
+
+bool NetLink_takeDelayVerdict(uint32_t* frame, bool* go) {
+	pthread_mutex_lock(&nl.lock);
+	bool ok = nl.verdict_ready;
+	if (ok) { *frame = nl.verdict_frame; *go = nl.verdict_go; nl.verdict_ready = false; }
 	pthread_mutex_unlock(&nl.lock);
 	return ok;
 }

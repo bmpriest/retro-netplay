@@ -699,6 +699,28 @@ static void dual_report_pacing(void) {
  * run - dual_frame or netplay_frame. True when it must wait: the host has
  * reached the switch frame without the guest's answer, and running on could
  * leave the two on different delays. */
+/* A wait at an agreed frame (a delay switch's answers or verdict, the
+ * inputs before leaving rollback) is bounded like any input stall: a peer
+ * gone for good brings the Wait / Solo / Exit overlay, not a frozen frame
+ * (paired play has no other peer-gone check). */
+typedef struct { struct timeval since, last; } AgreedWait;
+static AgreedWait switch_wait, leave_wait;
+static void agreed_wait_done(AgreedWait* w) { memset(w, 0, sizeof(*w)); }
+static bool agreed_wait_expired(AgreedWait* w) {
+	/* Only a continuous wait counts: a peer's menu in between (peer_pause_tick
+	 * runs first and returns) starts it again. */
+	if (w->since.tv_sec && elapsed_ms(&w->last) > 1000) agreed_wait_done(w);
+	if (!w->since.tv_sec) gettimeofday(&w->since, NULL);
+	gettimeofday(&w->last, NULL);
+	if (elapsed_ms(&w->since) <= peer_wait_timeout_ms()) return false;
+	agreed_wait_done(w);
+	const char* why = NetLink_isConnected() ? "Peer stopped answering." : "Peer disconnected.";
+	shim_log("waited %ld ms at an agreed frame: %s\n", peer_wait_timeout_ms(), why);
+	if (dual_link_mode) dual_recoverable_fail(why);
+	else recovery_fail(why);
+	return true;
+}
+
 static bool delay_switch_tick(uint32_t frame) {
 	/* Sessions that do not adapt switch only to leave paired rollback. */
 	if (!delay_adapts() && !(rb_agreed && rb_dual)) return false;
@@ -706,13 +728,14 @@ static bool delay_switch_tick(uint32_t frame) {
 	bool ok;
 	if (NetLink_getRole() == NETLINK_ROLE_CLIENT && NetLink_takeDelaySwitch(&f, &d)) {
 		bool leave = (d & DUAL_SWITCH_LEAVE) != 0;
+		bool verdict = (d & NETLINK_SWITCH_VERDICT) != 0;
 		d &= 0xffu;
 		/* Only a frame we have not reached yet can be switched at by both. */
 		bool accept = !dual_switch_state && (int32_t)(f - frame) > 0 && d >= 1 && d <= 20 &&
 		              (!leave || (rb_active && rb_dual));
 		NetLink_sendDelaySwitchAck(f, accept);
 		if (accept) {
-			dual_switch_state = 2;
+			dual_switch_state = verdict ? 3 : 2;
 			dual_switch_frame = f;
 			dual_switch_delay = (int)d;
 			dual_switch_leave = leave;
@@ -721,16 +744,29 @@ static bool delay_switch_tick(uint32_t frame) {
 		         accept ? "accepted" : "refused, too late:", d, f, frame,
 		         leave ? ", leaving rollback" : "");
 	}
+	bool go;
+	if (NetLink_getRole() == NETLINK_ROLE_CLIENT && NetLink_takeDelayVerdict(&f, &go) &&
+	    dual_switch_state == 3 && f == dual_switch_frame) {
+		dual_switch_state = go ? 2 : 0;
+		if (go) shim_log("host confirmed input delay %d from frame %u\n", dual_switch_delay, f);
+		else shim_log("host called off the switch at frame %u (another device was past it); delay stays %d\n",
+		              f, input_delay);
+	}
 	if (NetLink_getRole() == NETLINK_ROLE_HOST && dual_switch_state == 1 &&
 	    NetLink_allDelaySwitchAcked(dual_switch_frame, &ok)) {
 		dual_switch_state = ok ? 2 : 0;
+		if (dual_switch_verdict) NetLink_sendDelayVerdict(dual_switch_frame, ok);
 		if (!ok) {
 			shim_log("a guest was past frame %u; delay stays %d\n", dual_switch_frame, input_delay);
 			gettimeofday(&delay_changed_at, NULL);
 			if (dual_switch_leave) { dual_switch_leave = 0; rb_leave_requested = 0; }
 		}
 	}
-	if (dual_switch_state == 1 && (int32_t)(frame - dual_switch_frame) >= 0) return true;
+	if ((dual_switch_state == 1 || dual_switch_state == 3) && (int32_t)(frame - dual_switch_frame) >= 0) {
+		if (agreed_wait_expired(&switch_wait)) dual_switch_state = 0;
+		return true;
+	}
+	agreed_wait_done(&switch_wait);
 	/* A leave is carried out by rollback itself (rb_leave_at). */
 	if (dual_switch_state == 2 && frame == dual_switch_frame && !dual_switch_leave) {
 		int old = input_delay;

@@ -242,8 +242,9 @@ static int dual_reset_pending;
  * dual_switch_frame. A rise leaves frames no input was ever scheduled for
  * (dual_gap_lo..hi); both sides play them neutral for both players. */
 #define DUAL_SWITCH_LEAD 120   /* frames ahead the host proposes: ~2 s to answer */
-static int      dual_switch_state;
+static int      dual_switch_state;   /* 3: guest, accepted, waiting for the host's verdict */
 static int      dual_switch_leave;   /* this switch also ends paired rollback */
+static int      dual_switch_verdict; /* host: guests wait for its GO / CANCEL */
 static uint32_t dual_switch_frame;
 static int      dual_switch_delay;
 static uint32_t dual_gap_lo = 1, dual_gap_hi = 0;
