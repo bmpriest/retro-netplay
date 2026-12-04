@@ -7,7 +7,18 @@ fi
 : "${NETPLAY_PAK:=/mnt/SDCARD/App/Netplay}"
 . "$NETPLAY_PAK/launcher/firmware.sh"
 NP=$NETPLAY_PAK
-bin=$(basename "$0")
+# The hook mounted this file as it was then: a Netplay installed since, or a
+# mount the hook could not replace while it was in use, leaves the old one in
+# front of spruce's DS emulator. Hand over to the pak's current copy, under the same name.
+# What spruce ran (drastic, drastic64, dsperate): a handed-over copy keeps it.
+NETPLAY_NDS_BIN=${NETPLAY_NDS_BIN:-$(basename "$0")}
+export NETPLAY_NDS_BIN
+if [ -z "${NETPLAY_SHADOW_CURRENT:-}" ] && [ -f "$NP/launcher/nds-shadow.sh" ] &&
+   command -v cmp >/dev/null 2>&1 && ! cmp -s "$0" "$NP/launcher/nds-shadow.sh"; then
+	echo "[netplay] a newer launcher is installed; running it" >&2
+	NETPLAY_SHADOW_CURRENT=1 exec sh "$NP/launcher/nds-shadow.sh" "$@"
+fi
+bin=$NETPLAY_NDS_BIN
 real=/tmp/netplay/nds/$bin
 [ -x "$real" ] || exit 127
 [ -f "$NETPLAY_STATE/session" ] || exec "$real" "$@"

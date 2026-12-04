@@ -14,6 +14,14 @@ fi
 : "${NETPLAY_PAK:=/mnt/SDCARD/App/Netplay}"
 . "$NETPLAY_PAK/launcher/firmware.sh"
 NP=$NETPLAY_PAK
+# The hook mounted this file as it was then: a Netplay installed since, or a
+# mount the hook could not replace while it was in use, leaves the old one in
+# front of Onion's DraStic. Hand over to the pak's current copy, under the same name.
+if [ -z "${NETPLAY_SHADOW_CURRENT:-}" ] && [ -f "$NP/launcher/nds-shadow.sh" ] &&
+   command -v cmp >/dev/null 2>&1 && ! cmp -s "$0" "$NP/launcher/nds-shadow.sh"; then
+	echo "[netplay] a newer launcher is installed; running it" >&2
+	NETPLAY_SHADOW_CURRENT=1 exec sh "$NP/launcher/nds-shadow.sh" "$@"
+fi
 real=/tmp/netplay/nds/drastic
 [ -x "$real" ] || exit 127
 NETPLAY_SESSION=$NETPLAY_STATE/session

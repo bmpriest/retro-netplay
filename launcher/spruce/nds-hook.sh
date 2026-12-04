@@ -21,7 +21,7 @@ up() {
 		if mounted "$target"; then
 			# Uncover any previous shadow (e.g. App/Netplay <-> App/Netplay-Beta)
 			# so the active pak's shadow is bound in its place.
-			umount "$target" 2>/dev/null || continue
+			umount "$target" 2>/dev/null || umount -l "$target" 2>/dev/null || continue
 		fi
 		if ! mounted "$stash/$bin"; then
 			: > "$stash/$bin"

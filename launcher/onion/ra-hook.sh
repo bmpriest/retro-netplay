@@ -42,7 +42,7 @@ do_up() {
 		# Already covered - by the shadow as it was when first bound. An
 		# updated app replaces that file without touching this mount, so
 		# take the shadow off and cover again with the current one.
-		umount "$RA" 2>/dev/null || { log "cannot uncover retroarch"; return 1; }
+		umount "$RA" 2>/dev/null || umount -l "$RA" 2>/dev/null || { log "cannot uncover retroarch"; return 1; }
 		rm -f "$MARK"
 	fi
 	[ -f "$STASH/retroarch" ] || : > "$STASH/retroarch"

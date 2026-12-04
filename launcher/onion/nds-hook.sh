@@ -24,7 +24,7 @@ up() {
 	# Already covered: by the shadow as it was when first bound. An updated app
 	# replaces that file without touching the mount, so cover again.
 	if mounted "$target"; then
-		umount "$target" || return 1
+		umount "$target" 2>/dev/null || umount -l "$target" || return 1
 	fi
 	if ! mounted "$stash/drastic"; then
 		: > "$stash/drastic"

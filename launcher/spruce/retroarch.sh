@@ -17,9 +17,20 @@ fi
 : "${NETPLAY_PAK:=$SDCARD_PATH/App/Netplay}"
 . "$NETPLAY_PAK/launcher/firmware.sh"
 NP="$NETPLAY_PAK"
+# The hook mounted this file as it was then: a Netplay installed since, or a
+# mount the hook could not replace while it was in use, leaves the old one in
+# front of spruce's RetroArch. Hand over to the pak's current copy, under the same name.
+# What spruce ran (ra64.a133p, ra32.mini...): a handed-over copy keeps it.
+NETPLAY_RA_BIN=${NETPLAY_RA_BIN:-$(basename "$0")}
+export NETPLAY_RA_BIN
+if [ -z "${NETPLAY_SHADOW_CURRENT:-}" ] && [ -f "$NP/launcher/retroarch.sh" ] &&
+   command -v cmp >/dev/null 2>&1 && ! cmp -s "$0" "$NP/launcher/retroarch.sh"; then
+	echo "[netplay] a newer launcher is installed; running it" >&2
+	NETPLAY_SHADOW_CURRENT=1 exec sh "$NP/launcher/retroarch.sh" "$@"
+fi
 
 STASH=/tmp/netplay/ra
-REAL_RA="$STASH/$(basename "$0")"
+REAL_RA="$STASH/$NETPLAY_RA_BIN"
 # Anything unexpected -> behave exactly like stock. Without the stash there is
 # nothing to run, which only happens if this file is executed by hand.
 [ -x "$REAL_RA" ] || { echo "[netplay] no real RetroArch at $REAL_RA" >&2; exit 127; }
@@ -93,7 +104,7 @@ fi
 # 32-bit shim, so both ends execute the same word size. A device whose
 # covered binary already is 32-bit (the A30 itself) just says so.
 SHIM_PLATFORM="$PLATFORM"
-case "$(basename "$0")" in
+case "$NETPLAY_RA_BIN" in
 	ra32*) SHIM_PLATFORM=my282 ;;
 esac
 # The Mini Flip runs the A30's armv7 shim and cores; spruce starts its
@@ -108,7 +119,7 @@ if [ "$SHIM_PLATFORM" != "my282" ] && [ -n "$NETPLAY_SESSION" ] &&
 	# The covered binary's own twin first (ra64.h700 -> ra32.h700): the
 	# builds differ in more than name - the universal 32-bit build has no
 	# fbdev_mali context for the H700's video cfg and dies opening it.
-	covered=$(basename "$0")
+	covered=$NETPLAY_RA_BIN
 	for ra32bin in "ra32.${covered#ra64.}" ra32.universal ra32.h700 ra32.mini ra32.a30; do
 		if [ -x "$STASH/$ra32bin" ]; then
 			REAL_RA="$STASH/$ra32bin"

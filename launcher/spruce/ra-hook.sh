@@ -44,7 +44,12 @@ do_up() {
 			# one here, so uncover and fall through to cover it with
 			# the current shadow. Safe at arm time: nothing launches
 			# between the two mounts.
-			umount "$target" 2>/dev/null || { log "cannot uncover $bin"; n=$((n + 1)); continue; }
+			# A launcher still running from the old file (a game in
+			# progress) keeps it busy: detach it lazily, so that game
+			# keeps the old file and every launch from now on gets the
+			# current one.
+			umount "$target" 2>/dev/null || umount -l "$target" 2>/dev/null ||
+				{ log "cannot uncover $bin"; n=$((n + 1)); continue; }
 		fi
 		[ -f "$STASH/$bin" ] || : > "$STASH/$bin"
 		if ! mounted "$STASH/$bin"; then
