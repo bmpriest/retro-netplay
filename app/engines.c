@@ -83,6 +83,13 @@ static const NS_Engine ENGINES[] = {
 	{ "WS",     "wswan-dual",      "mednafen_wswan",     "together", 3, false, ENG_GATE_NONE, 2 },
 	{ "WSC",    "wswan-dual",      "mednafen_wswan",     "together", 3, false, ENG_GATE_NONE, 2 },
 	{ "PS",     "pcsx_rearmed",    "pcsx_rearmed",       NULL,       1, false, ENG_GATE_NONE, 4 },
+	/* Nintendo 64: ParaLLEl N64, the firmware's own (spruce ships it in its
+	 * 64-bit cores), shared screen with the analog sticks synced. In step
+	 * on two Bricks (60/60 checks, ~59 fps, 2026-11-30); 64-bit devices
+	 * only, and only against the same word size. armN64 1.5 also held
+	 * step (Vulkan, ~55-58 fps) but repeats one desync at frame 300 that a
+	 * resync fixes; Ludicrous desyncs and mupen64plus_next hangs on load. */
+	{ "N64",    "parallel_n64",    "parallel_n64",       NULL,       3, false, ENG_GATE_NONE, 4 },
 	/* Gamate: superwhizkid (ryanmsartor), Netplay's own builds on every
 	 * firmware. First its paired build (Netplay's patch): both Gamates and the
 	 * cable in one core, played shared screen, each device showing its own,

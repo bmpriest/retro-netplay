@@ -31,7 +31,7 @@ typedef struct {
 static const Profile PROFILES[] = {
 	/* Netplay's own link cores: gearsystem-link and race-dual for every word
 	 * size, wswan-dual for 64-bit devices. */
-	{ "spruce 64-bit",          3, "64+32", SPRUCE_CORES SHIPPED ",gearsystem-link,race-dual,wswan-dual", "" },
+	{ "spruce 64-bit",          3, "64+32", SPRUCE_CORES SHIPPED ",gearsystem-link,race-dual,wswan-dual,parallel_n64", "" },
 	{ "spruce A30",             2, "32",    SPRUCE_CORES SHIPPED ",gearsystem-link,race-dual", "" },
 	{ "spruce Mini",            1, "32",    SPRUCE_CORES SHIPPED ",gearsystem-link,race-dual", "" },
 	{ "NextUI 64-bit",          3, "64",    NEXTUI_CORES SHIPPED ",gearsystem-link,race-dual,wswan-dual", "mgba-dual" },
@@ -210,6 +210,9 @@ int main(int argc, char** argv) {
 	expect("spruce 64-bit", "spruce A30", "MS", "picodrive", "");
 	/* Gear-to-Gear: Netplay's own Gearsystem on every device, either word size. */
 	expect("spruce 64-bit", "spruce 64-bit", "GG", "gearsystem-link", "");
+	/* N64: 64-bit devices that both have ParaLLEl N64, and nothing else. */
+	expect("spruce 64-bit", "spruce 64-bit", "N64", "parallel_n64", "");
+	expect("spruce 64-bit", "spruce A30", "N64", "-", "");
 	expect("spruce 64-bit", "NextUI 64-bit", "GG", "gearsystem-link", "");
 	expect("NextUI 64-bit", "NextUI 64-bit", "GG", "gearsystem-link", "");
 	expect("spruce 64-bit", "spruce A30", "GG", "gearsystem-link", "");

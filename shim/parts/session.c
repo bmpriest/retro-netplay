@@ -285,6 +285,17 @@ static const char* const host_decided_options[] = {
 	"armn64_cheat_button", "armn64_cheat_game",
 	"armn64_pak1", "armn64_pak2", "armn64_pak3", "armn64_pak4",
 	"armn64_pak1_card", "armn64_pak2_card", "armn64_pak3_card", "armn64_pak4_card",
+	/* ParaLLEl N64: the CPU core, RSP and graphics plugins and their timing
+	 * are emulation (its renderers draw into RDRAM, which games read back,
+	 * as armN64's do), and so are the 64DD, the paks and the stick mapping.
+	 * Filtering, aspect, overscan and buffering stay each device's own. */
+	"parallel-n64-cpucore", "parallel-n64-rspplugin", "parallel-n64-gfxplugin",
+	"parallel-n64-gfxplugin-accuracy", "parallel-n64-angrylion-sync",
+	"parallel-n64-screensize", "parallel-n64-virefresh", "parallel-n64-framerate",
+	"parallel-n64-bufferswap", "parallel-n64-dithering",
+	"parallel-n64-64dd-hardware", "parallel-n64-boot-device",
+	"parallel-n64-pak1", "parallel-n64-pak2", "parallel-n64-pak3", "parallel-n64-pak4",
+	"parallel-n64-alt-map", "parallel-n64-astick-deadzone", "parallel-n64-astick-sensitivity",
 };
 
 static bool option_is_host_decided(const char* key) {

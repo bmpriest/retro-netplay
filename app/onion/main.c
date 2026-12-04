@@ -1439,7 +1439,7 @@ static const struct { const char *id, *label; } ENGINE_LABELS[] = {
     {"armgba-together", "armGBA"}, {"armgba-separate", "armGBA (Separate)"},
     {"mgba-dual", "mGBA Dual"}, {"gpsp-plus", "gpSP Plus"}, {"gpsp-link", "gpSP"}, {"race-dual", "RACE"},
     {"wswan-dual", "WonderSwan Dual"}, {"pcsx_rearmed", "PCSX reARMed"}, {"superwhizkid", "superwhizkid"},
-    {"superwhizkid-dual", "superwhizkid Dual"},
+    {"superwhizkid-dual", "superwhizkid Dual"}, {"parallel_n64", "ParaLLEl N64"},
 };
 
 static const char *engine_label(const char *e)
@@ -1457,7 +1457,7 @@ static const SystemGroup LINK_SYSTEMS[] = {
 static const SystemGroup SHARED_SYSTEMS[] = {
     {"NES/FC", {"FC", "FDS"}, 2}, {"SNES/SFC", {"SFC"}, 1}, {"Genesis/MD", {"MD"}, 1},
     {"Sega CD/32X", {"SEGACD", "32X"}, 2}, {"Master System", {"MS"}, 1},
-    {"PlayStation", {"PS"}, 1},
+    {"PlayStation", {"PS"}, 1}, {"Nintendo 64", {"N64"}, 1},
 };
 
 /* The session's GBA link: wireless or not, and whether its engine and every

@@ -179,7 +179,7 @@ if [ "${NETPLAY_ALLOW_ANY_CORE:-0}" != "1" ] && [ ! -f /tmp/netplay/allow-any-co
 		genesis_plus_gx_libretro.so|gearsystem_libretro.so|\
 		gearsystem_link_libretro.so|race_dual_libretro.so|\
 		mednafen_wswan_dual_libretro.so|tgbdual_libretro.so|superwhizkid_libretro.so|\
-		superwhizkid_dual_libretro.so) ;;
+		superwhizkid_dual_libretro.so|parallel_n64_libretro.so) ;;
 		*) PLATFORM="$SPRUCE_PLATFORM" exec "$STOCK_RA" "$@" ;;
 	esac
 fi

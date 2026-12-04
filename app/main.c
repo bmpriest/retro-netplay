@@ -1104,6 +1104,7 @@ static const char* engine_label(const char* e) {
 		{ "race-dual", "RACE" }, { "wswan-dual", "WonderSwan Dual" },
 		{ "pcsx_rearmed", "PCSX reARMed" }, { "superwhizkid", "superwhizkid" },
 		{ "superwhizkid-dual", "superwhizkid Dual" },
+		{ "parallel_n64", "ParaLLEl N64" },
 	};
 	for (size_t i = 0; i < sizeof(L) / sizeof(L[0]); i++) if (!strcmp(L[i].id, e)) return L[i].label;
 	return e;
@@ -1207,13 +1208,15 @@ static void build_session_core_rows(void) {
 	sc_system_row("Gamate", GAM, 1);
 	add_row(ROW_HEADING, 0, "Shared Screen", NULL)->small = true;
 	static const char* const FC[] = { "FC", "FDS" }, *const SFC[] = { "SFC" }, *const MD[] = { "MD" },
-	                         *const CD[] = { "SEGACD", "32X" }, *const MS[] = { "MS" }, *const PS[] = { "PS" };
+	                         *const CD[] = { "SEGACD", "32X" }, *const MS[] = { "MS" }, *const PS[] = { "PS" },
+	                         *const N64[] = { "N64" };
 	sc_system_row("NES/FC", FC, 2);
 	sc_system_row("SNES/SFC", SFC, 1);
 	sc_system_row("Genesis/MD", MD, 1);
 	sc_system_row("Sega CD/32X", CD, 2);
 	sc_system_row("Master System", MS, 1);
 	sc_system_row("PlayStation", PS, 1);
+	sc_system_row("Nintendo 64", N64, 1);
 }
 
 static void build_menu_rows(void) {
