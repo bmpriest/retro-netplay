@@ -1,0 +1,342 @@
+superwhizkid: a paired build (-DSWK_DUAL) for Netplay
+
+Two Gamates and the link cable between them in one core, run in lockstep
+instruction by instruction, so the cable is exact and the pair is one
+deterministic, serializable machine: Netplay plays it shared screen (each
+device shows its own Gamate; only buttons cross the network), with
+rollback. Pad 1 plays Gamate 1 and pad 2 Gamate 2; superwhizkid_dual_screen
+(1P/2P) picks the Gamate this device shows and hears, and
+superwhizkid_dual_link connects the cable. library_name "superwhizkid Dual";
+no netpacket interface. The intro skip and tap latch act on one console, so
+the paired build leaves them off. The system RAM it reports is Gamate 1's
+on every device, so frontends comparing game memory see the same console.
+Without SWK_DUAL the core is unchanged.
+
+diff --git a/libretro/gamate.c b/libretro/gamate.c
+index 4bb7bd7..b50d686 100644
+--- a/libretro/gamate.c
++++ b/libretro/gamate.c
+@@ -14,7 +14,21 @@ static retro_video_refresh_t videoCb;
+ static retro_audio_sample_batch_t audioCb;
+ static retro_input_poll_t inputPollCb;
+ static retro_input_state_t inputStateCb;
++#ifdef SWK_DUAL
++/* Netplay's paired build: two Gamates and the link cable between them in one
++ * core, run in lockstep instruction by instruction, so the cable is exact and
++ * the whole pair is one deterministic, serializable machine. Pad 1 plays
++ * console 1, pad 2 console 2; superwhizkid_dual_screen picks which console
++ * this frontend shows and hears. Everything that emulates touches both; only
++ * presentation reads `gamate`, the viewed one. */
++static struct Gamate machines[2];
++static unsigned viewed;
++static bool dualLink = true;
++static int16_t otherAudio[4096 * 2];
++#define gamate machines[viewed]
++#else
+ static struct Gamate gamate;
++#endif
+ static bool loaded;
+ enum { DEBUG_FRAMEBUFFER_WIDTH = 256, DEBUG_FRAMEBUFFER_HEIGHT = 256 };
+ static uint16_t video[DEBUG_FRAMEBUFFER_WIDTH * DEBUG_FRAMEBUFFER_HEIGHT];
+@@ -272,6 +286,33 @@ static void linkDisconnected(uint16_t clientId) {
+ 	}
+ }
+ 
++#ifdef SWK_DUAL
++/* A bit leaving one Gamate's UART reaches the other's at once: the two run
++ * within one instruction of each other, the one behind always next. */
++static void dualLinkBit(void* context, bool bit) {
++	unsigned from = (unsigned) (uintptr_t) context;
++	if (dualLink && loaded) gamateUartReceiveBit(&machines[from ^ 1], bit);
++}
++
++static void runDualFrame(void) {
++	if (!dualLink) {
++		gamateRunFrame(&machines[0]);
++		gamateRunFrame(&machines[1]);
++		return;
++	}
++	struct Gamate* a = &machines[0];
++	struct Gamate* b = &machines[1];
++	a->frameDone = b->frameDone = false;
++	a->audioCount = b->audioCount = 0;
++	while (!a->frameDone || !b->frameDone) {
++		struct Gamate* m = a->frameDone ? b : b->frameDone ? a :
++			a->masterClocks <= b->masterClocks ? a : b;
++		unsigned clocks = gamateCpuStep(m) * 2;
++		gamateRunClocks(m, clocks ? clocks : 2);
++	}
++}
++#endif
++
+ static void runLinkedFrame(void) {
+ 	gamate.frameDone = false;
+ 	gamate.audioCount = 0;
+@@ -361,6 +402,20 @@ void retro_set_environment(retro_environment_t cb) {
+ 				{ "swk", "SWK (gamate_bios_swk.bin)" }, { NULL, NULL } }, "umc" },
+ 		{ "superwhizkid_skip_intro", "Skip BIOS intro", "Runs the BIOS logo sequence instantly at power-on and reset, starting at the cartridge.",
+ 			{ { "off", NULL }, { "on", NULL }, { NULL, NULL } }, "off" },
++#ifdef SWK_DUAL
++		{
++			"superwhizkid_dual_screen", "Screen",
++			"Which Gamate this device shows and hears; pad 1 plays Gamate 1, pad 2 Gamate 2.",
++			{ { "1P", "Gamate 1" }, { "2P", "Gamate 2" }, { NULL, NULL } },
++			"1P"
++		},
++		{
++			"superwhizkid_dual_link", "Link Cable",
++			"Connects the two Gamates' link ports.",
++			{ { "on", "Connected" }, { "off", "Disconnected" }, { NULL, NULL } },
++			"on"
++		},
++#endif
+ 		{ NULL, NULL, NULL, { { NULL, NULL } }, NULL }
+ 	};
+ 	static const struct retro_variable baseVariables[] = {
+@@ -373,11 +428,16 @@ void retro_set_environment(retro_environment_t cb) {
+ 		{ "superwhizkid_debug_full_framebuffer", "Debug: Display Full Framebuffer; off|on" },
+ 		{ "superwhizkid_bios", "BIOS Priority; umc|bit|swk" },
+ 		{ "superwhizkid_skip_intro", "Skip BIOS intro; off|on" },
++#ifdef SWK_DUAL
++		{ "superwhizkid_dual_screen", "Screen; 1P|2P" },
++		{ "superwhizkid_dual_link", "Link Cable; on|off" },
++#endif
+ 		{ NULL, NULL }
+ 	};
+-	static struct retro_core_option_definition optionsV1[25];
+-	static struct retro_core_option_v2_definition optionsV2[25];
+-	static struct retro_variable variables[25];
++	/* 9 base options (11 paired), 15 custom-palette channels, terminator. */
++	static struct retro_core_option_definition optionsV1[27];
++	static struct retro_core_option_v2_definition optionsV2[27];
++	static struct retro_variable variables[27];
+ 	static struct retro_core_option_v2_category categories[] = {
+ 		{ "custom_palette", "Custom Palette", "RGB565 channels for the four LCD shades and maximum-contrast ink." },
+ 		{ NULL, NULL, NULL }
+@@ -603,6 +663,21 @@ static void readOptions(void) {
+ 	var.key = "superwhizkid_skip_intro";
+ 	var.value = NULL;
+ 	skipIntro = environCb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value && !strcmp(var.value, "on");
++#ifdef SWK_DUAL
++	/* Both consoles boot alike on every device; the intro skip and the tap
++	 * latch act on one console and would set them apart. */
++	skipIntro = false;
++	tapLatch = false;
++	var.key = "superwhizkid_dual_screen";
++	var.value = NULL;
++	unsigned newViewed = environCb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value &&
++		!strcmp(var.value, "2P") ? 1 : 0;
++	if (newViewed != viewed) { lcdSnap = flickerSnap = true; resetAudioPresentation(); }
++	viewed = newViewed;
++	var.key = "superwhizkid_dual_link";
++	var.value = NULL;
++	dualLink = !(environCb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value && !strcmp(var.value, "off"));
++#endif
+ 
+ 	var.key = "superwhizkid_lcd_ghosting";
+ 	var.value = NULL;
+@@ -774,8 +849,15 @@ void retro_set_input_poll(retro_input_poll_t cb) { inputPollCb = cb; }
+ void retro_set_input_state(retro_input_state_t cb) { inputStateCb = cb; }
+ 
+ void retro_init(void) {
++#ifdef SWK_DUAL
++	for (unsigned m = 0; m < 2; m++) {
++		gamateInit(&machines[m]);
++		gamateSetLink(&machines[m], dualLinkBit, (void*) (uintptr_t) m);
++	}
++#else
+ 	gamateInit(&gamate);
+ 	gamateSetLink(&gamate, queueLinkBit, NULL);
++#endif
+ 	selectedPalette = originalPalette;
+ 	contrastLevel = 8;
+ 	buildContrastPalette();
+@@ -808,20 +890,37 @@ void retro_init(void) {
+ 		linkStart, linkReceive, linkStop, linkPoll, linkConnected, linkDisconnected,
+ 		"superwhizkid-gamate-link-1"
+ 	};
++#ifndef SWK_DUAL
+ 	environCb(RETRO_ENVIRONMENT_SET_NETPACKET_INTERFACE, (void*) &netpacket);
++#else
++	(void) netpacket;
++	static const struct retro_controller_description pads[] = { { "Gamate", RETRO_DEVICE_JOYPAD } };
++	static const struct retro_controller_info both[] = { { pads, 1 }, { pads, 1 }, { NULL, 0 } };
++	environCb(RETRO_ENVIRONMENT_SET_CONTROLLER_INFO, (void*) both);
++#endif
+ }
+ 
+ void retro_deinit(void) {
+ 	setFastForwardOverride(false);
+ 	linkStop();
++#ifdef SWK_DUAL
++	gamateFree(&machines[0]);
++	gamateFree(&machines[1]);
++#else
+ 	gamateFree(&gamate);
++#endif
+ }
+ unsigned retro_api_version(void) { return RETRO_API_VERSION; }
+ 
+ void retro_get_system_info(struct retro_system_info* info) {
+ 	memset(info, 0, sizeof(*info));
++#ifdef SWK_DUAL
++	info->library_name = "superwhizkid Dual";
++	info->library_version = "0.6.0-dual1";
++#else
+ 	info->library_name = "superwhizkid";
+ 	info->library_version = "0.6.0";
++#endif
+ 	info->valid_extensions = "bin|gam";
+ 	info->need_fullpath = false;
+ 	info->block_extract = false;
+@@ -867,7 +966,12 @@ void retro_reset(void) {
+ 	pendingPresses = 0;
+ 	contrastShortcutButtons = 0;
+ 	clearReceivedLink();
++#ifdef SWK_DUAL
++	gamateReset(&machines[0]);
++	gamateReset(&machines[1]);
++#else
+ 	gamateReset(&gamate);
++#endif
+ 	resetAudioPresentation();
+ 	if (skipIntro) skipIntroOrReset();
+ 	lcdSnap = flickerSnap = true;
+@@ -892,8 +996,14 @@ static void readInput(void) {
+ 		environCb(RETRO_ENVIRONMENT_SET_VARIABLE, &contrast);
+ 	}
+ 	contrastShortcutButtons = shortcuts;
++#ifdef SWK_DUAL
++	for (unsigned port = 0; port < 2; port++) {
++#else
++	{
++	unsigned port = 0;
++#endif
+ 	uint8_t buttons = 0xFF;
+-#define BUTTON(id, bit) do { if (inputStateCb(0, RETRO_DEVICE_JOYPAD, 0, id)) buttons &= ~(1 << bit); } while (0)
++#define BUTTON(id, bit) do { if (inputStateCb(port, RETRO_DEVICE_JOYPAD, 0, id)) buttons &= ~(1 << bit); } while (0)
+ 	BUTTON(RETRO_DEVICE_ID_JOYPAD_UP, 0);
+ 	BUTTON(RETRO_DEVICE_ID_JOYPAD_DOWN, 1);
+ 	BUTTON(RETRO_DEVICE_ID_JOYPAD_LEFT, 2);
+@@ -903,14 +1013,18 @@ static void readInput(void) {
+ 	BUTTON(RETRO_DEVICE_ID_JOYPAD_START, 6);
+ 	BUTTON(RETRO_DEVICE_ID_JOYPAD_SELECT, 7);
+ #undef BUTTON
+-	int16_t analogX = inputStateCb(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
++	int16_t analogX = inputStateCb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
+ 		RETRO_DEVICE_ID_ANALOG_X);
+-	int16_t analogY = inputStateCb(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
++	int16_t analogY = inputStateCb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
+ 		RETRO_DEVICE_ID_ANALOG_Y);
+ 	if (analogY < -0x4000) buttons &= ~(1 << 0);
+ 	if (analogY > 0x4000) buttons &= ~(1 << 1);
+ 	if (analogX < -0x4000) buttons &= ~(1 << 2);
+ 	if (analogX > 0x4000) buttons &= ~(1 << 3);
++#ifdef SWK_DUAL
++	machines[port].buttons = buttons;
++	}
++#else
+ 	if (tapLatch) {
+ 		pendingPresses |= (uint8_t) ~buttons;
+ 		gamate.buttons = buttons & (uint8_t) ~pendingPresses;
+@@ -918,6 +1032,8 @@ static void readInput(void) {
+ 		gamate.buttons = buttons;
+ 		pendingPresses = 0;
+ 	}
++	}
++#endif
+ }
+ 
+ void retro_run(void) {
+@@ -926,12 +1042,18 @@ void retro_run(void) {
+ 	if (environCb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated) readOptions();
+ 	readInput();
+ 	uint64_t controllerReads = gamate.diagnostics.controllerReads;
++#ifdef SWK_DUAL
++	gamateSetAudio(&machines[viewed], audio, sizeof(audio) / sizeof(audio[0]) / 2, 48000);
++	gamateSetAudio(&machines[viewed ^ 1], otherAudio, sizeof(otherAudio) / sizeof(otherAudio[0]) / 2, 48000);
++	runDualFrame();
++#else
+ 	gamateSetAudio(&gamate, audio, sizeof(audio) / sizeof(audio[0]) / 2, 48000);
+ 	linkCanSend = true;
+ 	if (linkReceiveCount) runLinkedFrame();
+ 	else gamateRunFrame(&gamate);
+ 	flushLink();
+ 	linkCanSend = false;
++#endif
+ 	if (gamate.diagnostics.controllerReads != controllerReads) pendingPresses = 0;
+ 	renderLcd();
+ 	if (fullFramebuffer) renderFullFramebuffer();
+@@ -1000,7 +1122,12 @@ bool retro_load_game(const struct retro_game_info* game) {
+ 		message("superwhizkid: gamate_bios_umc.bin, gamate_bios_bit.bin or gamate_bios_swk.bin is required");
+ 		return false;
+ 	}
++#ifdef SWK_DUAL
++	if (!gamateLoad(&machines[0], game->data, game->size, bios, sizeof(bios)) ||
++			!gamateLoad(&machines[1], game->data, game->size, bios, sizeof(bios))) {
++#else
+ 	if (!gamateLoad(&gamate, game->data, game->size, bios, sizeof(bios))) {
++#endif
+ 		message("superwhizkid: unsupported cartridge size");
+ 		return false;
+ 	}
+@@ -1028,16 +1155,39 @@ void retro_unload_game(void) {
+ 	linkBitCount = 0;
+ 	clearReceivedLink();
+ 	resetAudioPresentation();
++#ifdef SWK_DUAL
++	gamateFree(&machines[0]);
++	gamateFree(&machines[1]);
++#else
+ 	gamateFree(&gamate);
++#endif
+ 	loaded = false;
+ 	loadedAutoProfile = NULL;
+ }
+ 
+ unsigned retro_get_region(void) { return RETRO_REGION_NTSC; }
++#ifdef SWK_DUAL
++/* Both Gamates, one after the other. */
++size_t retro_serialize_size(void) {
++	return gamateStateSize(&machines[0]) + gamateStateSize(&machines[1]);
++}
++bool retro_serialize(void* data, size_t size) {
++	size_t first = gamateStateSize(&machines[0]);
++	return loaded && size >= retro_serialize_size() &&
++		gamateSaveState(&machines[0], data, first) &&
++		gamateSaveState(&machines[1], (uint8_t*) data + first, size - first);
++}
++bool retro_unserialize(const void* data, size_t size) {
++	size_t first = gamateStateSize(&machines[0]);
++	if (!loaded || size < retro_serialize_size() ||
++			!gamateLoadState(&machines[0], data, first) ||
++			!gamateLoadState(&machines[1], (const uint8_t*) data + first, size - first)) return false;
++#else
+ size_t retro_serialize_size(void) { return gamateStateSize(&gamate); }
+ bool retro_serialize(void* data, size_t size) { return loaded && gamateSaveState(&gamate, data, size); }
+ bool retro_unserialize(const void* data, size_t size) {
+ 	if (!loaded || !gamateLoadState(&gamate, data, size)) return false;
++#endif
+ 	clearReceivedLink();
+ 	contrastShortcutButtons = 0;
+ 	lcdSnap = flickerSnap = true;
+@@ -1047,9 +1197,17 @@ bool retro_unserialize(const void* data, size_t size) {
+ void retro_cheat_reset(void) { }
+ void retro_cheat_set(unsigned index, bool enabled, const char* code) { (void) index; (void) enabled; (void) code; }
+ 
++#ifdef SWK_DUAL
++/* Gamate 1's, whichever this device shows: a frontend comparing game memory
++ * between devices (Netplay's rollback checks) must see the same console on
++ * each. */
++#define memoryGamate machines[0]
++#else
++#define memoryGamate gamate
++#endif
+ void* retro_get_memory_data(unsigned id) {
+-	return loaded && id == RETRO_MEMORY_SYSTEM_RAM ? gamate.ram : NULL;
++	return loaded && id == RETRO_MEMORY_SYSTEM_RAM ? memoryGamate.ram : NULL;
+ }
+ size_t retro_get_memory_size(unsigned id) {
+-	return loaded && id == RETRO_MEMORY_SYSTEM_RAM ? sizeof(gamate.ram) : 0;
++	return loaded && id == RETRO_MEMORY_SYSTEM_RAM ? sizeof(memoryGamate.ram) : 0;
+ }

@@ -279,30 +279,36 @@ cores-gearsystem: $(GEARSYSTEM_STAMP)
 			"$$(strings $$c | grep -c gearsystem_link_enable)"; \
 	done
 
-# superwhizkid (Gamate): its link cable over netpacket, one Gamate per device
-# (the link path). Netplay's own pinned build on every firmware.
+# superwhizkid (Gamate). Two builds from one pinned, patched source: the link
+# build (its cable over netpacket, one Gamate per device: the link path) and
+# the paired build (both Gamates and the cable in one core, played shared
+# screen, with rollback). Netplay's own on every firmware.
 SUPERWHIZKID_SRC    := $(CORE_SRC_ROOT)/superwhizkid
 SUPERWHIZKID_REPO   := https://github.com/ryanmsartor/superwhizkid.git
 SUPERWHIZKID_REV    := 9ff32b3f7c9fc69ba14e3fabf16f8e56f0e8b979
-SUPERWHIZKID_STAMP  := $(SUPERWHIZKID_SRC)/.netplay-$(SUPERWHIZKID_REV)
+SUPERWHIZKID_PATCH  := cores/patches/superwhizkid-001-paired.patch
+SUPERWHIZKID_STAMP  := $(SUPERWHIZKID_SRC)/.netplay-patched-$(SUPERWHIZKID_REV)
 SUPERWHIZKID_CORE   := dist/cores-experimental/aarch64/superwhizkid_libretro.so
 SUPERWHIZKID_CORE32 := dist/cores-experimental/armv7/superwhizkid_libretro.so
+SUPERWHIZKID_DUAL_CORE   := dist/cores-experimental/aarch64/superwhizkid_dual_libretro.so
+SUPERWHIZKID_DUAL_CORE32 := dist/cores-experimental/armv7/superwhizkid_dual_libretro.so
 
-$(SUPERWHIZKID_STAMP):
+$(SUPERWHIZKID_STAMP): $(SUPERWHIZKID_PATCH)
 	@rm -rf "$(SUPERWHIZKID_SRC)"
 	@mkdir -p "$(CORE_SRC_ROOT)"
 	@git clone -q "$(SUPERWHIZKID_REPO)" "$(SUPERWHIZKID_SRC)"
 	@git -C "$(SUPERWHIZKID_SRC)" checkout -q "$(SUPERWHIZKID_REV)"
+	@patch -s -d "$(SUPERWHIZKID_SRC)" -p1 < $(SUPERWHIZKID_PATCH)
 	@touch $@
 
 cores-superwhizkid: $(SUPERWHIZKID_STAMP)
 	@echo "== superwhizkid aarch64"
 	@$(MAKE) -s -C "$(BUILDER)" build PLATFORM=tg5040 PROJECT="$$PWD" \
-		CMD="sh cores/build-superwhizkid.sh aarch64 $(SUPERWHIZKID_SRC) $(SUPERWHIZKID_CORE)"
+		CMD="sh cores/build-superwhizkid.sh aarch64 $(SUPERWHIZKID_SRC) $(SUPERWHIZKID_CORE) $(SUPERWHIZKID_DUAL_CORE)"
 	@echo "== superwhizkid armv7"
 	@$(MAKE) -s -C "$(BUILDER)" build PLATFORM=my282 PROJECT="$$PWD" \
-		CMD="sh cores/build-superwhizkid.sh armv7 $(SUPERWHIZKID_SRC) $(SUPERWHIZKID_CORE32)"
-	@ls -la $(SUPERWHIZKID_CORE) $(SUPERWHIZKID_CORE32) | awk '{printf "   %-58s %s bytes\n", $$NF, $$5}'
+		CMD="sh cores/build-superwhizkid.sh armv7 $(SUPERWHIZKID_SRC) $(SUPERWHIZKID_CORE32) $(SUPERWHIZKID_DUAL_CORE32)"
+	@ls -la $(SUPERWHIZKID_CORE) $(SUPERWHIZKID_CORE32) $(SUPERWHIZKID_DUAL_CORE) $(SUPERWHIZKID_DUAL_CORE32) | awk '{printf "   %-58s %s bytes\n", $$NF, $$5}'
 
 # RACE (Neo Geo Pocket) with Ninoh-FOX's dual link plus Netplay's resync:
 # both consoles on each device, buttons over netpacket (the link path).
@@ -904,7 +910,7 @@ dist-spruce: $(foreach p,$(SPRUCE_PLATFORMS),check-shim-$(if $(filter my285,$(p)
 		fi && \
 		cp dist/cores/$$p/gambatte_libretro.so dist/cores/$$p/gpsp_libretro.so \
 		   dist/cores-experimental/$$p/gambatte_dual_libretro.so "$$D/cores/override/$$p/" || exit 1; \
-		case $$p in my282) gs=$(GEARSYSTEM_LINK_CORE32) tg=$(TGBDUAL_CORE32) gp=$(GPSP_PLUS_CORE32) sw=$(SUPERWHIZKID_CORE32) ;; *) gs=$(GEARSYSTEM_LINK_CORE) tg=$(TGBDUAL_CORE) gp=$(GPSP_PLUS_CORE) sw=$(SUPERWHIZKID_CORE) ;; esac; \
+		case $$p in my282) gs=$(GEARSYSTEM_LINK_CORE32) tg=$(TGBDUAL_CORE32) gp=$(GPSP_PLUS_CORE32) sw="$(SUPERWHIZKID_CORE32) $(SUPERWHIZKID_DUAL_CORE32)" ;; *) gs=$(GEARSYSTEM_LINK_CORE) tg=$(TGBDUAL_CORE) gp=$(GPSP_PLUS_CORE) sw="$(SUPERWHIZKID_CORE) $(SUPERWHIZKID_DUAL_CORE)" ;; esac; \
 		cp $$gs $$gp $$sw "$$D/cores/override/$$p/" || exit 1; \
 		if [ -f "$$tg" ]; then cp "$$tg" "$$D/cores/override/$$p/"; else echo "   (no $$tg: no TGB Dual engine)"; fi; \
 		case " $(MGBA_PLATFORMS) " in *" $$p "*) \
@@ -953,7 +959,7 @@ check-spruce-app-%:
 ONION_STAGE   := dist/stage-onion
 ONION_OVERRIDE_CORES := $(addprefix dist/cores/my282/,$(addsuffix _libretro.so,gambatte gpsp mgba)) \
                        $(addprefix dist/cores-experimental/my282/,$(addsuffix _libretro.so,gambatte_dual mgba_dual)) \
-                       $(GEARSYSTEM_LINK_CORE32) $(TGBDUAL_CORE32) $(GPSP_PLUS_CORE32) $(SUPERWHIZKID_CORE32)
+                       $(GEARSYSTEM_LINK_CORE32) $(TGBDUAL_CORE32) $(GPSP_PLUS_CORE32) $(SUPERWHIZKID_CORE32) $(SUPERWHIZKID_DUAL_CORE32)
 ONION_COMPAT_CORES := $(addprefix dist/compatibility/armv7/,$(addsuffix _libretro.so,$(COMPAT_CORES)))
 # The Miyoo-UI checkout (widgets branch); app/onion finds one beside my-paks
 # when this is empty.
@@ -1119,7 +1125,7 @@ dist-base: $(BASE_DIST_CHECKS)
 		   "$(BASE_STAGE)/$(PAK)/cores/override/$$p/"; \
 		cp dist/cores-experimental/$$p/gambatte_dual_libretro.so \
 		   "$(BASE_STAGE)/$(PAK)/cores/override/$$p/"; \
-		case $$p in my282|my285) gs=$(GEARSYSTEM_LINK_CORE32) tg=$(TGBDUAL_CORE32) gp=$(GPSP_PLUS_CORE32) sw=$(SUPERWHIZKID_CORE32) ;; *) gs=$(GEARSYSTEM_LINK_CORE) tg=$(TGBDUAL_CORE) gp=$(GPSP_PLUS_CORE) sw=$(SUPERWHIZKID_CORE) ;; esac; \
+		case $$p in my282|my285) gs=$(GEARSYSTEM_LINK_CORE32) tg=$(TGBDUAL_CORE32) gp=$(GPSP_PLUS_CORE32) sw="$(SUPERWHIZKID_CORE32) $(SUPERWHIZKID_DUAL_CORE32)" ;; *) gs=$(GEARSYSTEM_LINK_CORE) tg=$(TGBDUAL_CORE) gp=$(GPSP_PLUS_CORE) sw="$(SUPERWHIZKID_CORE) $(SUPERWHIZKID_DUAL_CORE)" ;; esac; \
 		cp $$gs $$gp $$sw "$(BASE_STAGE)/$(PAK)/cores/override/$$p/"; \
 		if [ -f "$$tg" ]; then cp "$$tg" "$(BASE_STAGE)/$(PAK)/cores/override/$$p/"; fi; \
 	done
@@ -1211,7 +1217,7 @@ check-netplay-cores:
 	@test -f $(WSWAN_DUAL_CORE) || { echo "missing $(WSWAN_DUAL_CORE) - run 'make cores-wswan-dual' first"; exit 1; }
 	@for c in $(GPSP_PLUS_CORE) $(GPSP_PLUS_CORE32); do test -f $$c || { \
 		echo "missing $$c - run 'make cores-gpsp-plus' first"; exit 1; }; done
-	@for c in $(SUPERWHIZKID_CORE) $(SUPERWHIZKID_CORE32); do test -f $$c || { \
+	@for c in $(SUPERWHIZKID_CORE) $(SUPERWHIZKID_CORE32) $(SUPERWHIZKID_DUAL_CORE) $(SUPERWHIZKID_DUAL_CORE32); do test -f $$c || { \
 		echo "missing $$c - run 'make cores-superwhizkid' first"; exit 1; }; done
 	@for p in $(MGBA_PLATFORMS); do \
 		test -f dist/cores/$$p/mgba_libretro.so || { echo "missing mGBA core $$p"; exit 1; }; \

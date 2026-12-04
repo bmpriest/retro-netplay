@@ -1439,6 +1439,7 @@ static const struct { const char *id, *label; } ENGINE_LABELS[] = {
     {"armgba-together", "armGBA"}, {"armgba-separate", "armGBA (Separate)"},
     {"mgba-dual", "mGBA Dual"}, {"gpsp-plus", "gpSP Plus"}, {"gpsp-link", "gpSP"}, {"race-dual", "RACE"},
     {"wswan-dual", "WonderSwan Dual"}, {"pcsx_rearmed", "PCSX reARMed"}, {"superwhizkid", "superwhizkid"},
+    {"superwhizkid-dual", "superwhizkid Dual"},
 };
 
 static const char *engine_label(const char *e)

@@ -162,6 +162,12 @@ static const CoreProfile CORE_PROFILES[] = {
 	 * per device; each received bit lands at the sender's clock mapped onto
 	 * this device's. */
 	{ .label = "superwhizkid", .exact = "superwhizkid", .link = 1 },
+	/* Netplay's paired superwhizkid: both Gamates and the cable in one core,
+	 * pad 1 on Gamate 1 and pad 2 on Gamate 2; each device shows and hears
+	 * its own. */
+	{ .label = "superwhizkid Dual", .exact = "superwhizkid Dual", .consoles = 2,
+	  .view = { { "superwhizkid_dual_screen", { "1P", "2P" } } },
+	  .forced = { { "superwhizkid_dual_link", "on" } } },
 	/* FCEUmm (NES): its plain pad on ports 3-4 turns the Four Score on only
 	 * for the games in its own list; its "gamepad" subclass turns it on for
 	 * any game. Harmless for a two-player game (it reads 8 bits per port). */

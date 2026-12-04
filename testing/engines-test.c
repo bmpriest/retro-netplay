@@ -26,7 +26,7 @@ typedef struct {
 	"gambatte-dual,gambatte-link,armgba-together,armgba-separate,mgba-dual,gpsp-link,pcsx_rearmed"
 #define NEXTUI_CORES "fceumm,snes9x,supafaust,picodrive,gambatte-dual,gambatte-link,gpsp-link,pcsx_rearmed"
 /* Netplay ships gpSP Plus and superwhizkid for every platform (cores/override). */
-#define SHIPPED ",gpsp-plus,superwhizkid"
+#define SHIPPED ",gpsp-plus,superwhizkid,superwhizkid-dual"
 
 static const Profile PROFILES[] = {
 	/* Netplay's own link cores: gearsystem-link and race-dual for every word

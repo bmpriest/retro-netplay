@@ -1103,6 +1103,7 @@ static const char* engine_label(const char* e) {
 		{ "mgba-dual", "mGBA Dual" }, { "gpsp-plus", "gpSP Plus" }, { "gpsp-link", "gpSP" },
 		{ "race-dual", "RACE" }, { "wswan-dual", "WonderSwan Dual" },
 		{ "pcsx_rearmed", "PCSX reARMed" }, { "superwhizkid", "superwhizkid" },
+		{ "superwhizkid-dual", "superwhizkid Dual" },
 	};
 	for (size_t i = 0; i < sizeof(L) / sizeof(L[0]); i++) if (!strcmp(L[i].id, e)) return L[i].label;
 	return e;
