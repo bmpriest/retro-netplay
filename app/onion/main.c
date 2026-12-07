@@ -1163,12 +1163,13 @@ static void cores(void)
 /* ------------------------------------------------------------ configuration */
 
 enum {
-    SET_PROTOCOL = 1, SET_HYBRID, SET_ROLLBACK, SET_COMPAT, SET_POWERSAVE,
+    SET_PROTOCOL = 1, SET_HYBRID, SET_ROLLBACK, SET_COMPAT, SET_POWERSAVE, SET_ADHOC_SWITCH,
 };
 
 static void settings(void)
 {
     static char out[OUT_MAX];
+    static char st[OUT_MAX];
     static ListRow rows[ROWS_MAX];
     List list;
     int keep = SET_PROTOCOL;
@@ -1203,6 +1204,14 @@ static void settings(void)
                  : !strcmp(ps_hint, "stray") ? "Power saving stays off until the next reboot"
                  : !strcmp(ps_hint, "unapplied") ? "The radio is still saving power in this session"
                  : "May improve connection timing");
+        /* Read when this device next hosts ad hoc (NS_hotspotStart): the
+         * station leaves the house network so the AP can take the quietest
+         * channel instead of the router's. */
+        char *const sargs[] = {"status", NULL};
+        if (ask(sargs, st, sizeof st) && field_on(st, "can_host_adhoc"))
+            list_add(&list, SET_ADHOC_SWITCH, "Ad Hoc Network Switch",
+                     field_on(out, "adhoc_switch") ? "On" : "Off",
+                     "Leaves your Wi-Fi to host ad hoc on a quieter channel");
         list_select_id(&list, keep);
         int r = menu_ex("Settings", NULL, &list, "{A} Change    {B} Back", BTN_NONE, 0, true);
         if (r == MENU_BACK) return;
@@ -1232,6 +1241,9 @@ static void settings(void)
                                      "This may reload the Wi-Fi driver for several seconds."))
                 continue;
             char *const a[] = {"powersave", off_now ? "on" : "off", NULL};
+            attempt("Settings", "Applying change", a);
+        } else if (id == SET_ADHOC_SWITCH) {
+            char *const a[] = {"set", "adhoc_switch", field_on(out, "adhoc_switch") ? "0" : "1", NULL};
             attempt("Settings", "Applying change", a);
         }
     }

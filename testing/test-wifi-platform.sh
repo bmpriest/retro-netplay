@@ -153,6 +153,68 @@ mkstub wpa_cli 'case "$*" in *status*) echo "ssid=home"; echo "wpa_state=ASSOCIA
 run assoc && bad "ASSOCIATED counted as ready" || ok "ASSOCIATED is not treated as ready"
 
 echo
+echo "== my285 on Onion: the 8188fu reload is done when the driver reads the new state"
+# Not an address: a Flip with no saved network, or one its router turns away,
+# never gets one, and the old reload then reloaded with Onion's defaults
+# (power save back on) and failed after ~100 s.
+newenv my285
+OR="$ROOT/onion"; rm -rf "$OR"; mkdir -p "$OR/net" "$OR/params" "$OR/sd/miyoo/app"
+export NETPLAY_FIRMWARE=onion SDCARD_PATH="$OR/sd" NP_SYS_NET="$OR/net" NP_RTW_PARAMS="$OR/params" \
+	NP_AXP_TEST="$BIN/axp_test" NP_ONION_WPA_CONF="$OR/wpa.conf" NP_ONION_IP_WAIT=2
+: > "$OR/sd/8188fu.ko"
+echo 2 > "$OR/params/rtw_power_mgnt"
+mkstub sleep 'exit 0'
+mkstub ifconfig 'exit 0'
+mkstub rmmod 'rm -rf "'"$OR"'/net/wlan0"'
+# Cutting the radio's rail takes wlan0 with it (this host has no 8188fu in
+# /proc/modules, so the rmmod loop never runs here).
+mkstub axp_test '[ "$1" = wifioff ] && rm -rf "'"$OR"'/net/wlan0"; exit 0'
+mkstub udhcpc '[ -f "'"$OR"'/router-ok" ] && touch "'"$ROOT"'/ip-up"; exit 0'
+mkstub wpa_supplicant 'exit 0'
+cp "$BIN/wpa_supplicant" "$OR/sd/miyoo/app/wpa_supplicant"
+# insmod latches rtw_power_mgnt as given (2 when not given) and brings wlan0.
+mkstub insmod 'm=2; for a in "$@"; do case "$a" in rtw_power_mgnt=*) m=${a#*=};; esac; done
+echo "$m" > "'"$OR"'/params/rtw_power_mgnt"; mkdir -p "'"$OR"'/net/wlan0"'
+loads() { grep -c '^insmod' "$ROOT/calls"; }
+
+check "power save read from the latched parameter" "$(run powersave-get)" "on"
+: > "$ROOT/calls"; rm -f "$ROOT/ip-up"
+run powersave-reload off 2>/dev/null
+check "no saved network: off without an address" "$?" "0"
+check "no saved network: one load, no fallback" "$(loads)" "1"
+check "no saved network: power save stays off" "$(run powersave-get)" "off"
+
+printf 'ctrl_interface=/var/run/wpa_supplicant\nnetwork={\n\tssid="home"\n}\n' > "$OR/wpa.conf"
+echo 2 > "$OR/params/rtw_power_mgnt"; : > "$ROOT/calls"; rm -f "$ROOT/ip-up"
+run powersave-reload off 2>/dev/null
+check "router turns it away: driver back, no address (3)" "$?" "3"
+check "router turns it away: one load, no fallback" "$(loads)" "1"
+check "router turns it away: power save stays off" "$(run powersave-get)" "off"
+
+touch "$OR/router-ok"
+echo 2 > "$OR/params/rtw_power_mgnt"; : > "$ROOT/calls"; rm -f "$ROOT/ip-up"
+run powersave-reload off 2>/dev/null
+check "saved network rejoined: success" "$?" "0"
+called "udhcpc" && ok "udhcpc started for the address" || bad "no DHCP client started"
+
+mkstub insmod 'mkdir -p "'"$OR"'/net/wlan0"; echo 2 > "'"$OR"'/params/rtw_power_mgnt"'
+: > "$ROOT/calls"
+run powersave-reload off 2>/dev/null
+check "parameter ignored: driver back, change not taken (4)" "$?" "4"
+
+mkstub insmod 'case "$*" in *rtw_power_mgnt=0*) ;; *) mkdir -p "'"$OR"'/net/wlan0";; esac'
+: > "$ROOT/calls"
+run powersave-reload off 2>/dev/null
+check "no radio with the new parameters: back on Onion's load (4)" "$?" "4"
+check "no radio with the new parameters: loaded plain once more" "$(loads)" "2"
+
+mkstub insmod 'exit 1'
+run powersave-reload off 2>/dev/null
+check "radio that never returns is a failure" "$?" "1"
+unset NETPLAY_FIRMWARE SDCARD_PATH NP_SYS_NET NP_RTW_PARAMS NP_AXP_TEST NP_ONION_WPA_CONF NP_ONION_IP_WAIT
+rm -f "$ROOT/ip-up"
+
+echo
 echo "== no iw: the bundled nl80211 helper stands in"
 newenv my355
 # Pointed at nothing: this checkout's own bin/ may hold a real build.

@@ -659,12 +659,15 @@ bool NS_wifiPowerSaveReload(bool off, char* err, int errlen) {
 	int rc = wifi_plat(off ? "powersave-reload off" : "powersave-reload on");
 	if (rc == 0) return true;
 	/* 3 is "driver back, no address yet": the supplicant usually finishes on
-	 * its own, so power save is off even though WiFi is not quite back. */
-	bool reloaded = WIFEXITED(rc) && WEXITSTATUS(rc) == 3;
-	snprintf(err, errlen, reloaded
-	         ? "Driver reloaded - WiFi is still reconnecting."
-	         : "Could not reload the WiFi driver - reboot to recover.");
-	ns_log("wifi driver reload exited %d\n", WIFEXITED(rc) ? WEXITSTATUS(rc) : -1);
+	 * its own, so power save is off even though WiFi is not quite back.
+	 * 4 is "driver back, power save unchanged": WiFi works, the change did
+	 * not take. */
+	int code = WIFEXITED(rc) ? WEXITSTATUS(rc) : -1;
+	bool reloaded = code == 3;
+	snprintf(err, errlen, reloaded    ? "Driver reloaded - WiFi is still reconnecting."
+	                      : code == 4 ? "The WiFi driver did not take the change."
+	                                  : "Could not reload the WiFi driver - reboot to recover.");
+	ns_log("wifi driver reload exited %d\n", code);
 	return reloaded && NS_wifiPowerSaveNeedsReload() != off;
 }
 
