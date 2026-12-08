@@ -165,8 +165,15 @@ static bool romscan_sha256(const void* data, size_t len, uint8_t out[32]) {
 static void peer_rom_dirs(char roots[3][512], const char* dirs[4]) {
 	const char* sd = getenv("SDCARD_PATH");
 	if (!sd || !sd[0]) sd = "/mnt/SDCARD";
-	snprintf(roots[0], 512, "%s/Roms/Game Boy Color (GBC)", sd);
-	snprintf(roots[1], 512, "%s/Roms/Game Boy (GB)", sd);
+	/* A GBA cartridge (mGBA Dual) lives in a GBA folder: NextUI names it
+	 * "Game Boy Advance (GBA)", spruce and Onion "GBA". */
+	if (!content_game_boy) {
+		snprintf(roots[0], 512, "%s/Roms/Game Boy Advance (GBA)", sd);
+		snprintf(roots[1], 512, "%s/Roms/GBA", sd);
+	} else {
+		snprintf(roots[0], 512, "%s/Roms/Game Boy Color (GBC)", sd);
+		snprintf(roots[1], 512, "%s/Roms/Game Boy (GB)", sd);
+	}
 	snprintf(roots[2], 512, "%s/Roms", sd);
 	dirs[0] = roots[0];
 	dirs[1] = roots[1];
@@ -453,17 +460,14 @@ static bool dual_bootstrap_tick(void) {
 			return false;
 		}
 		dual_same_rom = !memcmp(peer.rom_sha256, rom_sha256, sizeof(rom_sha256));
-		/* A GB cartridge is at most 8MB; anything else is not one, and hunting
-		 * for it would only waste the player's time. */
+		/* The peer's cartridge is found by content: size and CRC32 only
+		 * narrow the search, and the SHA-256 decides (locate_peer_rom). */
 		if (dual_same_rom) {
 			dual_peer_rom_found = 1;
 			shim_log("both consoles run the same cartridge\n");
-		} else if (peer.rom_size && peer.rom_size <= 8u * 1024u * 1024u) {
+		} else {
 			dual_peer_rom_found = locate_peer_rom(peer.rom_sha256, peer.rom_size,
 			                                      peer.rom_crc32);
-		} else {
-			dual_peer_rom_found = 0;
-			shim_log("peer declared an implausible cartridge size %u\n", peer.rom_size);
 		}
 		/* Each cartridge should show its own owner's time of day, and both
 		 * devices have to install the same pair for the two replicas to agree.

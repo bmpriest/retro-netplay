@@ -33,7 +33,11 @@ static uint16_t rd16(const unsigned char* p) {
 	return (uint16_t)((uint32_t)p[0] | ((uint32_t)p[1] << 8));
 }
 
+/* A handheld cartridge a paired core loads: Game Boy (Gambatte Dual) or Game
+ * Boy Advance (mGBA Dual). */
 static bool cartridge_name(const char* name, size_t len) {
+	if (len > 4 && !strncasecmp(name + len - 4, ".gba", 4)) return true;
+	if (len > 4 && !strncasecmp(name + len - 4, ".agb", 4)) return true;
 	if (len > 4 && !strncasecmp(name + len - 4, ".gbc", 4)) return true;
 	if (len > 3 && !strncasecmp(name + len - 3, ".gb", 3)) return true;
 	if (len > 4 && !strncasecmp(name + len - 4, ".dmg", 4)) return true;
@@ -110,9 +114,8 @@ done:
 
 bool romscan_zip_extract(const char* path, const RomScanEntry* entry,
                          void** out, size_t* out_len) {
-	/* A Game Boy cartridge is at most 8MB; anything claiming more is not one,
-	 * and inflating it would only be a way to exhaust memory. */
-	if (!entry->uncompressed_size || entry->uncompressed_size > 8u * 1024u * 1024u)
+	/* The header's claim is allocated below, so it is bounded first. */
+	if (!entry->uncompressed_size || entry->uncompressed_size > ROMSCAN_MAX_ROM)
 		return false;
 	FILE* f = fopen(path, "rb");
 	if (!f) return false;
@@ -138,7 +141,9 @@ bool romscan_zip_extract(const char* path, const RomScanEntry* entry,
 		goto done;
 	}
 	if (entry->method != 8) goto done;   /* deflate is the only thing in the wild */
-	if (!entry->compressed_size || entry->compressed_size > 16u * 1024u * 1024u)
+	/* Deflate can grow incompressible data slightly; never by a sixteenth. */
+	if (!entry->compressed_size ||
+	    entry->compressed_size > ROMSCAN_MAX_ROM + ROMSCAN_MAX_ROM / 16u)
 		goto done;
 
 	packed = malloc(entry->compressed_size);
@@ -240,10 +245,12 @@ static uint32_t path_hash(const char* p) {
 	return h ? h : 1u;
 }
 
-/* Bumped when the layout changed to a packed path pool. The cache is
- * disposable - a stale or unreadable one costs a rescan, nothing more - so
- * an old file is simply ignored rather than migrated. */
-#define CACHE_MAGIC 0x324d4f52u  /* "ROM2" */
+/* Bumped when the layout changed to a packed path pool (ROM2), and when GBA
+ * cartridges started counting (ROM3): a ROM2 cache recorded every zipped GBA
+ * game as holding no cartridge. The cache is disposable - a stale or
+ * unreadable one costs a rescan, nothing more - so an old file is simply
+ * ignored rather than migrated. */
+#define CACHE_MAGIC 0x334d4f52u  /* "ROM3" */
 
 static void index_rebuild(RomScanCache* c) {
 	free(c->index);
@@ -530,6 +537,8 @@ RomScanResult romscan_find(RomScanCache* cache, const char* const* dirs,
                   RomScanEntry* out_entry, bool* out_zipped,
                   unsigned budget_ms, size_t* out_examined,
                   bool (*sha256_of)(const void*, size_t, uint8_t[32])) {
+	if (out_examined) *out_examined = 0;
+	if (!size || size > ROMSCAN_MAX_ROM) return ROMSCAN_MISSING;
 	Search s;
 	memset(&s, 0, sizeof(s));
 	s.cache = cache;

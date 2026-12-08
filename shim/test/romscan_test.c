@@ -45,7 +45,7 @@ static bool fake_sha256(const void *data, size_t len, uint8_t out[32]) {
 static void digest_of_file(const char *path, uint8_t out[32]) {
 	FILE *f = fopen(path, "rb");
 	if (!f) { memset(out, 0, 32); return; }
-	static unsigned char buf[8u << 20];
+	static unsigned char buf[ROMSCAN_MAX_ROM];
 	const size_t n = fread(buf, 1, sizeof(buf), f);
 	fclose(f);
 	fake_sha256(buf, n, out);
@@ -161,6 +161,47 @@ int main(int argc, char **argv) {
 		if (ok) fake_sha256(rom, len, got);
 		check(ok && len == entry.uncompressed_size, "inflates to the declared length");
 		check(ok && !memcmp(got, want, 32), "and reproduces the cartridge exactly");
+		free(rom);
+	}
+
+	/* A GBA cartridge larger than any Game Boy one is found and inflated like
+	 * any other: matching is by content, and the only bound is memory. */
+	{
+		char big_path[1024], big_zip[1024], found[512];
+		uint8_t big_want[32], got[32];
+		snprintf(big_path, sizeof(big_path), "%s/../big.bin", romdir);
+		snprintf(big_zip, sizeof(big_zip), "%s/big.zip", romdir);
+		digest_of_file(big_path, big_want);
+		RomScanEntry big;
+		memset(&big, 0, sizeof(big));
+		const bool read_ok = romscan_zip_entry(big_zip, &big);
+		check(read_ok && big.uncompressed_size == (16u << 20), "reads a 16MB cartridge's archive entry");
+		bool zipped = false;
+		RomScanCache *cache = romscan_cache_open(cachefile);
+		const bool ok = ROMSCAN_FOUND == romscan_find(cache, dirs, big_want, big.uncompressed_size,
+		                             big.crc32, found, sizeof(found), NULL, &zipped, 0, NULL,
+		                             fake_sha256);
+		romscan_cache_close(cache);
+		check(ok && zipped && strstr(found, "big.zip") != NULL, "finds a 16MB GBA cartridge by content");
+		void *rom = NULL;
+		size_t len = 0;
+		const bool ex = romscan_zip_extract(big_zip, &big, &rom, &len);
+		if (ex) fake_sha256(rom, len, got);
+		check(ex && len == (16u << 20) && !memcmp(got, big_want, 32), "and inflates it exactly");
+		free(rom);
+
+		/* Beyond any cartridge: nothing is searched or allocated. */
+		size_t examined = 99;
+		cache = romscan_cache_open(cachefile);
+		const RomScanResult r = romscan_find(cache, dirs, big_want, ROMSCAN_MAX_ROM + 1u,
+		                                     big.crc32, found, sizeof(found), NULL, NULL,
+		                                     0, &examined, fake_sha256);
+		romscan_cache_close(cache);
+		check(r == ROMSCAN_MISSING && examined == 0, "a size past any cartridge searches nothing");
+		RomScanEntry huge = big;
+		huge.uncompressed_size = ROMSCAN_MAX_ROM + 1u;
+		rom = NULL;
+		check(!romscan_zip_extract(big_zip, &huge, &rom, &len), "a zip header claiming more is not inflated");
 		free(rom);
 	}
 

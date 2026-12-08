@@ -48,6 +48,13 @@ for i in range(2, 40):
 with zipfile.ZipFile(os.path.join(roms, "notes.zip"), "w") as z:
     z.writestr("readme.txt", "not a cartridge")
 open(os.path.join(roms, "stray.gbc"), "wb").write(rom(99))
+
+# A 16MB GBA cartridge (Pokemon Ruby's size), zipped: past the 8MB Game Boy
+# limit the lookup once had, which refused every pairing of two such games.
+big = bytes(((i * 13 + (i >> 12) * 7) & 0xFF) for i in range(16 << 20))
+open(os.path.join(out, "big.bin"), "wb").write(big)
+with zipfile.ZipFile(os.path.join(roms, "big.zip"), "w", zipfile.ZIP_DEFLATED) as z:
+    z.writestr("Big Game (USA).gba", big)
 PY
 
 $CC -O1 -g -Wall -o "$OUT/romscan_test" romscan_test.c ../romscan.c -I.. -lz

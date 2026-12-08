@@ -105,6 +105,10 @@ np_route_core() {
 	NETPLAY_CORE="$NP/cores/override/${NETPLAY_SHIM_PLATFORM:-$PLATFORM}/$RUN_NAME"
 	DUAL_GAMBATTE_CORE="$NP/cores/override/${NETPLAY_SHIM_PLATFORM:-$PLATFORM}/gambatte_dual_libretro.so"
 	DUAL_MGBA_CORE="$NP/cores/override/${NETPLAY_SHIM_PLATFORM:-$PLATFORM}/mgba_dual_libretro.so"
+	# What a declined pairing relaunches on (np_run_session). Gambatte Dual
+	# demotes to the network-serial Gambatte; mGBA has no network link of its
+	# own, so mGBA Dual demotes to gpSP Plus, the GBA engine every device has.
+	DUAL_FALLBACK_CORE=""
 	CORE_NOTICE=""
 
 	# The stock gambatte has Game Link compiled out and stock gpSP lacks this
@@ -135,6 +139,7 @@ np_route_core() {
 				NETPLAY_SERIAL_FALLBACK="$SERIAL_FALLBACK_MARKER"
 				export NETPLAY_DUAL_CORE NETPLAY_SERIAL_FALLBACK
 				CORE_NOTICE=paired
+				DUAL_FALLBACK_CORE="$NETPLAY_CORE"
 			elif [ -f "$NETPLAY_CORE" ]; then
 				REAL_CORE="$NETPLAY_CORE"
 				NETPLAY_COMPAT_CORE=1
@@ -157,8 +162,15 @@ np_route_core() {
 			   [ -f "$DUAL_MGBA_CORE" ]; then
 				REAL_CORE="$DUAL_MGBA_CORE"
 				NETPLAY_DUAL_CORE=1
-				export NETPLAY_DUAL_CORE
 				CORE_NOTICE=paired
+				DUAL_FALLBACK_CORE="$NP/cores/override/${NETPLAY_SHIM_PLATFORM:-$PLATFORM}/gpsp_plus_libretro.so"
+				# Without gpSP Plus there is nothing to demote to: stock
+				# mGBA links nothing, so the pairing stands or fails.
+				if [ -f "$DUAL_FALLBACK_CORE" ]; then
+					NETPLAY_SERIAL_FALLBACK="$SERIAL_FALLBACK_MARKER"
+					export NETPLAY_SERIAL_FALLBACK
+				fi
+				export NETPLAY_DUAL_CORE
 			fi
 			;;
 		armgba)
@@ -341,8 +353,12 @@ np_run_session() {
 	if [ -f "$SERIAL_FALLBACK_MARKER" ]; then
 		REASON="$(cat "$SERIAL_FALLBACK_MARKER" 2>/dev/null)"
 		rm -f "$SERIAL_FALLBACK_MARKER"
-		if [ -f "$NETPLAY_CORE" ]; then REAL_CORE="$NETPLAY_CORE"; else REAL_CORE="$RUN_CORE"; fi
-		echo "[netplay] instanced link declined (reason=$REASON); relaunching $RUN_NAME on network serial" >&2
+		if [ -n "$DUAL_FALLBACK_CORE" ] && [ -f "$DUAL_FALLBACK_CORE" ]; then
+			REAL_CORE="$DUAL_FALLBACK_CORE"
+		else
+			REAL_CORE="$RUN_CORE"
+		fi
+		echo "[netplay] instanced link declined (reason=$REASON); relaunching on $(basename "$REAL_CORE")" >&2
 		NETPLAY_REAL_CORE="$REAL_CORE"
 		NETPLAY_DUAL_DISABLE=1
 		NETPLAY_CORE_NOTICE=serial-fallback

@@ -369,6 +369,27 @@ echo "$MGBA_OUT" | grep -q "real=$NP/cores/override/$PLATFORM/mgba_dual_libretro
 	&& ok "installed mGBA pak selected Netplay's paired override" \
 	|| bad "paired mGBA selection failed: $MGBA_OUT"
 
+# mGBA has no network link, so a declined mGBA Dual pairing relaunches on
+# gpSP Plus - and without gpSP Plus it is not offered a fallback at all.
+echo "pretend gpSP Plus" > "$NP/cores/override/$PLATFORM/gpsp_plus_libretro.so"
+NETPLAY_SESSION="$ROOT/mgba-dual.session" FAKE_WRITE_FALLBACK=1 \
+	BIOS_PATH="$ROOT/bios" SAVES_PATH="$ROOT/saves" CHEATS_PATH="$ROOT/cheats" \
+	LOGS_PATH="$ROOT/logs" "$ROOT/Emus/$PLATFORM/MGBA.pak/launch.sh" /roms/game.gba >/dev/null 2>&1
+MGBA_OUT=$(cat "$ROOT/logs/MGBA.txt")
+echo "$MGBA_OUT" | grep -q "real=$NP/cores/override/$PLATFORM/gpsp_plus_libretro.so" \
+	&& echo "$MGBA_OUT" | grep -q "notice=serial-fallback" \
+	&& [ "$(echo "$MGBA_OUT" | grep -c 'dual=1')" -eq 1 ] \
+	&& ok "declined mGBA Dual pairing relaunched once on gpSP Plus" \
+	|| bad "mGBA Dual fallback failed: $MGBA_OUT"
+rm -f "$NP/cores/override/$PLATFORM/gpsp_plus_libretro.so"
+NETPLAY_SESSION="$ROOT/mgba-dual.session" FAKE_WRITE_FALLBACK=1 \
+	BIOS_PATH="$ROOT/bios" SAVES_PATH="$ROOT/saves" CHEATS_PATH="$ROOT/cheats" \
+	LOGS_PATH="$ROOT/logs" "$ROOT/Emus/$PLATFORM/MGBA.pak/launch.sh" /roms/game.gba >/dev/null 2>&1
+MGBA_OUT=$(cat "$ROOT/logs/MGBA.txt")
+! echo "$MGBA_OUT" | grep -q "instanced link declined" \
+	&& ok "no gpSP Plus: mGBA Dual is not demoted to a core that cannot link" \
+	|| bad "mGBA Dual demoted without gpSP Plus: $MGBA_OUT"
+
 echo
 echo "== verbose per-game process logs"
 printf 'role=host\nport=55437\nsession_id=0123456789abcdef0123456789abcdef\nverbose_logs=1\n' > "$ROOT/verbose.session"

@@ -31,6 +31,13 @@
  * a filter and never the decision.
  */
 
+/* The largest cartridge looked for or inflated: a GBA cartridge is at most
+ * 32MB, and everything a paired core plays is a handheld cartridge. This bounds
+ * memory, not the search: a candidate is still matched by size, CRC32 and
+ * SHA-256, and a size beyond it finds nothing rather than reading a disc image
+ * or allocating whatever a damaged zip header claims. */
+#define ROMSCAN_MAX_ROM (32u * 1024u * 1024u)
+
 typedef struct {
 	uint32_t uncompressed_size;
 	uint32_t crc32;
