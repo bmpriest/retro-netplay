@@ -139,8 +139,8 @@ GBA modes:
 - **mGBA Dual** emulates both linked consoles on each device. On NextUI it
   comes from Netplay's bundled MGBA.pak, installed under **Extras > MGBA**.
 - **gpSP Plus** (Netplay's build, every device) runs every player's GBA on
-  each device over the link cable, or the Wireless Adapter for the games that
-  use one. The Miyoo Mini family and Onion always play GBA on it, as does any
+  each device over the link cable (the default), or the Wireless Adapter for
+  the games that use one. The Miyoo Mini family and Onion always play GBA on it, as does any
   four-player session.
 - **gpSP** links over the Wireless Adapter, generation III Pokémon and
   Advance Wars 1 and 2 only: the last resort, for a peer from before gpSP Plus.

@@ -53,7 +53,10 @@ adapter is carried over the network. Two players, GBA up to four.
   Red with Blue, Seasons with Ages.
 - **Game Boy Advance** (gpSP Plus, Netplay's build of Ninoh-FOX's): every
   player's GBA on each device over the cable link, or the Wireless Adapter for
-  the games that use one. Its armv7 and AArch64 builds play each other. Plain
+  the games that use one. The cable is the default: it also links two
+  different games (Emerald with Ruby), which the adapter cannot when only one
+  of them has it. The host can switch to the adapter in View Cores. Its armv7
+  and AArch64 builds play each other. Plain
   gpSP (the Wireless Adapter, Pokémon generation III, Advance Wars 1 and 2) is
   left for a peer from before gpSP Plus.
 - **Neo Geo Pocket / Color** (RACE Dual, Netplay's build): both consoles on

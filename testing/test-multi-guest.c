@@ -163,14 +163,14 @@ int main(void) {
 	CHECK(has_line(host_live, "option.armgba_link_players=2") && has_line(g1, "option.armgba_link_players=2"),
 	      "a pair's armGBA is told 2 players");
 
-	CHECK(has_line(host_live, "option.gba_link_port=wireless") && has_line(g1, "option.gba_link_port=wireless"),
-	      "the GBA link prefers the Wireless Adapter by default, on both");
-	CHECK(NS_setSessionLinkOption("gba_link_port", "cable") && has_line(host_live, "option.gba_link_port=cable"),
-	      "the host switches the session to Link Cable (View Cores)");
-	CHECK(has_line(g1, "option.gba_link_port=wireless"), "the guest keeps the old choice until it syncs");
-	CHECK(guest_sync(1, "10.0.0.2") == 0 && has_line(g1, "option.gba_link_port=cable"),
-	      "the guest syncs (before its next game) and links by cable too");
-	CHECK(NS_setSessionLinkOption("gba_link_port", "wireless"), "and back to the Wireless Adapter");
+	CHECK(has_line(host_live, "option.gba_link_port=cable") && has_line(g1, "option.gba_link_port=cable"),
+	      "the GBA link is the Link Cable by default, on both");
+	CHECK(NS_setSessionLinkOption("gba_link_port", "wireless") && has_line(host_live, "option.gba_link_port=wireless"),
+	      "the host switches the session to the Wireless Adapter (View Cores)");
+	CHECK(has_line(g1, "option.gba_link_port=cable"), "the guest keeps the old choice until it syncs");
+	CHECK(guest_sync(1, "10.0.0.2") == 0 && has_line(g1, "option.gba_link_port=wireless"),
+	      "the guest syncs (before its next game) and uses the adapter too");
+	CHECK(NS_setSessionLinkOption("gba_link_port", "cable"), "and back to the Link Cable");
 	CHECK(!NS_setSessionLinkOption("not_a_link_key", "x"), "a key the session never agreed cannot be set");
 
 	printf("== a build that plays two only cannot be the third player\n");

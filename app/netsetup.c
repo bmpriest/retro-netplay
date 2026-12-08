@@ -1641,10 +1641,13 @@ void NS_linkOptions(char* text, size_t cap) {
 	for (size_t k = 0; k < LINK_KEY_COUNT; k++) {
 		char v[64];
 		if (!read_link_option(LINK_KEYS[k], v, sizeof(v))) {
-			/* The GBA link prefers the Wireless Adapter unless the player
-			 * chose the cable (the shim falls back per game). */
+			/* The GBA link is the cable unless the player chose the
+			 * Wireless Adapter. The cable links every game, and links two
+			 * different games (Emerald with Ruby); the adapter is picked
+			 * per device from its own cartridge, so a game with one and a
+			 * game without would each wait on a different link. */
 			if (strcmp(LINK_KEYS[k], "gba_link_port")) continue;
-			snprintf(v, sizeof(v), "wireless");
+			snprintf(v, sizeof(v), "cable");
 		}
 		int w = snprintf(text + n, cap - n, "%s=%s\n", LINK_KEYS[k], v);
 		if (w < 0 || (size_t)w >= cap - n) {
