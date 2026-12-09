@@ -203,6 +203,9 @@ testing/devbridge/run.sh adb:HANDHELD_SERIAL adb:SERIAL testing/devbridge/rcr.te
   same version as the Android build (`cores/build-android.sh`).
 - Presses come from DevBridge's virtual pad. Don't touch the device's own
   controls in a run: the first pad pressed takes the port the session reads.
+- Install with `adb push` then `pm install`, not `adb install`: on the RG Rotate
+  over usbip, `adb install` has hung and dropped the device several times, at
+  sizes from 82 to 346 MB. Two-step installs of the same 82 MB took 4 seconds.
 - Helpers are pushed with `/tmp` and `/mnt/SDCARD` rewritten (`android_paths` in
   `run.sh`, and again in the endpoint's `terminal`). Android's toybox `grep` and
   `sed` have no `\|` in a basic pattern and its `awk` rejects a bare `<` in

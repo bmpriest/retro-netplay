@@ -15,6 +15,7 @@ pin() { sed -n "s/^$1 *:= *//p" "$ROOT/Makefile" | head -1; }
 NAME=${1:?core name}
 case "$NAME" in
 	fceumm) REPO=https://github.com/libretro/libretro-fceumm.git REV=$(pin FCEUMM_REV) ;;
+	gambatte-dual) REPO=$(pin GAMBATTE_REPO) REV=$(pin GAMBATTE_REV) OUT=gambatte_dual ;;
 	*) echo "no Android recipe for core: $NAME" >&2; exit 2 ;;
 esac
 [ -n "$REV" ] || { echo "no pin for $NAME in the Makefile" >&2; exit 2; }
@@ -31,10 +32,28 @@ if [ ! -f "$STAMP" ]; then
 	touch "$STAMP"
 fi
 
-"$ANDROID_NDK_HOME/ndk-build" -C "$SRC/jni" -j"$(nproc)" \
-	APP_ABI="arm64-v8a armeabi-v7a" APP_PLATFORM=android-28
+OUT=${OUT:-$NAME}
+BIN=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
 for abi in arm64-v8a armeabi-v7a; do
 	mkdir -p "$ROOT/dist/cores-android/$abi"
-	cp "$SRC/libs/$abi/libretro.so" "$ROOT/dist/cores-android/$abi/${NAME}_libretro_android.so"
+	case $NAME in
+	gambatte-dual)
+		# No jni/: the makefile the handhelds use, with the NDK's compilers.
+		case $abi in
+		arm64-v8a) triple=aarch64-linux-android28 ;;
+		*) triple=armv7a-linux-androideabi28 ;;
+		esac
+		# Its clean leaves some objects, and each ABI needs its own.
+		git -C "$SRC" clean -fdxq -e ".pinned-*"
+		make -C "$SRC" -f Makefile.libretro platform=unix HAVE_NETWORK=1 NETPLAY_DUAL_INSTANCE=1 \
+			CC="$BIN/$triple-clang" CXX="$BIN/$triple-clang++" LD="$BIN/$triple-clang++" -j"$(nproc)"
+		cp "$SRC/gambatte_libretro.so" "$ROOT/dist/cores-android/$abi/${OUT}_libretro_android.so"
+		;;
+	*)
+		"$ANDROID_NDK_HOME/ndk-build" -C "$SRC/jni" -j"$(nproc)" \
+			APP_ABI="$abi" APP_PLATFORM=android-28
+		cp "$SRC/libs/$abi/libretro.so" "$ROOT/dist/cores-android/$abi/${OUT}_libretro_android.so"
+		;;
+	esac
 done
-ls -la "$ROOT"/dist/cores-android/*/"${NAME}_libretro_android.so"
+ls -la "$ROOT"/dist/cores-android/*/"${OUT}_libretro_android.so"

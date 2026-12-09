@@ -32,6 +32,13 @@ fi
 # walk the device through NextUI or toggle DevBridge's own settings. On spruce
 # both spruce's menu and DevBridge's are PyUI (mainui.py).
 in_menu() {
+	# Android: its launcher stays up behind the game. Ask which is in front.
+	if [ -x /data/local/tmp/devbridge/bin/protocol ]; then
+		case $(/data/local/tmp/devbridge/bin/protocol status) in
+		*foreground=game*) return 1 ;;
+		*) return 0 ;;
+		esac
+	fi
 	# Brackets keep grep from finding its own command line.
 	grep -qs -e 'nextui[.]elf' -e 'DevBridge[.]pak/launch[.]sh' -e 'mainui[.]py' /proc/[0-9]*/cmdline
 }

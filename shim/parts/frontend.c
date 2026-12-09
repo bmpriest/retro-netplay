@@ -11,6 +11,10 @@ static uint64_t rb_now_us(void) {
 	return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
 }
 
+static size_t pixel_bytes(void) {
+	return pixel_format == RETRO_PIXEL_FORMAT_XRGB8888 ? 4 : 2;
+}
+
 static void shim_video_refresh(const void* data, unsigned width, unsigned height, size_t pitch) {
 	if (ra_suppress_av) return;
 	if (!data && session_active && !netplay_mode) link_held_frames++;
@@ -21,8 +25,13 @@ static void shim_video_refresh(const void* data, unsigned width, unsigned height
 			void* grown = realloc(last_frame, need);
 			if (grown) { last_frame = grown; last_frame_cap = need; }
 		}
-		if (last_frame && need <= last_frame_cap) {
-			memcpy(last_frame, data, need);
+		if (last_frame && need <= last_frame_cap && height) {
+			/* The last row ends at its pixels, not at the pitch. A paired core
+			 * shows one console from a buffer holding both, so the second
+			 * console's frame ends a whole console short of pitch * height:
+			 * reading that far left the buffer, which glibc forgave and Android
+			 * crashed on, at frame 0 for every guest. */
+			memcpy(last_frame, data, pitch * (height - 1) + width * pixel_bytes());
 			last_frame_w = width;
 			last_frame_h = height;
 			last_frame_pitch = pitch;
@@ -45,10 +54,6 @@ static void shim_video_refresh(const void* data, unsigned width, unsigned height
 	if (fe_video_refresh)
 		fe_video_refresh(data, width, height, pitch);
 	if (rb_active) rb_frontend_us += rb_now_us() - t;
-}
-
-static size_t pixel_bytes(void) {
-	return pixel_format == RETRO_PIXEL_FORMAT_XRGB8888 ? 4 : 2;
 }
 
 // Whether the frontend has a frame of ours to hold on screen. When it does, a

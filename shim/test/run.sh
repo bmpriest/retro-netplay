@@ -73,6 +73,14 @@ grep -q "frontend save-state load blocked during session" "$OUT/session-state" \
 	|| { echo "  MISS active-session state policy"; fail=1; }
 
 echo
+echo "== a paired core's second console is copied without leaving its buffer"
+NETPLAY_REAL_CORE="$OUT/fake_libretro.so" NETPLAY_SESSION="$OUT/session" FAKE_CORE_SECOND_CONSOLE=1 \
+	HARNESS_EXPECT_NO_STATES=1 "$OUT/harness" "$SHIM" > "$OUT/second-console" 2>&1 \
+	&& grep -q "RESULT: ok" "$OUT/second-console" \
+	&& echo "  ok   the last row ends at its pixels" \
+	|| { tail -3 "$OUT/second-console"; echo "  MISS second console's frame"; fail=1; }
+
+echo
 echo "== selected core outcome is shown over live startup frames"
 NETPLAY_REAL_CORE="$OUT/fake_libretro.so" NETPLAY_SESSION="$OUT/session" \
 	NETPLAY_CORE_NOTICE=compatibility HARNESS_EXPECT_OVERLAY=1 \
