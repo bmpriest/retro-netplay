@@ -99,10 +99,23 @@ What this changes:
 - **Reversed-role game:** *Streets of Rage 2* with muOS hosting. The host ran at 60.0 fps with no stalls, a host checkpoint every 300 frames, and the Brick in sync at each; no desyncs.
 - **Follow-ups found:**
   - **Subnet clash.** A host whose station is on *another Netplay network* (also `10.0.0.0/24`, `10.0.0.1` taken) ends up with two interfaces on one subnet and the peer's address as its own. Real use has the station on a home network, but the app should refuse to host there, or drop the station first.
-  - **Slow guest end.** `ctl end` on a muOS guest that joined by address went through spruce's Wi-Fi restore (`wifi not back through spruce's supplicant after 25s`). A guest that never moved networks should have nothing to restore. To fix as part of ad hoc joining.
+  - **Slow guest end (not a bug).** `ctl end` on the RG35XX H went through the Wi-Fi restore (`wifi not back through spruce's supplicant after 25s`). It was on a `netplay-` network, the Brick's, joined by hand from muOS's menu, so leaving it was right. The 25 s were the restore finding no home network once the Brick's AP had died.
   - **Rig note.** The Brick's `hostapd` died after almost 7 hours up, with `TXRX_WRN` climbing in dmesg (the XR829 degradation CLAUDE.md describes). That dropped the RG35XX H off its network mid-test.
+**2026-12-08: muOS joins ad hoc.**
+- **`wifi-platform.sh` now knows muOS.** Whatever the hardware, `np_is_muos` selects:
+  - `iw` for association;
+  - muOS's `dhcpcd`;
+  - its supplicant at `/var/run/wpa_supplicant`.
+- **The shared-supplicant route.** muOS takes spruce's way, where the firmware's own supplicant stays: `np_shared_supplicant` is used in `adhoc-join.sh` and the watchdog. Leaving reloads muOS's own network file (`wpa_cli reconfigure`), because muOS writes only its one configured network there and Netplay never saves into it.
+- **Starting the station** goes through `S02network.sh restart`.
+- **Socket lookup.** The station socket lookup skips Netplay's own AP supplicant, which also protects the NextUI H700.
+- **The run:** with the RG35XX H's own hotspot stopped and the Brick hosting a fresh `netplay-45VJ` (never saved on the RG35XX H), `ctl join adhoc` on the RG35XX H found it and joined on the first attempt, 14 s later. Its address came from `dhcpcd`, and the watchdog armed with a `spruce` restore record.
+- **Host tests:** `testing/test-wifi-platform.sh` covers the muOS profile and leave step.
+- **Not checked on a device:** the restore after a session (back to muOS's configured network). In this rig muOS's configured network is the Brick's old one, so there is no home network in reach to come back to.
 - **Not done yet:**
-  - **Ad hoc joining:** muOS's supplicant needs the route through `wifi-platform.sh`.
+  - **The restore on a device**, with muOS configured for a network that is actually there.
+  - **Power save on muOS:** it stays at the nl80211 policy. The H700's 8821cs changes it only on a driver reload, which would go through `S02network.sh`.
+  - **The subnet clash** above.
   - **The `h700` override cores:** without them, GB and GBC fall back from Gambatte Dual to `gambatte-link`.
   - **Per-game logs:** a guest without `verbose_logs` logs its shim output to whatever launched the game (DevBridge's log here).
   - **Also outstanding:** the `tg5040` engine for muOS, a front end, packaging, and DS.

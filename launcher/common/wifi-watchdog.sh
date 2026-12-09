@@ -61,7 +61,9 @@ MAX_CHECKS=${NETPLAY_WATCHDOG_MAX_CHECKS:-1440} # ~8h backstop
 # enough to keep the run before this one.
 WATCHDOG_LOG="$NETPLAY_STATE/watchdog.log"
 : "${NETPLAY_WATCHDOG_LOG_MAX:=65536}"
-_size=$(wc -c < "$WATCHDOG_LOG" 2>/dev/null) || _size=0
+# 2>/dev/null first: redirections apply left to right, and a missing log (the
+# first run) is otherwise reported before the error is silenced.
+_size=$(wc -c 2>/dev/null < "$WATCHDOG_LOG") || _size=0
 case "$_size" in ''|*[!0-9]*) _size=0 ;; esac
 [ "$_size" -gt "$NETPLAY_WATCHDOG_LOG_MAX" ] &&
 	mv "$WATCHDOG_LOG" "$WATCHDOG_LOG.1" 2>/dev/null
@@ -180,7 +182,7 @@ restore_wifi() {
 	fi
 	echo $$ > "$RESTORE_LOCK/pid"
 
-	if np_is_spruce; then
+	if np_shared_supplicant; then
 		restore_spruce
 	else
 		restore_replay || return 1

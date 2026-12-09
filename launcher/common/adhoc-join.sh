@@ -81,10 +81,10 @@ EOF
 # armed. That is exactly what happened in testing.
 RESTORE="$NETPLAY_STATE/wifi_restore"
 RESTORE_HOOK="$NETPLAY_STATE/wifi_restore_hook"
-# spruce keeps its own supplicant; the ad hoc network goes into it at runtime
-# (see wifi-platform.sh), so there is no command line to record.
+# spruce and muOS keep their own supplicant; the ad hoc network goes into it
+# at runtime (see wifi-platform.sh), so there is no command line to record.
 SPRUCE=0
-if np_is_spruce; then
+if np_shared_supplicant; then
 	SPRUCE=1
 	[ -f "$RESTORE" ] || echo spruce > "$RESTORE"
 elif [ ! -f "$RESTORE" ]; then
