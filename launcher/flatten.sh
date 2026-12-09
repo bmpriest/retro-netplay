@@ -2,7 +2,7 @@
 #
 # Lays out one firmware's launcher the way it is installed:
 #
-#   flatten.sh <nextui|spruce|onion> <dest>
+#   flatten.sh <nextui|spruce|onion|muos> <dest>
 #
 # The source tree keeps the scripts every firmware runs in common/ and each
 # firmware's own in nextui/, spruce/ or onion/, but on a device they all sit together in
@@ -16,10 +16,10 @@ dest=$2
 here="$(cd "$(dirname "$0")" && pwd)"
 
 case "$firmware" in
-	nextui|spruce|onion) ;;
-	*) echo "usage: flatten.sh <nextui|spruce|onion> <dest>" >&2; exit 2 ;;
+	nextui|spruce|onion|muos) ;;
+	*) echo "usage: flatten.sh <nextui|spruce|onion|muos> <dest>" >&2; exit 2 ;;
 esac
-[ -n "$dest" ] || { echo "usage: flatten.sh <nextui|spruce|onion> <dest>" >&2; exit 2; }
+[ -n "$dest" ] || { echo "usage: flatten.sh <nextui|spruce|onion|muos> <dest>" >&2; exit 2; }
 
 mkdir -p "$dest"
 for f in "$here/common"/* "$here/$firmware"/*; do
