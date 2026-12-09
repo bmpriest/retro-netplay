@@ -62,6 +62,25 @@ np_muos_device() {
 	np_muos_var board/name
 }
 
+# The same board as NextUI's platform code names it (its DEVICE), which picks
+# the panel size and rate in Netplay's front end: rg35xx-h is rg35xxh, the
+# 720-wide RG34XX and RG CubeXX differ. Nothing for a board NextUI does not
+# know, which then draws as the 640x480 default.
+np_muos_nextui_device() {
+	case "$(np_muos_var board/name)" in
+		rg28xx-h)    echo rg28xx ;;
+		rg34xx-h)    echo rg34xx ;;
+		rg34xx-sp)   echo rg34xxsp ;;
+		rg35xx-h)    echo rg35xxh ;;
+		rg35xx-plus|rg35xx-2024) echo rg35xxplus ;;
+		rg35xx-pro)  echo rg35xxpro ;;
+		rg35xx-sp)   echo rg35xxsp ;;
+		rg40xx-h)    echo rg40xxh ;;
+		rg40xx-v)    echo rg40xxv ;;
+		rgcubexx-h)  echo rgcubexx ;;
+	esac
+}
+
 # The two libretro frontends muOS launches content with. RetroArch is whatever
 # `retroarch` the launch scripts find on PATH (muOS installs its device's build
 # at /usr/bin/retroarch at boot). Pickles' path moved between releases

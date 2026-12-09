@@ -43,6 +43,7 @@ bin/*/udhcpd
 cores/drastic-wifi/build*/obj/
 cores/drastic-wifi/build*/*.stripped.so
 bin/spruce/
+bin/muos/
 build/
 !cores/build-udhcpd.sh
 testing/devbridge/rig.json

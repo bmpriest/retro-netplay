@@ -6,7 +6,7 @@
 # puts this file at the app's root; launcher/ keeps the flattened copy). muOS
 # runs it with the app's folder as $1 when it is picked in Applications.
 #
-#   mux_launch.sh            the menus (none on muOS yet: a notice)
+#   mux_launch.sh            the menus (netplay.elf, Netplay's NextUI front end)
 #   mux_launch.sh --env      netplay.elf's environment, one VAR=value per line
 #   mux_launch.sh --ctl ...  netplay.elf headless (tests, DevBridge)
 
@@ -59,5 +59,29 @@ case "${1:-}" in
 		;;
 esac
 
-notice "Netplay's muOS menus are not ready yet.\n\nSessions are set up over SSH for now (ctl)."
-exit 0
+# The menus: Netplay's NextUI front end. Its fonts and button art are NextUI's
+# (res/nextui), found where NextUI keeps them: SDCARD_PATH/.system/res, with
+# SDCARD_PATH built in as /tmp/netplay-nextui on muOS (app/muos).
+NEXTUI_ROOT=/tmp/netplay-nextui
+mkdir -p "$NEXTUI_ROOT/.system" "$NEXTUI_ROOT/.userdata/shared" "$NEXTUI_ROOT/.userdata/$PLATFORM"
+ln -sfn "$DIR/res/nextui" "$NEXTUI_ROOT/.system/res"
+SHARED_USERDATA_PATH="$NEXTUI_ROOT/.userdata/shared"
+USERDATA_PATH="$NEXTUI_ROOT/.userdata/$PLATFORM"
+export SHARED_USERDATA_PATH USERDATA_PATH
+
+# SDL as muOS sets it up for its own apps: the controller database for this
+# board, the scaler, rotation and blitter.
+if [ -f /opt/muos/script/var/func.sh ]; then
+	. /opt/muos/script/var/func.sh
+	[ -f /opt/muos/script/var/display.sh ] && . /opt/muos/script/var/display.sh
+	command -v SETUP_SDL_ENVIRONMENT >/dev/null 2>&1 && SETUP_SDL_ENVIRONMENT
+fi
+
+LOG="$NETPLAY_LOGS/netplay.txt"
+# Only opening the app starts a new log.
+[ -f "$LOG" ] && mv -f "$LOG" "$NETPLAY_LOGS/netplay.1.txt"
+echo "== $(date '+%F %T') netplay on $DEVICE ($PLATFORM)" >> "$LOG"
+DEVICE="$(np_muos_nextui_device)" "$DIR/bin/$PLATFORM/netplay.elf" >> "$LOG" 2>&1
+rc=$?
+[ "$rc" -eq 0 ] || notice "Netplay could not start.\n\nSee MUOS/netplay/logs/netplay.txt"
+exit "$rc"

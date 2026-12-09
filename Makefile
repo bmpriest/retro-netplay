@@ -67,7 +67,7 @@ help:
 	@echo "make dist-spruce  create Spruce-Netplay-Complete.zip (App/Netplay)"
 	@echo "make app-onion  build the engine and Miyoo-UI front end for Onion/RedOnion (MUI_DIR=Miyoo-UI checkout)"
 	@echo "make dist-onion  create Onion-Netplay.zip (App/Netplay)"
-	@echo "make app-muos   build the headless engine for muOS ($(MUOS_PLATFORMS); MUOS_PLATFORMS=h700 for one)"
+	@echo "make app-muos   build the muOS front end and engine ($(MUOS_PLATFORMS); MUOS_PLATFORMS=h700 for one)"
 	@echo "make dist-complete  build and validate both firmware Complete archives"
 	@echo "make cores-dsp  build DSP.pak (DSperate, NDS local wireless) for $(DSP_PLATFORMS)"
 	@echo "make cores-nds  build the NDS.pak (DraStic) local wireless overlay for $(NDS_PLATFORMS)"
@@ -977,13 +977,15 @@ app-onion: stamp-commit
 	@$(MAKE) -s -C app/onion $(if $(MUI_DIR),MUI_DIR=$(MUI_DIR))
 	@ls -la bin/onion/my285/ | awk 'NR > 3 {printf "   %-46s %s bytes\n", "bin/onion/my285/" $$NF, $$5}'
 
-# muOS (Andromeda): the headless engine (FIRMWARE=muos) for each muOS platform,
-# with that platform's toolchain, beside the platform's own shim. No front end
-# yet: launcher/muos and DevBridge drive it through ctl (docs/muos-port-plan.md).
+# muOS (Andromeda): Netplay's NextUI front end built for muOS (FIRMWARE=muos:
+# app/muos stages NextUI's platform layer with muOS's pad codes and stubs
+# libmsettings) for each muOS platform, with that platform's toolchain, beside
+# the platform's own shim. It answers --ctl headless as well
+# (docs/muos-port-plan.md).
 MUOS_PLATFORMS ?= h700 tg5040
 app-muos: stamp-commit
 	@for p in $(MUOS_PLATFORMS); do \
-		echo "== app muos $$p (engine)"; \
+		echo "== app muos $$p"; \
 		$(MAKE) -s -C "$(BUILDER)" build PLATFORM=$$p PROJECT="$$PWD" \
 			CMD='sh -c "cd app && make PLATFORM='$$p' FIRMWARE=muos NEXTUI=/opt/nextui-src"' || exit 1; \
 		ls -la bin/muos/$$p/ | awk 'NR > 3 {printf "   %-46s %s bytes\n", "bin/muos/'$$p'/" $$NF, $$5}'; \

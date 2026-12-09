@@ -101,6 +101,18 @@ What this changes:
   - **Subnet clash.** A host whose station is on *another Netplay network* (also `10.0.0.0/24`, `10.0.0.1` taken) ends up with two interfaces on one subnet and the peer's address as its own. Real use has the station on a home network, but the app should refuse to host there, or drop the station first.
   - **Slow guest end (not a bug).** `ctl end` on the RG35XX H went through the Wi-Fi restore (`wifi not back through spruce's supplicant after 25s`). It was on a `netplay-` network, the Brick's, joined by hand from muOS's menu, so leaving it was right. The 25 s were the restore finding no home network once the Brick's AP had died.
   - **Rig note.** The Brick's `hostapd` died after almost 7 hours up, with `TXRX_WRN` climbing in dmesg (the XR829 degradation CLAUDE.md describes). That dropped the RG35XX H off its network mid-test.
+**2026-12-08: the front end on muOS.** We went with option A from the front-end decision above: Netplay's NextUI front end, built for muOS.
+- **Build:** `FIRMWARE=muos` is now `main.c` with NextUI's common code and the H700 platform layer, plus `NETPLAY_SPRUCE`/`NETPLAY_MUOS` for the engine. `--ctl` still runs headless.
+- **`app/muos/stage-platform.sh`** copies NextUI's platform folder at build time and changes it for muOS, checking each change:
+  - **key codes:** `muOS-Keys` codes for Y, L1/R1, L2/R2, SELECT, START, MENU and L3/R3;
+  - **stick axes:** muOS's ABS_X/Y and ABS_RX/RY;
+  - **no double input:** `muOS-Keys` is not also opened as an SDL joystick;
+  - **resource root:** `SDCARD_PATH` is `/tmp/netplay-nextui`.
+- **`app/muos/msettings.c`** stubs `libmsettings`, because NextUI's `InitSettings` would apply NextUI's volume, brightness and display calibration over muOS's.
+- **`mux_launch.sh`** builds `/tmp/netplay-nextui/.system/res` from the app's `res/nextui` (NextUI's art and fonts at scale 2, from the pinned source), runs muOS's `SETUP_SDL_ENVIRONMENT`, and gives the UI NextUI's name for the board (`np_muos_nextui_device`: `rg35xx-h` is `rg35xxh`), which picks the panel size.
+- **The result:** on the RG35XX H it looks and draws like NextUI's (OpenGL ES), reads `muOS-Keys` through evdev, and showed the live session it was in.
+- **To check:** every button, and the 720-wide boards (RG34XX, RG CubeXX).
+
 **2026-12-08: muOS joins ad hoc.**
 - **`wifi-platform.sh` now knows muOS.** Whatever the hardware, `np_is_muos` selects:
   - `iw` for association;
