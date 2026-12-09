@@ -44,7 +44,9 @@ n=$#
 next=0
 while now=$(date +%s); [ "$now" -lt "$end" ]; do
 	if [ "$now" -ge "$next" ]; then in_menu && break; next=$((now + 5)); fi
-	r=$(hexdump -n2 -e '1/2 "%u"' /dev/urandom)
+	r=$(hexdump -n2 -e '1/2 "%u"' /dev/urandom 2>/dev/null)
+	# Android has no hexdump, and its sh has $RANDOM.
+	[ -n "$r" ] || r=$RANDOM
 	i=$(( r % n + 1 )); eval chord=\${$i}
 	for b in $(echo "$chord" | tr + ' '); do "$IN" press "$b" >/dev/null; done
 	sleep 0.$(( (r / n) % 9 + 1 ))

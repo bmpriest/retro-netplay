@@ -114,7 +114,7 @@ for step in "$@"; do
 	# turn a 0.3 s hold into a menu auto-repeat.
 	case $buttons in *+*) ;; *)
 		"$IN" tap "$buttons" "$(awk -v s="$hold" -v e="$event_ms" \
-			'BEGIN { ms = s * 1000 - e; printf "%d", ms < 20 ? 20 : ms }')" >/dev/null || exit 1
+			'BEGIN { ms = s * 1000 - e; if (ms < 20) ms = 20; printf "%d", ms }')" >/dev/null || exit 1
 		sleep "$gap"
 		continue ;;
 	esac

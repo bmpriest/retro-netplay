@@ -1,4 +1,9 @@
 #!/bin/sh
+# Android: DevBridge's endpoint knows how.
+if [ -x /data/local/tmp/devbridge/bin/protocol ]; then
+	exec /data/local/tmp/devbridge/bin/protocol quit-game
+fi
+
 #
 # Quit an emulator so its launcher archives the netplay log, whatever it
 # takes.

@@ -185,3 +185,28 @@ Some checks are left out on purpose, with a note where they would be: an idle
 menu that rolls into an attract demo faster than both screens can be
 captured, or a highlight that differs from the unhighlighted screen by less
 than the background animation. A later check catches what they would have.
+
+## Android (Strudel)
+
+An Android device can take the guest's place, on USB ADB, with a debug build of
+Strudel that has finished first-run setup:
+
+```sh
+ANDROID_NDK_HOME=... ../DevBridge.pak/android/install.sh SERIAL
+testing/devbridge/arm-android.sh HANDHELD_SERIAL SERIAL FC fceumm \
+    /mnt/SDCARD/Tools/tg5040/Netplay.pak/cores/compatibility/aarch64/fceumm_libretro.so
+testing/devbridge/run.sh adb:HANDHELD_SERIAL adb:SERIAL testing/devbridge/rcr.test
+```
+
+- `arm-android.sh` stands in for joining until Android has Netplay's engine: it
+  arms the host and copies its session. The engine core it names must report the
+  same version as the Android build (`cores/build-android.sh`).
+- Presses come from DevBridge's virtual pad. Don't touch the device's own
+  controls in a run: the first pad pressed takes the port the session reads.
+- Helpers are pushed with `/tmp` and `/mnt/SDCARD` rewritten (`android_paths` in
+  `run.sh`, and again in the endpoint's `terminal`). Android's toybox `grep` and
+  `sed` have no `\|` in a basic pattern and its `awk` rejects a bare `<` in
+  `printf` arguments: a helper using either misbehaves there without an error.
+- `refs/android` screens are square, so a region written for a 4:3 screen can land
+  on the letterbox: `rcr-two-player`'s top-of-screen regions there are black on
+  both sides and prove nothing. `check.sh` and the host's regions do the judging.

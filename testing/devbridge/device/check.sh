@@ -1,6 +1,7 @@
 #!/bin/sh
 #
 # Judge the netplay game log this test produced, on this device.
+# Android's toybox grep and sed take no \| in a basic pattern: use grep -E.
 #
 #   check.sh MODE ROM_PATTERN [MIN_FPS [MAX_WAITS]]
 #     MODE         shared | instanced | link | cable | dsp
@@ -107,7 +108,7 @@ bad=$(grep -iE 'continued this game solo|host disconnected|Peer disconnected|Pee
 # The PC interval judge checks timestamped coverage on both sides afterward.
 if grep -q '^protocol=retroarch$' /mnt/SDCARD/Saves/netplay/session 2>/dev/null; then
     [ "$MODE" = shared ] || fail "UNSUPPORTED: RetroArch adapter cannot carry link-core NETPACKET"
-    grep -q 'RetroArch client plays port 2\|playing as RetroArch port 2' "$log" || fail "RetroArch peer never entered player slot 2"
+    grep -qE 'RetroArch client plays port 2|playing as RetroArch port 2' "$log" || fail "RetroArch peer never entered player slot 2"
     grep -q 'ra: frame' "$log" || fail "NO_DATA: no RetroArch frame progress"
     echo "PASS: RetroArch player identity and frame progress; PC checks interval coverage"
     exit 0
@@ -125,7 +126,7 @@ fi
 case $MODE in
 shared)
 	grep -q 'ROM and core identity match peer' "$log" || fail "peers never agreed on ROM and core"
-	echo "checkpoints agreed: $(grep -c 'consoles agree\|checkpoint promoted\|in sync at frame' "$log")"
+	echo "checkpoints agreed: $(grep -cE 'consoles agree|checkpoint promoted|in sync at frame' "$log")"
 	pat='netplay-shim\] pacing:' ;;
 instanced)
 	grep -q 'instanced link agreed by both devices' "$log" || fail "instanced link never agreed"
@@ -205,7 +206,7 @@ grep "$pat" "$log" | sed -n 's/.* \([0-9]*\) \(paired \)\{0,1\}frames in \([0-9]
 # network shows up as stalled frames. "stalled 13 frames (2%), longest 6" or
 # "input stalls 12 (1%), longest 4" per window; the slowest window shows how
 # bad the worst stretch felt.
-grep "$pat" "$log" | sed -n 's/.* \([0-9]*\) \(paired \)\{0,1\}frames in \([0-9]*\)ms.*\(stalled\|input stalls\) \([0-9]*\).*longest \([0-9]*\).*/\1 \3 \5 \6/p' |
+grep "$pat" "$log" | sed 's/input stalls/stalled/' | sed -n 's/.* \([0-9]*\) \(paired \)\{0,1\}frames in \([0-9]*\)ms.*\(stalled\) \([0-9]*\).*longest \([0-9]*\).*/\1 \3 \5 \6/p' |
 	awk '
 		{ f += $1; s += $3; if ($4 > l) l = $4; w = $1 * 1000 / $2; if (!n++ || w < low) low = w }
 		END { if (n) printf "stalls: %d of %d frames (%.1f%%), longest %d frames, slowest window %.1f fps\n", s, f, s * 100 / f, l, low }'
