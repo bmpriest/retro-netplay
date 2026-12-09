@@ -1155,7 +1155,7 @@ static void trace_frame(void) {
 	static long limit = -2, dump_from = -1;
 	if (limit == -2) {
 		limit = -1;
-		FILE* f = fopen("/tmp/netplay-trace", "r");
+		FILE* f = fopen(np_tmp_path("netplay-trace"), "r");
 		if (f) {
 			long a = -1, b = -1;
 			if (fscanf(f, "%ld %ld", &a, &b) >= 1) { limit = a; dump_from = b; }
@@ -1171,8 +1171,8 @@ static void trace_frame(void) {
 	shim_log("trace f=%u hash=%08x in=%04x/%04x\n", netplay_frame, h,
 	         frame_buttons[0], frame_buttons[1]);
 	if (dump_from >= 0 && netplay_frame >= (unsigned long)dump_from) {
-		char dump[96];
-		snprintf(dump, sizeof(dump), "/tmp/netplay-trace-%s-%u.state",
+		char dump[512];
+		snprintf(dump, sizeof(dump), "%s/netplay-trace-%s-%u.state", np_tmp_dir(),
 		         NetLink_getRole() == NETLINK_ROLE_HOST ? "host" : "guest", netplay_frame);
 		FILE* df = fopen(dump, "wb");
 		if (df) { fwrite(snap, 1, len, df); fclose(df); }
@@ -1222,10 +1222,10 @@ static bool netplay_checkDivergence(void) {
 		 * exact bytes each side hashed, to diff a desync down to the field. */
 		static int dump_checks = -1;
 		if (__builtin_expect(dump_checks < 0, 0))
-			dump_checks = access("/tmp/netplay-dump-checks", F_OK) == 0;
+			dump_checks = access(np_tmp_path("netplay-dump-checks"), F_OK) == 0;
 		if (__builtin_expect(dump_checks, 0)) {
-			char dump[96];
-			snprintf(dump, sizeof(dump), "/tmp/netplay-check-%s-%u.state",
+			char dump[512];
+			snprintf(dump, sizeof(dump), "%s/netplay-check-%s-%u.state", np_tmp_dir(),
 			         NetLink_getRole() == NETLINK_ROLE_HOST ? "host" : "guest", netplay_frame);
 			FILE* df = fopen(dump, "wb");
 			if (df) { fwrite(snapshot, 1, snapshot_len, df); fclose(df); }
