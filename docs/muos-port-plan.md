@@ -215,9 +215,12 @@ Details for the shadows (all **verify**):
 - **Build target.** One aarch64 engine for every muOS device (grout ships one
   arm64 binary). Use whichever of the `tg5040`/`h700` toolchains has the older
   glibc, after checking muOS's glibc (**verify**).
-- **Possible later target: armhf.** muOS builds armhf too
-  (`MUOS_ARCHITECTURE`). No muOS device you own is armhf, so leave it out until
-  one is.
+- **64-bit only.** muOS supports no 32-bit devices; `MUOS_ARCHITECTURE`'s
+  armhf exists in the source but no muOS device uses it. So muOS needs
+  nothing from the `my282` toolchain: its builds, cores and compatibility set
+  are all aarch64 (`make app-muos`, `dist-muos`). A muOS device can still play
+  an A30 or Mini Family peer, because the cores tested so far keep step
+  between 64-bit and 32-bit builds.
 
 ### Launcher (`launcher/muos/`)
 
