@@ -75,6 +75,27 @@ What this changes:
 - **Guest-only first.** The muOS device joins; a NextUI device hosts.
 - **The shim needs no muOS-specific build** to load.
 
+## Progress
+
+**2026-12-08: first muOS session.**
+- **Builds:**
+  - an `h700` shim (`eb3dc13`) from `build-platforms`;
+  - the headless engine, `make app-muos MUOS_PLATFORMS=h700` (`FIRMWARE=muos`: `-DNETPLAY_SPRUCE -DNETPLAY_MUOS`).
+- **The app:** `launcher/muos/mux_launch.sh` gives `--ctl` and `--env`. With no front end it only shows a notice.
+- **The harness:** `testing/devbridge/device/ctl.sh` finds the muOS install.
+- **The run:** an RG35XX H (muOS 2606.0) joined a Brick (NextUI) host by address on the Brick's ad hoc network (`ctl join 10.0.0.1`).
+  - The engines agreed (Genesis on PicoDrive, from the packaged compatibility cores on both).
+  - The hook came up over RetroArch and Pickles.
+  - *Streets of Rage 2* played shared-screen through Pickles on the guest and MinArch on the host. Both were launched by DevBridge.
+  - The guest logged 84 in-sync checkpoints and no desyncs, at 59.1–60.0 fps, with a 1% stall at most. The host ran at 59.7–60.0 fps with no stalls.
+  - Screenshots from both showed the same frame.
+- **Not done yet:**
+  - **Hosting from muOS:** there is no `hostapd`. `status` claims `can_host_adhoc=1` anyway.
+  - **Ad hoc joining:** muOS's supplicant needs the route through `wifi-platform.sh`.
+  - **The `h700` override cores:** without them, GB and GBC fall back from Gambatte Dual to `gambatte-link`.
+  - **Per-game logs:** a guest without `verbose_logs` logs its shim output to whatever launched the game (DevBridge's log here).
+  - **Also outstanding:** the `tg5040` engine for muOS, a front end, packaging, and DS.
+
 ## How muOS launches content
 
 Source: `muos-internal/script/mux/launch.sh` and `script/launch/*.sh`.

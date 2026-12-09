@@ -1,6 +1,6 @@
 .PHONY: corecmp cores-gearsystem app-spruce dist-spruce udhcpd check-udhcpd cores-dsp check-dsp cores-nds check-nds drastic-radio dist dist-base dist-compatibility dist-full shim cores core-sources compatibility compatibility-sources compatibility-armv7 compatibility-aarch64 compatibility-spruce32 compatibility-spruce32-sources check-compatibility check-netplay-cores cores-gambatte cores-gambatte-dual cores-gpsp cores-mgba cores-mgba-dual mgba-pak gblc-pak app test test-gambatte-dual clean help nds-pak nds-wifi-hooks nds-wifi-paks nds-wifi-a30-pak varnish check-varnish
 .PHONY: dist-complete rollback-sources rollback-cores cores-race cores-wswan-dual cores-gpsp-plus
-.PHONY: cores-tgbdual cores-superwhizkid drastic-radio-armv7 cores-dsp-spruce app-onion dist-onion check-onion-app check-onion-cores
+.PHONY: cores-tgbdual cores-superwhizkid drastic-radio-armv7 cores-dsp-spruce app-onion dist-onion check-onion-app check-onion-cores app-muos
 
 # Set BETA=1 to stage side-by-side beta packages (Netplay-Beta.pak / App/Netplay-Beta)
 # that coexist on the SD card alongside a release Netplay install.
@@ -67,6 +67,7 @@ help:
 	@echo "make dist-spruce  create Spruce-Netplay-Complete.zip (App/Netplay)"
 	@echo "make app-onion  build the engine and Miyoo-UI front end for Onion/RedOnion (MUI_DIR=Miyoo-UI checkout)"
 	@echo "make dist-onion  create Onion-Netplay.zip (App/Netplay)"
+	@echo "make app-muos   build the headless engine for muOS ($(MUOS_PLATFORMS); MUOS_PLATFORMS=h700 for one)"
 	@echo "make dist-complete  build and validate both firmware Complete archives"
 	@echo "make cores-dsp  build DSP.pak (DSperate, NDS local wireless) for $(DSP_PLATFORMS)"
 	@echo "make cores-nds  build the NDS.pak (DraStic) local wireless overlay for $(NDS_PLATFORMS)"
@@ -975,6 +976,18 @@ app-onion: stamp-commit
 	@echo "== app onion my285 (netplay-ui)"
 	@$(MAKE) -s -C app/onion $(if $(MUI_DIR),MUI_DIR=$(MUI_DIR))
 	@ls -la bin/onion/my285/ | awk 'NR > 3 {printf "   %-46s %s bytes\n", "bin/onion/my285/" $$NF, $$5}'
+
+# muOS (Andromeda): the headless engine (FIRMWARE=muos) for each muOS platform,
+# with that platform's toolchain, beside the platform's own shim. No front end
+# yet: launcher/muos and DevBridge drive it through ctl (docs/muos-port-plan.md).
+MUOS_PLATFORMS ?= h700 tg5040
+app-muos: stamp-commit
+	@for p in $(MUOS_PLATFORMS); do \
+		echo "== app muos $$p (engine)"; \
+		$(MAKE) -s -C "$(BUILDER)" build PLATFORM=$$p PROJECT="$$PWD" \
+			CMD='sh -c "cd app && make PLATFORM='$$p' FIRMWARE=muos NEXTUI=/opt/nextui-src"' || exit 1; \
+		ls -la bin/muos/$$p/ | awk 'NR > 3 {printf "   %-46s %s bytes\n", "bin/muos/'$$p'/" $$NF, $$5}'; \
+	done
 
 dist-onion: check-shim-my282 check-onion-app check-onion-cores
 	@rm -rf "$(ONION_STAGE)" "$(ONION_ARCHIVE)"

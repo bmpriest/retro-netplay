@@ -43,8 +43,8 @@ include $(PLATDIR)/makefile.env
 
 FIRMWARE ?= nextui
 SPRUCE_RUNTIME_PLATFORM ?= $(PLATFORM)
-ifeq (,$(filter $(FIRMWARE),nextui spruce onion))
-$(error invalid FIRMWARE '$(FIRMWARE)'. Supported: nextui spruce onion)
+ifeq (,$(filter $(FIRMWARE),nextui spruce onion muos))
+$(error invalid FIRMWARE '$(FIRMWARE)'. Supported: nextui spruce onion muos)
 endif
 
 SOURCE   = main.c control.c netsetup.c linkreq.c cableproto.c engines.c hints.c onboarding.c qoi.c nextui/chordcap.c \
@@ -85,7 +85,14 @@ SOURCE   = spruce/engine.c control.c netsetup.c linkreq.c cableproto.c engines.c
 BIN      = ../bin/onion/$(SPRUCE_RUNTIME_PLATFORM)
 FIRMWARE_FLAGS = -DNETPLAY_SPRUCE -DNETPLAY_ONION
 endif
-HEADLESS = $(filter spruce onion,$(FIRMWARE))
+# muOS: the same headless engine again - Pickles and RetroArch behind one
+# mounted shadow (launcher/muos), cores in /opt/muos/share/core, aarch64 only.
+ifeq (muos,$(FIRMWARE))
+SOURCE   = spruce/engine.c control.c netsetup.c linkreq.c cableproto.c engines.c $(INTERNET_SOURCE)
+BIN      = ../bin/muos/$(SPRUCE_RUNTIME_PLATFORM)
+FIRMWARE_FLAGS = -DNETPLAY_SPRUCE -DNETPLAY_MUOS
+endif
+HEADLESS = $(filter spruce onion muos,$(FIRMWARE))
 
 CFLAGS  += $(OPT) $(INCDIR) -DPLATFORM=\"$(if $(HEADLESS),$(SPRUCE_RUNTIME_PLATFORM),$(PLATFORM))\" $(FIRMWARE_FLAGS) -std=gnu99
 LDFLAGS += -L$(WS)/$(PLATFORM)/libmsettings

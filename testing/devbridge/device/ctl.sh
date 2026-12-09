@@ -15,7 +15,8 @@
 #                                 set it on both devices before arming a test run
 #
 # The same environment launch.sh gives the app (NextUI's Netplay.pak,
-# spruce's or Onion's App/Netplay), then `netplay.elf --ctl`.
+# spruce's or Onion's App/Netplay, muOS's MUOS/application/Netplay), then
+# `netplay.elf --ctl`.
 # Its stdout is the answer ("ok ..." / "error ..." last); its log goes to
 # netplay-ctl.txt next to the app's own.
 
@@ -26,7 +27,22 @@ if [ "${NETPLAY_BETA:-0}" = 1 ]; then
 	_nextui_pak=Netplay-Beta.pak
 fi
 
-if [ -d /mnt/SDCARD/.tmp_update ] && [ -f "/mnt/SDCARD/App/$_spruce_dir/launcher/keymap.sh" ]; then
+if [ -d /opt/muos/script ]; then
+	# muOS: MUOS/application/Netplay on either card; its mux_launch.sh sets
+	# the environment up and runs netplay.elf.
+	for pak in /mnt/mmc/MUOS/application/$_spruce_dir /mnt/sdcard/MUOS/application/$_spruce_dir; do
+		[ -f "$pak/launcher/firmware.sh" ] && break
+	done
+	[ -f "$pak/launcher/firmware.sh" ] || { echo "error no MUOS/application/$_spruce_dir"; exit 1; }
+	launch=$pak/mux_launch.sh
+	[ -f "$launch" ] || launch=$pak/launcher/mux_launch.sh
+	sh "$launch" --ctl "$@"
+	rc=$?
+	# shellcheck disable=SC2046
+	[ "$1" = status ] && echo "radio_powersave=$(env $(sh "$launch" --env) \
+		sh "$pak/launcher/wifi-platform.sh" powersave-get 2>/dev/null)"
+	exit $rc
+elif [ -d /mnt/SDCARD/.tmp_update ] && [ -f "/mnt/SDCARD/App/$_spruce_dir/launcher/keymap.sh" ]; then
 	# Onion: its launch.sh sets the environment up and runs netplay.elf.
 	sh /mnt/SDCARD/App/$_spruce_dir/launch.sh --ctl "$@"
 	rc=$?
