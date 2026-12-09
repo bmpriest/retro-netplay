@@ -16,6 +16,7 @@ cores/*
 !cores/build-race.sh
 !cores/build-wswan-dual.sh
 !cores/build-superwhizkid.sh
+!cores/build-android.sh
 !cores/compatibility-platforms.txt
 !cores/gambatte-dual/
 !cores/gambatte-dual/*.cpp
