@@ -1,6 +1,6 @@
 .PHONY: corecmp cores-gearsystem app-spruce dist-spruce udhcpd check-udhcpd cores-dsp check-dsp cores-nds check-nds drastic-radio dist dist-base dist-compatibility dist-full shim cores core-sources compatibility compatibility-sources compatibility-armv7 compatibility-aarch64 compatibility-spruce32 compatibility-spruce32-sources check-compatibility check-netplay-cores cores-gambatte cores-gambatte-dual cores-gpsp cores-mgba cores-mgba-dual mgba-pak gblc-pak app test test-gambatte-dual clean help nds-pak nds-wifi-hooks nds-wifi-paks nds-wifi-a30-pak varnish check-varnish
 .PHONY: dist-complete rollback-sources rollback-cores cores-race cores-wswan-dual cores-gpsp-plus
-.PHONY: cores-tgbdual cores-superwhizkid drastic-radio-armv7 cores-dsp-spruce app-onion dist-onion check-onion-app check-onion-cores app-muos
+.PHONY: cores-tgbdual cores-superwhizkid drastic-radio-armv7 cores-dsp-spruce app-onion dist-onion check-onion-app check-onion-cores app-muos dist-muos check-muos-app
 
 # Set BETA=1 to stage side-by-side beta packages (Netplay-Beta.pak / App/Netplay-Beta)
 # that coexist on the SD card alongside a release Netplay install.
@@ -68,6 +68,7 @@ help:
 	@echo "make app-onion  build the engine and Miyoo-UI front end for Onion/RedOnion (MUI_DIR=Miyoo-UI checkout)"
 	@echo "make dist-onion  create Onion-Netplay.zip (App/Netplay)"
 	@echo "make app-muos   build the muOS front end and engine ($(MUOS_PLATFORMS); MUOS_PLATFORMS=h700 for one)"
+	@echo "make dist-muos  create muOS-Netplay.muxapp (MUOS/application/Netplay; BETA=1 for Netplay-Beta)"
 	@echo "make dist-complete  build and validate both firmware Complete archives"
 	@echo "make cores-dsp  build DSP.pak (DSperate, NDS local wireless) for $(DSP_PLATFORMS)"
 	@echo "make cores-nds  build the NDS.pak (DraStic) local wireless overlay for $(NDS_PLATFORMS)"
@@ -482,7 +483,12 @@ cores-gambatte:
 			"$$(strings -n 6 dist/cores/$$p/gambatte_libretro.so | grep -c gambatte_gb_link_mode)"; \
 	done
 	@mkdir -p dist/compatibility/armv7 dist/compatibility/aarch64
-	@cp dist/cores/my282/gambatte_libretro.so dist/compatibility/armv7/
+	@#  armv7 only when my282 was among PLATFORMS: an aarch64-only build (no
+	@#  my282 toolchain on this machine) still gets its compatibility copy;
+	@#  check-compatibility refuses a release without the armv7 one.
+	@if [ -f dist/cores/my282/gambatte_libretro.so ]; then \
+		cp dist/cores/my282/gambatte_libretro.so dist/compatibility/armv7/; \
+	else echo "   (no my282 gambatte: armv7 compatibility copy skipped)"; fi
 	@cp dist/cores/tg5040/gambatte_libretro.so dist/compatibility/aarch64/
 	@echo "   (link=0 means HAVE_NETWORK did not take - stock NextUI gambatte reads 0)"
 
@@ -987,9 +993,64 @@ app-muos: stamp-commit
 	@for p in $(MUOS_PLATFORMS); do \
 		echo "== app muos $$p"; \
 		$(MAKE) -s -C "$(BUILDER)" build PLATFORM=$$p PROJECT="$$PWD" \
-			CMD='sh -c "cd app && make PLATFORM='$$p' FIRMWARE=muos NEXTUI=/opt/nextui-src"' || exit 1; \
+			CMD='sh -c "cd app && make PLATFORM='$$p' FIRMWARE=muos NEXTUI=/opt/nextui-src && mkdir -p ../bin/muos/res && cp /opt/nextui-src/skeleton/SYSTEM/res/assets@2x.png /opt/nextui-src/skeleton/SYSTEM/res/inputs@2x.png /opt/nextui-src/skeleton/SYSTEM/res/*.ttf /opt/nextui-src/skeleton/SYSTEM/res/*.otf ../bin/muos/res/"' || exit 1; \
 		ls -la bin/muos/$$p/ | awk 'NR > 3 {printf "   %-46s %s bytes\n", "bin/muos/'$$p'/" $$NF, $$5}'; \
 	done
+	@#  bin/muos/res: NextUI's art and fonts at the scale the H700 and TrimUI
+	@#  builds draw at (2), from the pinned NextUI tree; dist-muos ships them.
+
+# MUOS/application/Netplay (or Netplay-Beta) as a .muxapp, which muOS's Archive
+# Manager unzips over the installed copy (unzip -o: files replaced, nothing
+# deleted). The shim and front end are required for every MUOS_PLATFORMS; the
+# link and paired cores and the compatibility set go in when they are built,
+# and are named when they are not.
+MUOS_STAGE   := dist/stage-muos
+MUOS_ARCHIVE := dist/muOS-$(subst .pak,,$(PAK)).muxapp
+MUOS_APP_DIR := $(subst .pak,,$(PAK))
+dist-muos: $(foreach p,$(MUOS_PLATFORMS),check-shim-$(p)) check-muos-app
+	@rm -rf "$(MUOS_STAGE)" "$(MUOS_ARCHIVE)"
+	@D="$(MUOS_STAGE)/$(MUOS_APP_DIR)"; mkdir -p "$$D/backup" && \
+	launcher/flatten.sh muos "$$D/launcher" && \
+	mv "$$D/launcher/mux_launch.sh" "$$D/" && \
+	if [ "$(BETA)" = "1" ]; then \
+		sed -i 's/^# GRID: Netplay$$/# GRID: Netplay Beta/' "$$D/mux_launch.sh"; \
+	fi && \
+	mv "$$D/launcher/session.conf.example" "$$D/launcher/pak_hints.json" \
+	   "$$D/launcher/pak_onboarding.json" "$$D/" && \
+	cp README.md "$$D/" && \
+	git rev-parse HEAD > "$$D/SOURCE_COMMIT" && \
+	mkdir -p "$$D/res/nextui" && cp bin/muos/res/* "$$D/res/nextui/" && \
+	if [ -d res/onboarding ]; then cp -R res/onboarding "$$D/res/"; fi && \
+	mkdir -p "$$D/cores/retroarch-options" && \
+	cp -R cores/retroarch-options/spruce "$$D/cores/retroarch-options/" && \
+	for p in $(MUOS_PLATFORMS); do \
+		mkdir -p "$$D/bin/$$p" "$$D/cores/override/$$p" && \
+		cp bin/muos/$$p/netplay.elf bin/muos/$$p/netplay-broker.elf \
+		   bin/muos/$$p/netplay-wifips.elf bin/muos/$$p/netplay-cable.elf \
+		   bin/$$p/netplay_shim.so "$$D/bin/$$p/" || exit 1; \
+		for c in dist/cores/$$p/gambatte_libretro.so dist/cores/$$p/gpsp_libretro.so \
+		         dist/cores-experimental/$$p/gambatte_dual_libretro.so \
+		         dist/cores-experimental/$$p/mgba_dual_libretro.so \
+		         $(GEARSYSTEM_LINK_CORE) $(GPSP_PLUS_CORE) $(TGBDUAL_CORE) \
+		         $(SUPERWHIZKID_CORE) $(SUPERWHIZKID_DUAL_CORE); do \
+			if [ -f "$$c" ]; then cp "$$c" "$$D/cores/override/$$p/"; \
+			else echo "   (no $$c for $$p)"; fi; \
+		done; \
+	done && \
+	if [ -d dist/compatibility/aarch64 ]; then \
+		mkdir -p "$$D/cores/compatibility" && \
+		cp -R dist/compatibility/aarch64 "$$D/cores/compatibility/" && \
+		cp cores/compatibility-platforms.txt "$$D/cores/compatibility/PLATFORMS.txt"; \
+	else echo "   (no dist/compatibility/aarch64: no compatibility cores - run 'make compatibility')"; fi && \
+	chmod 755 "$$D/mux_launch.sh" "$$D/launcher"/* && find "$$D/bin" -type f -exec chmod 755 {} +
+	@cd "$(MUOS_STAGE)" && zip -q -r "$(abspath $(MUOS_ARCHIVE))" "$(MUOS_APP_DIR)" -x '*/.DS_Store'
+	@du -h "$(MUOS_ARCHIVE)"
+
+check-muos-app:
+	@for p in $(MUOS_PLATFORMS); do for f in netplay.elf netplay-broker.elf netplay-wifips.elf netplay-cable.elf; do \
+		test -f bin/muos/$$p/$$f || { echo "missing bin/muos/$$p/$$f - run 'make app-muos' first"; exit 1; }; \
+	done; done
+	@test -f bin/muos/res/assets@2x.png || { echo "missing bin/muos/res - run 'make app-muos' first"; exit 1; }
 
 dist-onion: check-shim-my282 check-onion-app check-onion-cores
 	@rm -rf "$(ONION_STAGE)" "$(ONION_ARCHIVE)"

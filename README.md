@@ -24,6 +24,13 @@ Back up your SD card before installing or updating.
   Netplay menu supports shared Wi-Fi, ad hoc play where available, and Internet
   rooms (beta). Open **Cores** for core availability and link options.
   The RedOnion 4.5.1 Mini Flip has been tested against a Spruce RG35XX H.
+- **muOS (early):** copy `muOS-Netplay.muxapp` to the card's `ARCHIVE` folder
+  and install it with muOS's Archive Manager. The result is
+  `MUOS/application/Netplay/mux_launch.sh`, under Applications. It is the same
+  menu as NextUI's. Games run in Pickles or RetroArch, whichever muOS has
+  assigned. This build targets muOS 2606 (Andromeda) on the Anbernic H700 XX
+  family. Tested on an RG35XX H against a NextUI Brick: hosting, joining ad hoc
+  and shared-screen play.
 
 The release archives include Netplay's compatibility cores, so nothing is downloaded.
 No ROMs are included. On NextUI, DS play through DraStic or DSperate needs NDS.pak or DSP.pak from the Pak Store; Netplay will add local wireless to it.
@@ -39,9 +46,11 @@ Hardware testing has been on the Brick, RG35XX H, A30 and Mini Flip;
 other models are covered by their builds but untested. Details:
 [Spruce coverage](https://github.com/bmpriest/retro-netplay/blob/main/docs/analysis/spruce-parity.md).
 
-End any session and turn Netplay off before replacing the application folder.
-Settings, saves, logs and backups live outside it: NextUI state in
-`.userdata/shared/Netplay/`, Spruce state in `Saves/netplay/`.
+End any session and turn Netplay off before replacing the application folder,
+or, on muOS, before installing an update with Archive Manager, which writes
+over the installed files. Settings, saves, logs and backups live outside it:
+NextUI state in `.userdata/shared/Netplay/`, Spruce state in
+`Saves/netplay/`, muOS state in `MUOS/netplay/`.
 
 ## Play
 
