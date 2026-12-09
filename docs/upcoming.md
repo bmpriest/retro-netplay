@@ -217,6 +217,27 @@ a game that cached card state.
 
 - tg5050 and my355 build but have never run on hardware.
 - H700 is about a dozen devices; only the RG35XXH has been tested.
+- **muOS: Pickles' own netplay (`PKNP/4`) as a session option.** Revisit
+  once the muOS port works otherwise (hosting, ad hoc joining, front end,
+  packaging). The cheap form is Netplay *driving* Pickles on muOS ↔ muOS
+  sessions: discovery, invitation and session from Netplay; the shadow starts
+  Pickles with `--netplay-host`/`--netplay-join=<peer>` instead of the shim.
+  This needs two checks first:
+  - whether a start-up join still stops for the on-screen pairing code;
+  - how Pickles' 300-frame state-digest check treats cores whose state is
+    not stable between devices (Gambatte, Genesis Plus GX).
+
+  A full reimplementation, to let NextUI, spruce and Onion devices join stock
+  muOS, is not worth it as things stand:
+  - **TLS 1.3** with mutual ephemeral certificates and a derived pairing code.
+  - **Byte-identical core files.** The handshake compares the core file's
+    SHA-256, so a peer needs muOS's own build, and muOS 2606's picodrive,
+    snes9x, gambatte and pcsx_rearmed need glibc 2.38 (the Brick has 2.33).
+  - **An undocumented, fast-moving protocol**, in GPL-3 source.
+
+  It becomes worth it only if MustardOS publishes a stable spec. Details are
+  in the 2026-12-08 assessment (Pickles source `retro/netplay/`, muOS
+  frontend `1c149630`).
 
 ## Upstreaming
 

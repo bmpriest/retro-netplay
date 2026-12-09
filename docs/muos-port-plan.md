@@ -89,8 +89,19 @@ What this changes:
   - *Streets of Rage 2* played shared-screen through Pickles on the guest and MinArch on the host. Both were launched by DevBridge.
   - The guest logged 84 in-sync checkpoints and no desyncs, at 59.1–60.0 fps, with a 1% stall at most. The host ran at 59.7–60.0 fps with no stalls.
   - Screenshots from both showed the same frame.
+**2026-12-08: muOS hosts.**
+- **No code changes were needed.** The H700's no-`hostapd` route served the network on the RG35XX H:
+  - a second `wpa_supplicant` (muOS's 2.10, built with AP support) on `wlan1`;
+  - muOS's `udhcpd` serving `10.0.0.0/24`.
+
+  `can_host_adhoc=1` was right.
+- **The run:** `ctl host adhoc` put `netplay-N62E` up on channel 1 in about a second, and the Brick's `ctl join adhoc` found it and joined (3 ms round trip).
+- **Reversed-role game:** *Streets of Rage 2* with muOS hosting. The host ran at 60.0 fps with no stalls, a host checkpoint every 300 frames, and the Brick in sync at each; no desyncs.
+- **Follow-ups found:**
+  - **Subnet clash.** A host whose station is on *another Netplay network* (also `10.0.0.0/24`, `10.0.0.1` taken) ends up with two interfaces on one subnet and the peer's address as its own. Real use has the station on a home network, but the app should refuse to host there, or drop the station first.
+  - **Slow guest end.** `ctl end` on a muOS guest that joined by address went through spruce's Wi-Fi restore (`wifi not back through spruce's supplicant after 25s`). A guest that never moved networks should have nothing to restore. To fix as part of ad hoc joining.
+  - **Rig note.** The Brick's `hostapd` died after almost 7 hours up, with `TXRX_WRN` climbing in dmesg (the XR829 degradation CLAUDE.md describes). That dropped the RG35XX H off its network mid-test.
 - **Not done yet:**
-  - **Hosting from muOS:** there is no `hostapd`. `status` claims `can_host_adhoc=1` anyway.
   - **Ad hoc joining:** muOS's supplicant needs the route through `wifi-platform.sh`.
   - **The `h700` override cores:** without them, GB and GBC fall back from Gambatte Dual to `gambatte-link`.
   - **Per-game logs:** a guest without `verbose_logs` logs its shim output to whatever launched the game (DevBridge's log here).
