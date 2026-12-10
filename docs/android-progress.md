@@ -51,8 +51,8 @@ Brick hosting, Rotate as guest, harness over USB.
 | `ctr` | `pcsx_rearmed_netplay` | PASS, 59.1 fps, no desyncs |
 | `gamate-wcs` | none yet | the Brick has no Gamate ROMs |
 
-- Cores are pushed to `files/cores` by hand so far. They still need bundling in
-  Strudel's `jniLibs` and choosing in `NetplayHook.sessionCore`.
+- Cores are bundled in Strudel's APK (`task cores:netplay`) and chosen by system in
+  `NetplayHook.sessionCore`.
 - New recipes are arm64 only.
 - `mkart`: the host's extra A confirmed the cup and collapsed the list the check
   wants. It now presses only until the track screen shows. Not yet rerun on two
@@ -62,10 +62,30 @@ Brick hosting, Rotate as guest, harness over USB.
   build writes the handhelds' label (`cores/patches/android/pcsx-rearmed-001-build-info.patch`).
   If the handhelds' 64-bit compiler changes, this must change with it.
 
+## Android hosting, 2026-12-10 (device-tested over Brick ad hoc, Rotate host)
+
+`testing/devbridge/arm-android-host.sh` arms it; the Brick keeps the network up.
+Cores come from the APK, chosen by `NetplayHook.sessionCore`, not named by the test.
+
+| Test | Result | Avg fps |
+|---|---|---|
+| `sf2` | PASS | 57.5 |
+| `sor2` | PASS | 58.0 |
+| `mariodx` | PASS | 59.5 |
+| `gg-outrun` | PASS, new `refs/android` | 59.2 |
+| `mkart` | PASS | 59.2 |
+| `ctr` | 5 of 6 full runs PASS, new `refs/android` | 59.3-59.8 |
+
+- `ctr`: one run logged `DESYNC at frame 6900` mid-race, recovered by a resync, and
+  failed `check.sh`. It was the only full run without state dumps on, so the dumps'
+  extra work may be hiding it. No states were captured. Brick-hosted CTR is one
+  clean run, so that direction isn't shown to be free of it.
+- Not tested: a game hosted from the GUI's Host. A handheld doesn't list Android
+  hosts yet (`ANDROID_MAGIC`), so the harness arms both sides.
+
 ## To do
 
-- Bundle the pinned cores in Strudel and choose them in `NetplayHook.sessionCore`.
+- Catch `ctr`'s intermittent desync with Android hosting, without dumps changing the timing.
 - Scan-only Join: a host that can't be heard over the LAN.
-- Android hosting a game; `mariodx` hosted by Android stopped at its menu before.
 - `gamate-wcs` (needs ROMs and a `superwhizkid` recipe), `rcr.test`'s Start retry.
 - 32-bit builds of the new recipes.
