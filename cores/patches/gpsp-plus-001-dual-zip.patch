@@ -1,0 +1,465 @@
+diff --git a/Makefile b/Makefile
+index 337b67d..cccae91 100644
+--- a/Makefile
++++ b/Makefile
+@@ -408,6 +408,7 @@ else ifeq ($(platform), arm64)
+ 	fpic := -fPIC
+ 	CFLAGS += -fomit-frame-pointer -ffast-math
+ 	LDFLAGS += -Wl,--no-undefined
++	DUAL_ZIP := 1
+ 	HAVE_DYNAREC := 1
+ 	MMAP_JIT_CACHE = 1
+ 	CPU_ARCH := arm64
+@@ -541,6 +542,7 @@ else ifeq ($(platform), miyoo)
+ 	
+ 
+ else ifeq ($(platform), miyoomini)
++	DUAL_ZIP := 1
+ 	TARGET := $(TARGET_NAME)_plus_libretro.so
+ 	CC = /opt/miyoomini-toolchain/usr/bin/arm-linux-gcc
+ 	CXX = /opt/miyoomini-toolchain/usr/bin/arm-linux-g++
+@@ -656,6 +658,12 @@ HAVE_DUAL ?= 1
+ 
+ include Makefile.common
+ 
++# Games in zip files for the Dual Cable Link (dual.c): with zlib.
++ifeq ($(DUAL_ZIP), 1)
++	CFLAGS += -DDUAL_HAVE_ZIP
++	DUAL_ZIP_LIBS := -lz
++endif
++
+ ifneq ($(HAVE_DUAL), 1)
+ SOURCES_C += $(CORE_DIR)/dual_stub.c
+ endif
+@@ -763,7 +771,7 @@ $(TARGET): $(DUAL_A_OBJECTS) $(DUAL_HIDDEN_OBJECTS)
+ ifeq ($(STATIC_LINKING), 1)
+ 	$(AR) rcs $@ $(DUAL_A_OBJECTS) $(DUAL_HIDDEN_OBJECTS)
+ else
+-	$(CC) $(fpic) $(SHARED) $(INCFLAGS) $(OPTIMIZE) -o $@ $(DUAL_A_OBJECTS) $(DUAL_HIDDEN_OBJECTS) $(LIBM) $(LDFLAGS) $(LIBPTHREAD)
++	$(CC) $(fpic) $(SHARED) $(INCFLAGS) $(OPTIMIZE) -o $@ $(DUAL_A_OBJECTS) $(DUAL_HIDDEN_OBJECTS) $(LIBM) $(LDFLAGS) $(LIBPTHREAD) $(DUAL_ZIP_LIBS)
+ endif
+ 
+ cpu_threaded.o: cpu_threaded.c
+diff --git a/dual.c b/dual.c
+index a186e52..8148394 100644
+--- a/dual.c
++++ b/dual.c
+@@ -70,6 +70,13 @@
+   #include <sys/stat.h>
+   #define DUAL_HAVE_DIRS 1
+ #endif
++// Zipped games (DUAL_HAVE_ZIP, with zlib): the other consoles' games are
++// also looked for inside zip files, in the folders the frontend names.
++#if defined(DUAL_HAVE_ZIP) && defined(DUAL_HAVE_DIRS)
++  #include <zlib.h>
++#else
++  #undef DUAL_HAVE_ZIP
++#endif
+ 
+ // Instance A (libretro.c, gba_memory.c).
+ u32 dual_machine_cfg(void);
+@@ -290,6 +297,7 @@ static struct {
+     bool shared;                // Reads the ROM from ours (same game)
+     u32 opts;                   // Options it was loaded with
+     char path[1024];            // Its game
++    char extracted[1024];       // Its game's copy out of a zip ("" if none)
+     bool th_ok;
+     pthread_t th;
+     sem_t start, done;
+@@ -831,6 +839,10 @@ static void b_unload(unsigned k) {
+     hid_if[k].deinit();
+     ds.hid[k].loaded = false;
+   }
++  if (ds.hid[k].extracted[0]) {
++    remove(ds.hid[k].extracted);
++    ds.hid[k].extracted[0] = 0;
++  }
+ }
+ 
+ // The hidden GBAs read the ROM from ours (gba_memory.c), when we have it all
+@@ -1244,6 +1256,331 @@ static void index_add(const dual_rom *id, const char *path) {
+   filestream_close(f);
+ }
+ 
++#ifdef DUAL_HAVE_ZIP
++/* ---- games in zip files ---------------------------------------------------
++ * Frontends keep games zipped and hand the core the one they unzipped for it
++ * (into a temporary folder), so the other consoles' games are not next to
++ * ours: they are in the frontend's game folders, which it names in
++ * GPSP_DUAL_ROM_DIRS (folders separated by ':', the first ones looked at
++ * first). A game in a zip is "ZIP#ENTRY" here (and in the index): found
++ * from the zip's directory (size), told apart by its header (the first
++ * 0xC0 bytes, the only part unzipped then), and unzipped whole only for the
++ * one that is loaded, into a temporary file that goes with its GBA. */
++#define DUAL_ZIP_SCAN_US   3000000   // Time to look through the folders
++#define DUAL_ZIP_MAX_DEPTH 2         // Sub-folders looked into (Roms/<system>/)
++#define DUAL_ZIP_SEP       '#'
++
++typedef struct {
++  u32 method, csize, usize, crc, local;
++  char name[256];
++} zip_entry;
++
++static u32 zrd16(const u8 *p) { return p[0] | (u32)p[1] << 8; }
++static u32 zrd32(const u8 *p) {
++  return p[0] | (u32)p[1] << 8 | (u32)p[2] << 16 | (u32)p[3] << 24;
++}
++
++static bool zip_rom_name(const char *name) {
++  const char *ext = strrchr(name, '.');
++  return ext && (!strcasecmp(ext, ".gba") || !strcasecmp(ext, ".agb") ||
++                 !strcasecmp(ext, ".bin"));
++}
++
++// The zip's directory, entry by entry (games only, of `size` if not 0):
++// fn returns true to stop. False if it is not a zip that can be read.
++static bool zip_each(const char *zpath, u32 size,
++                     bool (*fn)(const char *zpath, const zip_entry *e, void *ctx),
++                     void *ctx) {
++  u8 tail[65536 + 22], *cd = NULL;
++  FILE *f = fopen(zpath, "rb");
++  long len, back, at;
++  u32 cd_size, cd_off, i, count;
++  bool ok = false;
++  if (!f)
++    return false;
++  if (fseek(f, 0, SEEK_END) || (len = ftell(f)) < 22)
++    goto done;
++  back = len < (long)sizeof(tail) ? len : (long)sizeof(tail);
++  if (fseek(f, len - back, SEEK_SET) || fread(tail, 1, back, f) != (size_t)back)
++    goto done;
++  for (at = back - 22; at >= 0 && zrd32(&tail[at]) != 0x06054b50; at--);
++  if (at < 0)
++    goto done;
++  count = zrd16(&tail[at + 10]);
++  cd_size = zrd32(&tail[at + 12]);
++  cd_off = zrd32(&tail[at + 16]);
++  if (cd_size > 4 * 1024 * 1024 || (long)cd_off + (long)cd_size > len ||
++      !(cd = (u8*)malloc(cd_size)) || fseek(f, cd_off, SEEK_SET) ||
++      fread(cd, 1, cd_size, f) != cd_size)
++    goto done;
++  fclose(f);
++  f = NULL;
++  ok = true;
++  for (i = 0, at = 0; i < count && at + 46 <= (long)cd_size; i++) {
++    zip_entry e;
++    const u32 nlen = zrd16(&cd[at + 28]);
++    const u32 next = 46 + nlen + zrd16(&cd[at + 30]) + zrd16(&cd[at + 32]);
++    if (zrd32(&cd[at]) != 0x02014b50 || at + (long)next > (long)cd_size)
++      break;
++    e.method = zrd16(&cd[at + 10]);
++    e.crc = zrd32(&cd[at + 16]);
++    e.csize = zrd32(&cd[at + 20]);
++    e.usize = zrd32(&cd[at + 24]);
++    e.local = zrd32(&cd[at + 42]);
++    if (nlen < sizeof(e.name)) {
++      memcpy(e.name, &cd[at + 46], nlen);
++      e.name[nlen] = 0;
++      if ((e.method == 0 || e.method == 8) && zip_rom_name(e.name) &&
++          (!size || e.usize == size) && fn(zpath, &e, ctx))
++        break;
++    }
++    at += next;
++  }
++done:
++  free(cd);
++  if (f)
++    fclose(f);
++  return ok;
++}
++
++// Up to `want` bytes of the entry (all of it into `out_file` if that is
++// given, checked against its CRC). Returns the bytes read.
++static u32 zip_read(const char *zpath, const zip_entry *e, u8 *out, u32 want,
++                    FILE *out_file) {
++  static u8 in[32 * 1024], buf[64 * 1024];
++  u8 hdr[30];
++  u32 got = 0, left, crc = 0;
++  z_stream zs;
++  int zrc = Z_OK;
++  FILE *f = fopen(zpath, "rb");
++  if (!f)
++    return 0;
++  if (fseek(f, e->local, SEEK_SET) || fread(hdr, 1, 30, f) != 30 ||
++      zrd32(hdr) != 0x04034b50 ||
++      fseek(f, e->local + 30 + zrd16(&hdr[26]) + zrd16(&hdr[28]), SEEK_SET)) {
++    fclose(f);
++    return 0;
++  }
++  if (out_file)
++    want = e->usize;
++  left = e->csize;
++  memset(&zs, 0, sizeof(zs));
++  if (e->method == 8 && inflateInit2(&zs, -MAX_WBITS) != Z_OK) {
++    fclose(f);
++    return 0;
++  }
++  while (got < want && zrc != Z_STREAM_END) {
++    u32 room = out_file ? (u32)sizeof(buf) : want - got, made;
++    u8 *to = out_file ? buf : out + got;
++    if (room > want - got)
++      room = want - got;
++    if (e->method == 0) {
++      made = (u32)fread(to, 1, MIN(room, left), f);
++      left -= made;
++      if (!made)
++        break;
++    }
++    else {
++      if (!zs.avail_in) {
++        const u32 n = (u32)fread(in, 1, MIN((u32)sizeof(in), left), f);
++        if (!n)
++          break;
++        left -= n;
++        zs.next_in = in;
++        zs.avail_in = n;
++      }
++      zs.next_out = to;
++      zs.avail_out = room;
++      zrc = inflate(&zs, Z_NO_FLUSH);
++      if (zrc != Z_OK && zrc != Z_STREAM_END)
++        break;
++      made = room - zs.avail_out;
++    }
++    if (out_file) {
++      if (fwrite(to, 1, made, out_file) != made)
++        break;
++      crc = (u32)crc32(crc, to, made);
++    }
++    got += made;
++  }
++  if (e->method == 8)
++    inflateEnd(&zs);
++  fclose(f);
++  if (out_file && (got != e->usize || crc != e->crc))
++    return 0;
++  return got;
++}
++
++// Whether the entry is (likely) that game: its size (from the directory)
++// and its header, the only part unzipped. The hash of the whole ROM, once
++// it is loaded, has the last word (b_matches).
++static bool zip_entry_is(const char *zpath, const zip_entry *e, const dual_rom *want) {
++  u8 hdr[0xC0];
++  u32 code, key;
++  if (e->usize != want->size || zip_read(zpath, e, hdr, sizeof(hdr), NULL) != sizeof(hdr))
++    return false;
++  code = hdr[0xAC] | hdr[0xAD] << 8 | hdr[0xAE] << 16 | (u32)hdr[0xAF] << 24;
++  key = hdr[0xB0] | hdr[0xB1] << 8 | hdr[0xBC] << 16 | (u32)hdr[0xBD] << 24;
++  return code == want->code && key == want->key;
++}
++
++// "ZIP#ENTRY" taken apart (false if it is a plain file).
++static bool zip_ref_split(const char *ref, char *zpath, size_t zsize,
++                          const char **entry) {
++  const char *sep = strrchr(ref, DUAL_ZIP_SEP);
++  size_t n;
++  if (!sep || !(n = (size_t)(sep - ref)) || n >= zsize || n < 4 ||
++      strncasecmp(sep - 4, ".zip", 4))
++    return false;
++  memcpy(zpath, ref, n);
++  zpath[n] = 0;
++  *entry = sep + 1;
++  return true;
++}
++
++struct zip_find {
++  const char *name;
++  const dual_rom *want;
++  zip_entry found;
++  bool ok;
++};
++
++static bool zip_find_named(const char *zpath, const zip_entry *e, void *ctx) {
++  struct zip_find *z = (struct zip_find*)ctx;
++  if (strcmp(e->name, z->name))
++    return false;
++  z->ok = !z->want || zip_entry_is(zpath, e, z->want);
++  z->found = *e;
++  return true;
++}
++
++// Whether "ZIP#ENTRY" is (likely) that game.
++static bool zip_ref_is(const char *ref, const dual_rom *want) {
++  char zpath[1024];
++  struct zip_find z;
++  if (!zip_ref_split(ref, zpath, sizeof(zpath), &z.name))
++    return false;
++  z.want = want;
++  z.ok = false;
++  zip_each(zpath, want->size, zip_find_named, &z);
++  return z.ok;
++}
++
++// The game of "ZIP#ENTRY" unzipped into a temporary file (`out`).
++static bool zip_ref_extract(const char *ref, char *out, size_t size) {
++  char zpath[1024];
++  struct zip_find z;
++  FILE *f;
++  bool ok;
++  const char *tmp = getenv("TMPDIR");
++  static unsigned serial;
++  if (!zip_ref_split(ref, zpath, sizeof(zpath), &z.name))
++    return false;
++  z.want = NULL;
++  z.ok = false;
++  if (!zip_each(zpath, 0, zip_find_named, &z) || !z.ok)
++    return false;
++  snprintf(out, size, "%s/gpsp-dual-%d-%u.gba", tmp && *tmp ? tmp : "/tmp",
++           (int)getpid(), serial++);
++  if (!(f = fopen(out, "wb")))
++    return false;
++  ok = zip_read(zpath, &z.found, NULL, 0, f) == z.found.usize;
++  if (fclose(f))
++    ok = false;
++  if (!ok)
++    remove(out);
++  return ok;
++}
++
++// The candidates in the zips and plain files of the frontend's folders.
++struct zip_scan {
++  const dual_rom *want;
++  char (*out)[1024];
++  unsigned *n, max;
++  u64 t0;
++};
++
++static bool zip_scan_entry(const char *zpath, const zip_entry *e, void *ctx) {
++  struct zip_scan *z = (struct zip_scan*)ctx;
++  char ref[1024];
++  unsigned i;
++  if (*z->n >= z->max)
++    return true;
++  if (snprintf(ref, sizeof(ref), "%s%c%s", zpath, DUAL_ZIP_SEP, e->name) >=
++      (int)sizeof(ref))
++    return false;
++  for (i = 0; i < *z->n && strcmp(z->out[i], ref); i++);
++  if (i == *z->n && zip_entry_is(zpath, e, z->want))
++    strcpy(z->out[(*z->n)++], ref);
++  return *z->n >= z->max;
++}
++
++static void zip_scan_dir(struct zip_scan *z, const char *dir, unsigned depth) {
++  DIR *d = opendir(dir);
++  struct dirent *e;
++  char path[1024];
++  if (!d)
++    return;
++  while (*z->n < z->max && (e = readdir(d))) {
++    const char *ext = strrchr(e->d_name, '.');
++    struct stat st;
++    unsigned i;
++    if (e->d_name[0] == '.' || netpacket_time_usec() - z->t0 > DUAL_ZIP_SCAN_US)
++      continue;
++    if (snprintf(path, sizeof(path), "%s/%s", dir, e->d_name) >= (int)sizeof(path) ||
++        stat(path, &st))
++      continue;
++    if (S_ISDIR(st.st_mode)) {
++      if (depth < DUAL_ZIP_MAX_DEPTH)
++        zip_scan_dir(z, path, depth + 1);
++    }
++    else if (ext && !strcasecmp(ext, ".zip"))
++      zip_each(path, z->want->size, zip_scan_entry, z);
++    else if (zip_rom_name(e->d_name) && (u64)st.st_size == z->want->size &&
++             strcmp(path, ds.rom_path)) {
++      for (i = 0; i < *z->n && strcmp(z->out[i], path); i++);
++      if (i == *z->n && rom_file_is(path, z->want))
++        strcpy(z->out[(*z->n)++], path);
++    }
++  }
++  closedir(d);
++}
++
++// GPSP_DUAL_ROM_DIRS, folder by folder (a folder looked at once, even when
++// another one listed holds it: Roms after Roms/GBA).
++static void zip_candidates(const dual_rom *want, char (*out)[1024], unsigned *n,
++                           unsigned max) {
++  const char *dirs = getenv("GPSP_DUAL_ROM_DIRS");
++  struct zip_scan z;
++  char dir[1024];
++  z.want = want; z.out = out; z.n = n; z.max = max;
++  z.t0 = netpacket_time_usec();
++  while (dirs && *dirs && *n < max) {
++    const char *end = strchr(dirs, ':');
++    const size_t len = end ? (size_t)(end - dirs) : strlen(dirs);
++    if (len && len < sizeof(dir)) {
++      memcpy(dir, dirs, len);
++      dir[len] = 0;
++      // Into its sub-folders too (Roms/<system>/): a game found twice, in
++      // a folder and again from the folder above, is a candidate once.
++      zip_scan_dir(&z, dir, 0);
++    }
++    dirs = end ? end + 1 : NULL;
++  }
++}
++#endif /* DUAL_HAVE_ZIP */
++
++// Whether the file (or "ZIP#ENTRY") is (likely) that game.
++static bool rom_ref_is(const char *path, const dual_rom *want) {
++#ifdef DUAL_HAVE_ZIP
++  char zpath[1024];
++  const char *entry;
++  if (zip_ref_split(path, zpath, sizeof(zpath), &entry))
++    return zip_ref_is(path, want);
++#endif
++  return rom_file_is(path, want);
++}
++
+ // How many characters two file names start alike with (case apart).
+ #define DUAL_SCAN_BEST  16        // Files looked at for their name
+ #define DUAL_SCAN_US    500000    // ...and the time for the others
+@@ -1263,7 +1600,7 @@ static unsigned rom_candidates(const dual_rom *want, char (*out)[1024],
+   char folder[1024], path[1024];
+   unsigned n = 0, i;
+ 
+-  if (index_lookup(want, path, sizeof(path)) && rom_file_is(path, want))
++  if (index_lookup(want, path, sizeof(path)) && rom_ref_is(path, want))
+     strcpy(out[n++], path);
+ 
+   rom_folder(folder, sizeof(folder));
+@@ -1347,6 +1684,11 @@ static unsigned rom_candidates(const dual_rom *want, char (*out)[1024],
+     if (d)
+       closedir(d);
+   }
++#endif
++#ifdef DUAL_HAVE_ZIP
++  // Not next to ours: the frontend's game folders, zips included.
++  if (n < max)
++    zip_candidates(want, out, &n, max);
+ #endif
+   return n;
+ }
+@@ -1453,7 +1795,31 @@ static u32 dual_prepare_hidden(void) {
+       if (mem_available() < (u64)want->size + DUAL_MEM_MARGIN)
+         return DUAL_WHY_MEMORY;
+       for (c = 0; c < n && !ok; c++) {
+-        ok = b_load_as(k, cand[c], false, want->opts) && b_matches(k, want);
++        const char *path = cand[c];
++#ifdef DUAL_HAVE_ZIP
++        // A game in a zip: unzipped for this GBA (gone with it, b_unload).
++        char zpath[1024], copy[1024];
++        const char *entry;
++        if (zip_ref_split(cand[c], zpath, sizeof(zpath), &entry)) {
++          // Room for the copy too: the temporary folder is memory.
++          if (mem_available() < 2 * (u64)want->size + DUAL_MEM_MARGIN)
++            return DUAL_WHY_MEMORY;
++          if (!zip_ref_extract(cand[c], copy, sizeof(copy)))
++            continue;
++          path = copy;
++        }
++#endif
++        ok = b_load_as(k, path, false, want->opts) && b_matches(k, want);
++#ifdef DUAL_HAVE_ZIP
++        if (path != cand[c]) {
++          if (ok)
++            strcpy(ds.hid[k].extracted, path);
++          else {
++            b_unload(k);
++            remove(path);
++          }
++        }
++#endif
+         if (ok) {
+           // Next time straight to it (unless the index says so already).
+           char known[1024];

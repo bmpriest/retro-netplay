@@ -348,14 +348,18 @@ GPSP_PLUS_SRC    := $(CORE_SRC_ROOT)/gpsp-plus
 GPSP_PLUS_REPO   := https://github.com/Ninoh-FOX/gpsp.git
 GPSP_PLUS_REV    := c240340
 GPSP_PLUS_STAMP  := $(GPSP_PLUS_SRC)/.netplay-$(GPSP_PLUS_REV)
+# Its dual cable also finds the other consoles' games inside zips, in the
+# folders the shim names (GPSP_DUAL_ROM_DIRS); cores/tests/gpspzip.sh.
+GPSP_PLUS_PATCHES := cores/patches/gpsp-plus-001-dual-zip.patch
 GPSP_PLUS_CORE   := dist/cores-experimental/aarch64/gpsp_plus_libretro.so
 GPSP_PLUS_CORE32 := dist/cores-experimental/armv7/gpsp_plus_libretro.so
 
-$(GPSP_PLUS_STAMP):
+$(GPSP_PLUS_STAMP): $(GPSP_PLUS_PATCHES)
 	@rm -rf "$(GPSP_PLUS_SRC)"
 	@mkdir -p "$(CORE_SRC_ROOT)"
 	@git clone -q "$(GPSP_PLUS_REPO)" "$(GPSP_PLUS_SRC)"
 	@git -C "$(GPSP_PLUS_SRC)" checkout -q "$(GPSP_PLUS_REV)"
+	@for p in $(GPSP_PLUS_PATCHES); do patch -d "$(GPSP_PLUS_SRC)" -p1 < "$$p" || exit 1; done
 	@touch "$@"
 
 cores-gpsp-plus: $(GPSP_PLUS_STAMP)
@@ -1049,6 +1053,7 @@ test:
 	@./cores/tests/mgbalockstep.sh
 	@./cores/tests/mgbadual.sh
 	@./cores/tests/dualstate.sh
+	@sh ./cores/tests/gpspzip.sh
 	@./testing/test-mgba-launch.sh
 	@./testing/test-mgba-manage.sh
 	@./testing/test-dsp-manage.sh

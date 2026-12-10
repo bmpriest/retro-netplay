@@ -1016,6 +1016,21 @@ static void gba_link_port_for_game(const struct retro_game_info* game) {
 	         (const char*)header + 0xAC, adapter ? "uses" : "does not use", key, value);
 }
 
+/* gpSP Plus's dual cable runs the other consoles' games here too, and looks
+ * for them next to ours - but a zipped game reaches the core unzipped into a
+ * temporary folder, so nothing is next to it. Its patched dual.c also looks
+ * in GPSP_DUAL_ROM_DIRS, zips included: the GBA folders first (NextUI's,
+ * then spruce's and Onion's), then the whole library, as for mGBA Dual
+ * (peer_rom_dirs). A value already set (a test) stands. */
+static void gpsp_dual_rom_dirs(void) {
+	if (getenv("GPSP_DUAL_ROM_DIRS")) return;
+	const char* sd = getenv("SDCARD_PATH");
+	if (!sd || !sd[0]) sd = "/mnt/SDCARD";
+	char dirs[1600];
+	snprintf(dirs, sizeof(dirs), "%s/Roms/Game Boy Advance (GBA):%s/Roms/GBA:%s/Roms", sd, sd, sd);
+	setenv("GPSP_DUAL_ROM_DIRS", dirs, 1);
+}
+
 /* PicoDrive's four-player adapters, for 3-4 player sessions and only for a
  * game that supports one: either adapter answers only in its own protocol,
  * so a game that never asks for it reads garbage for player 1. Sega's Team
@@ -1151,6 +1166,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 	content_game_boy = content_is_game_boy(game);
 	if (session_active && !ra_mode) {
 		gba_link_port_for_game(game);
+		if (gpsp_plus_core()) gpsp_dual_rom_dirs();
 		md_adapter_for_game(game);
 		session_seats();
 		gpsp_engine_gate(game);

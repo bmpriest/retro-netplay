@@ -52,7 +52,9 @@ static bool fe_environment(unsigned cmd, void* data) {
 		return true;
 	case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
 	case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
-		if (data) *(const char**)data = "/tmp";
+		/* HARNESS_SYSTEM_DIR keeps a real core's files (gpSP Plus's index of
+		 * games found) inside a test's own folder. */
+		if (data) *(const char**)data = getenv("HARNESS_SYSTEM_DIR") ? getenv("HARNESS_SYSTEM_DIR") : "/tmp";
 		return true;
 	case RETRO_ENVIRONMENT_GET_VARIABLE: {
 		/* HARNESS_OPTIONS="key=value;key=value": this frontend's core options. */
