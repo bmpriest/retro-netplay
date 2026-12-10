@@ -357,6 +357,25 @@ COND = re.compile(r"^\[(host|guest):(\w+)\]\s*")
 VERIFY = re.compile(r"^(\w+):(VERIFY_WAIT|VERIFY)\s+(\S+\.png)(?:\s+(\d+))?(.*)$")
 
 
+REF_TOKEN = re.compile(r"/refs/([^/ ]+)/([^/ ]+\.png)")
+
+
+def resolve_refs(line, host_platform, guest_platform):
+    """run.sh's pair_refs: refs/<platform>/with-<partner>/NAME, then
+    refs/<platform>/NAME, then refs/common/NAME (where the shared references
+    live since 87a4137). A name none of them has is left for recording."""
+    def pick(m):
+        plat, name = m.group(1), m.group(2)
+        if plat not in (host_platform, guest_platform):
+            return m.group(0)
+        partner = guest_platform if plat == host_platform else host_platform
+        for rel in (f"{plat}/with-{partner}/{name}", f"{plat}/{name}", f"common/{name}"):
+            if (HERE / "refs" / rel).exists():
+                return "/refs/" + rel
+        return m.group(0)
+    return REF_TOKEN.sub(pick, line)
+
+
 def render_test(cell, host, guest, session, out_dir):
     """The cell's DevBridge script, and the references it will record."""
     refs = {"host": HERE / "refs" / host.platform, "guest": HERE / "refs" / guest.platform}
@@ -380,6 +399,7 @@ def render_test(cell, host, guest, session, out_dir):
             raw = raw[m.end():]
         for k, v in subst.items():
             raw = raw.replace(k, v)
+        raw = resolve_refs(raw, host.platform, guest.platform)
         v = VERIFY.match(raw)
         if v and not Path(v.group(3)).exists():
             who, kind, ref, timeout = v.group(1), v.group(2), Path(v.group(3)), v.group(4)
@@ -433,7 +453,8 @@ class Runner:
             if not d.reachable(20):
                 log(f"{d}: not reachable yet; waiting for it to come home")
                 self.wait_home(d, 420)
-            rc, out = d.sh("for p in /mnt/SDCARD/Tools/*/Netplay.pak; do [ -d $p ] && basename $(dirname $p); done",
+            rc, out = d.sh("for p in /mnt/SDCARD/Tools/*/Netplay.pak /mnt/SDCARD/Tools/*/Netplay-Beta.pak; "
+                           "do [ -d $p ] && basename $(dirname $p); done",
                            check=True)
             d.platform = out.split()[0]
             d.sh(f"mkdir -p {HELPERS}", check=True)
@@ -900,6 +921,8 @@ def main():
     p.add_argument("--only", help="run only cells whose id matches this regex")
     p.add_argument("--list", action="store_true", help="print the cells and exit")
     p.add_argument("--retries", type=int, default=1)
+    p.add_argument("--beta", action="store_true",
+                   help="drive the side-by-side Netplay-Beta install (ctl.sh with NETPLAY_BETA=1)")
     p.add_argument("--out")
     p.add_argument("--resume")
     p.add_argument("--rerun", help="with --resume, run cells matching this regex again even if they passed")
@@ -911,6 +934,10 @@ def main():
         print(d / "report.md")
         return 0
 
+    if args.beta:
+        # env, not an assignment prefix: detach.sh runs the command as "$@".
+        global CTL
+        CTL = "env NETPLAY_BETA=1 " + CTL
     spec_rig = json.loads(Path(args.rig).read_text())
     pairs = spec_rig.get("pairs", {})
 
