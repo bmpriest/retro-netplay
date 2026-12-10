@@ -99,6 +99,32 @@ Android yet and say so when pressed.
   checklist. Long titles are cut off beside the status bar.
 - Not device-tested: saving a nickname, and a toggle's effect on the session file.
 
+## Hosting on Wi-Fi Direct, 2026-12-10 (device-tested: Rotate host, Brick guest)
+
+An ordinary app can raise a Wi-Fi Direct group: no root, no prompt on the Rotate, and it
+stays on its own Wi-Fi. Android requires a name starting `DIRECT-xy`; the group owner is
+`192.168.49.1`. Host > Create ad hoc network does this. A stock `wpa_supplicant` joined.
+River City Ransom, from Strudel's library, 90 seconds of input, no desyncs in any run:
+
+| Group channel | Result | Avg fps | Input delay |
+|---|---|---|---|
+| 2412, Wi-Fi on 2457 | PASS | 57.2 | 6, one 208-frame stall |
+| 2457, same as Wi-Fi | PASS | 59.6 | 3 |
+| 2457, same as Wi-Fi | PASS | 59.4 | 3 |
+| 2457, same as Wi-Fi | FAIL, never connected | - | - |
+
+- The failure: the Brick reached the Rotate by ping and the Rotate listened on 55437 on a
+  later run, but the Brick's shim logged no connection. Cause unknown.
+- Pinning only works when the device's Wi-Fi is on 2.4 GHz; on 5 GHz it falls back to the
+  band, as in the first row. The Rotate's house Wi-Fi moved between bands today.
+- One game and one pair of devices. Not tried: phones, the Thor, Android 13+ permissions.
+- The Brick joined with a throwaway script. Handhelds need:
+  - `NS_validAdhocSsid` and `adhoc-join.sh` to accept the `DIRECT-` name;
+  - not to assume the host is at `10.0.0.1`;
+  - a way to hear of the group, since announcements don't cross networks.
+- Strudel bugs: restarting the app recreates the group and strands its guests, the group
+  outlives the app's process, and the main screen doesn't show the group's address.
+
 ## To do
 
 - Later: `ctr`'s intermittent desync with Android hosting, without dumps changing the timing.
