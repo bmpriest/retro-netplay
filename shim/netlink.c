@@ -1477,7 +1477,11 @@ static void drop_peer(int idx, const char* reason) {
 			memset(nl.tx_hashes, 0, sizeof(nl.tx_hashes));
 			memset(nl.tx_sent, 0, sizeof(nl.tx_sent));
 			nl.peer_options_ready = false;
-			nl.link_verdict_ready = false;
+			/* The link verdict is kept: a peer that declines a pairing sends
+			 * "no" and closes at once to relaunch on network serial, and the
+			 * "no" is the only word of why. The paired bootstrap reads it when
+			 * it sees the link go, and drops a stale one when it starts over
+			 * (dual_bootstrap_tick). */
 			nl.resync_begin_ready = false;
 			nl.resync_commit_ready = false;
 			nl.switch_ready = false;

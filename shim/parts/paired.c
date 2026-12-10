@@ -385,6 +385,27 @@ static bool dual_bootstrap_tick(void) {
 	 * re-issue SHUTDOWN for as long as it takes to get there. */
 	if (dual_demoted) return false;
 
+	/* The link went before the pairing was agreed. A peer that declined sent
+	 * "no" and closed at once to relaunch on network serial; starting over
+	 * would wait for a paired-core identity its serial core never sends, so
+	 * follow it (Pokemblem + Ruby, RG35XXH and Brick, 2026-12-09). Its "no"
+	 * survives the disconnect (netlink keeps an unread verdict); and once our
+	 * own verdict is out, a peer leaving in that window has declined too.
+	 * Reading the verdict here also drops a stale "yes" before the bootstrap
+	 * starts over on the new connection. */
+	if (!dual_verdict_agreed &&
+	    (!NetLink_isConnected() || NetLink_connectionGeneration() != dual_generation)) {
+		bool peer_can_pair = true;
+		uint32_t peer_reason = NETLINK_LINK_OK;
+		bool peer_said = NetLink_takeLinkVerdict(&peer_can_pair, &peer_reason);
+		if ((peer_said && !peer_can_pair) || dual_verdict_sent) {
+			shim_log("link lost while pairing (peer %s); following the peer to network serial\n",
+			         peer_said && !peer_can_pair ? "declined" : "left after the verdicts");
+			request_serial_fallback(peer_said && !peer_can_pair ? peer_reason : NETLINK_LINK_NO_PEER_ROM);
+			return false;
+		}
+	}
+
 	if (!NetLink_isConnected()) {
 		if (!dual_wait_since.tv_sec) gettimeofday(&dual_wait_since, NULL);
 		if (elapsed_ms(&dual_wait_since) > peer_wait_timeout_ms())
@@ -498,6 +519,12 @@ static bool dual_bootstrap_tick(void) {
 		                                                 : NETLINK_LINK_NO_PEER_ROM))
 			return false;
 		dual_verdict_sent = 1;
+		/* Without the peer's cartridge there is nothing for its verdict to
+		 * change: go now, while the link still carries ours. */
+		if (!dual_peer_rom_found) {
+			request_serial_fallback(NETLINK_LINK_NO_PEER_ROM);
+			return false;
+		}
 	}
 
 	if (!dual_verdict_agreed) {

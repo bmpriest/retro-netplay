@@ -10,7 +10,7 @@ CC="${CC:-cc}"
 OUT=$(mktemp -d)
 PORT=${PORT:-$((42000 + ($$ % 18000)))}
 cleanup() {
-	kill "$HOST_PID" "$CLIENT_PID" "$HOST2_PID" "$CLIENT2_PID" "$HOST3_PID" "$CLIENT3_PID" "$HOST4_PID" "$CLIENT4_PID" 2>/dev/null || true
+	kill "$HOST_PID" "$CLIENT_PID" "$HOST2_PID" "$CLIENT2_PID" "$HOST5_PID" "$CLIENT5_PID" "$HOST3_PID" "$CLIENT3_PID" "$HOST4_PID" "$CLIENT4_PID" 2>/dev/null || true
 	if [ -n "$KEEP_TEST_OUTPUT" ]; then echo "test logs kept at $OUT"; else rm -rf "$OUT"; fi
 }
 trap cleanup EXIT
@@ -140,6 +140,39 @@ expect "$OUT/client2.log" "instanced link declined" "client declined the pairing
 	&& ok_msg="  ok   declined pairing never reached the input barrier" \
 	|| { ok_msg="  MISS declined pairing bootstrapped anyway"; fail=1; }
 echo "$ok_msg"
+
+# Only one side is missing a cartridge: the host has the client's, the client
+# not the host's. Both must still go to network serial. On the RG35XXH and a
+# Brick the host relaunched while the client never read the host's verdict
+# (the disconnect cleared it), reconnected and waited for an identity the
+# serial core never sends.
+echo
+echo "== declining a pairing only one device can host"
+mkdir -p "$OUT/sd-host/Roms/Game Boy (GB)" "$OUT/sd-client/Roms"
+printf 'cartridge-blue' > "$OUT/sd-host/Roms/Game Boy (GB)/Blue.gb"
+printf 'role=host\nport=%s\nmode=link\ninput_delay=3\ninstanced_gambatte=1\n' "$((PORT + 4))" \
+	> "$OUT/host5.session"
+printf 'role=client\nport=%s\npeer=127.0.0.1\nmode=link\ninput_delay=3\ninstanced_gambatte=1\n' \
+	"$((PORT + 4))" > "$OUT/client5.session"
+FAKE_CORE_NAME=Gambatte FAKE_CORE_NO_NETPACKET=1 HARNESS_EXPECT_CORE_NAME=Gambatte \
+	HARNESS_ROM_ID=cartridge-red NETPLAY_REAL_CORE="$OUT/gambatte_libretro.so" \
+	SDCARD_PATH="$OUT/sd-host" NETPLAY_SERIAL_FALLBACK="$OUT/host5.fallback" \
+	NETPLAY_SESSION="$OUT/host5.session" "$OUT/harness" "$SHIM" 180 5 > "$OUT/host5.log" 2>&1 &
+HOST5_PID=$!
+sleep 0.3
+FAKE_CORE_NAME=Gambatte FAKE_CORE_NO_NETPACKET=1 HARNESS_EXPECT_CORE_NAME=Gambatte \
+	HARNESS_ROM_ID=cartridge-blue NETPLAY_REAL_CORE="$OUT/gambatte_libretro.so" \
+	SDCARD_PATH="$OUT/sd-client" NETPLAY_SERIAL_FALLBACK="$OUT/client5.fallback" \
+	NETPLAY_SESSION="$OUT/client5.session" "$OUT/harness" "$SHIM" 180 5 > "$OUT/client5.log" 2>&1 &
+CLIENT5_PID=$!
+wait "$HOST5_PID" 2>/dev/null || true
+wait "$CLIENT5_PID" 2>/dev/null || true
+expect "$OUT/host5.log"   "peer cartridge found" "host found the client's cartridge"
+expect "$OUT/client5.log" "is not installed" "client did not find the host's"
+[ -f "$OUT/host5.fallback" ] && echo "  ok   host asked the launcher for network serial" \
+	|| { echo "  MISS host wrote no fallback marker"; fail=1; }
+[ -f "$OUT/client5.fallback" ] && echo "  ok   client asked the launcher for network serial" \
+	|| { echo "  MISS client wrote no fallback marker"; fail=1; }
 
 # A replica that stops matching its peer used to be silent - each player simply
 # watched the other's console do something it had never done. It must now be
