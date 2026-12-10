@@ -76,16 +76,32 @@ Cores come from the APK, chosen by `NetplayHook.sessionCore`, not named by the t
 | `mkart` | PASS | 59.2 |
 | `ctr` | 5 of 6 full runs PASS, new `refs/android` | 59.3-59.8 |
 
-- `ctr`: one run logged `DESYNC at frame 6900` mid-race, recovered by a resync, and
+- `ctr`, accepted for now at 5 of 6: one run logged `DESYNC at frame 6900` mid-race, recovered by a resync, and
   failed `check.sh`. It was the only full run without state dumps on, so the dumps'
   extra work may be hiding it. No states were captured. Brick-hosted CTR is one
   clean run, so that direction isn't shown to be free of it.
 - Not tested: a game hosted from the GUI's Host. A handheld doesn't list Android
   hosts yet (`ANDROID_MAGIC`), so the harness arms both sides.
 
+## NextUI's menus in Strudel, 2026-12-10
+
+`NetplayMenus.kt` builds each screen's rows as `app/main.c` does, and hints come from
+`launcher/common/pak_hints.json`, copied at build time. Dimmed rows can't work on
+Android yet and say so when pressed.
+
+- Working: Host over WiFi, Find hosts (both kinds), the armed session screen, Nickname,
+  Cores (real per device), Session Cores, Hybrid, Rollback, compatibility cores, Force
+  compatibility, Verbose logs, Run checks, Restore Wi-Fi, Turn Off.
+- Look only: ad hoc hosting, USB cable, Internet, Host protocol, Power Saving, Ad Hoc
+  Switch, Session save backups, Overlay, Quick Menu Buttons, and the pak and Varnish
+  prompts (under Debug > Other NextUI screens).
+- Not ported: first-run onboarding, the managed-pak progress screen, the restore-backup
+  checklist. Long titles are cut off beside the status bar.
+- Not device-tested: saving a nickname, and a toggle's effect on the session file.
+
 ## To do
 
-- Catch `ctr`'s intermittent desync with Android hosting, without dumps changing the timing.
+- Later: `ctr`'s intermittent desync with Android hosting, without dumps changing the timing.
 - Scan-only Join: a host that can't be heard over the LAN.
 - `gamate-wcs` (needs ROMs and a `superwhizkid` recipe), `rcr.test`'s Start retry.
 - 32-bit builds of the new recipes.
