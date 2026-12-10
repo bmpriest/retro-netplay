@@ -600,6 +600,15 @@ MARKER="Installed by Netplay.pak"
 . "$NP/launcher/mount-common.sh"
 mount_is_ours "$OWN_TARGET" && ok "recognises Netplay-owned mount" || bad "owned mount not recognised"
 mount_is_ours "$FOREIGN_TARGET" && bad "foreign mount claimed as ours" || ok "foreign mount left unowned"
+# The RG35XXH: SDCARD_PATH is a symlink (/mnt/SDCARD -> /mnt/sdcard) and the
+# kernel's tables hold the resolved path.
+ln -s "$ROOT" "$ROOT.link"
+LINK_TARGET="$ROOT.link${OWN_TARGET#$ROOT}"
+MOUNT_STAGE="$ROOT.link${NP#$ROOT}/mounts"
+mount_is_mounted "$LINK_TARGET" && ok "mount found through a symlinked SD path" || bad "symlinked SD path hides the mount"
+mount_is_ours "$LINK_TARGET" && ok "owned mount recognised through a symlinked SD path" || bad "symlinked SD path: owned mount not recognised"
+MOUNT_STAGE="$NP/mounts"
+rm -f "$ROOT.link"
 
 # A stale GBA pak must be refreshed even though GB is already mounted. The old
 # path called do_sync, which refused to work while GB was mounted.

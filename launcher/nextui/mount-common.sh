@@ -23,8 +23,18 @@ mount_launch_cores() {
 	echo "$_found" | sed 's/^ *//'
 }
 
+# The kernel's tables hold resolved paths. On the RG35XXH /mnt/SDCARD (NextUI's
+# SDCARD_PATH) is a symlink to /mnt/sdcard, so an unresolved path never matched
+# and Turn off left every hook mounted. The parent folder is resolved, not the
+# path itself, so a mount point (or a deleted one) keeps its own name.
+mount_physical_path() {
+	_dir=$(dirname "$1")
+	_dir=$(cd "$_dir" 2>/dev/null && pwd -P) || { printf '%s\n' "$1"; return; }
+	case "$_dir" in /) printf '/%s\n' "$(basename "$1")" ;; *) printf '%s/%s\n' "$_dir" "$(basename "$1")" ;; esac
+}
+
 mount_escape_path() {
-	printf '%s\n' "$1" | sed 's/\\/\\134/g; s/ /\\040/g; s/\t/\\011/g'
+	mount_physical_path "$1" | sed 's/\\/\\134/g; s/ /\\040/g; s/\t/\\011/g'
 }
 
 mount_source() {

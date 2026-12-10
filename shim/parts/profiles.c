@@ -249,13 +249,15 @@ static int core_wants_link(void) {
 static int armgba_session;
 static int armgba_together;
 
-/* The player count for a core that needs telling (more than two only),
- * on any path. */
+/* The player count for a core that needs telling, on any path. Two players
+ * are told too: the option is the player's own otherwise, and gpSP Plus left
+ * at 3 or 4 from an earlier session would wait for a player who never comes.
+ * The multitap options are for 3-4 players only. */
 static void profile_players(void) {
 	const CoreProfile* p = core_profile();
 	unsigned players = NetLink_maxPlayers();
-	if (!p || players <= 2) return;
-	for (size_t i = 0; i < sizeof(p->multi) / sizeof(p->multi[0]) && p->multi[i].key; i++) {
+	if (!p) return;
+	for (size_t i = 0; players > 2 && i < sizeof(p->multi) / sizeof(p->multi[0]) && p->multi[i].key; i++) {
 		set_option_override(p->multi[i].key, p->multi[i].value);
 		shim_log("%s: %s=%s for %u players\n", p->label, p->multi[i].key, p->multi[i].value, players);
 	}
