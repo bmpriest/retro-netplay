@@ -1,0 +1,15 @@
+--- a/libpcsxcore/misc.c	2026-12-09 23:47:09.193068086 -0700
++++ b/libpcsxcore/misc.c	2026-12-09 23:47:09.201208023 -0700
+@@ -745,7 +745,12 @@
+ 	oi.FractionalFramerate = Config.FractionalFramerate;
+ 	oi.Cpu = Config.Cpu;
+ 	oi.PsxType = Config.PsxType;
++#ifdef __ANDROID__
++	// Only a label, but sessions hash whole states: the handhelds' 64-bit build's words.
++	snprintf(oi.build_info, sizeof(oi.build_info), "cc 8.3.0 64bit pic arm64v8 neon ari64 gpu=neon");
++#else
+ 	snprintf(oi.build_info, sizeof(oi.build_info), "%s", get_build_info());
++#endif
+ 
+ 	// this was space for ScreenPic
+ 	assert(sizeof(buf) >= EX_SCREENPIC_SIZE);

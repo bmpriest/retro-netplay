@@ -1,0 +1,13 @@
+diff --git a/jni/Android.mk b/jni/Android.mk
+index 43680aa..bd04f94 100644
+--- a/jni/Android.mk
++++ b/jni/Android.mk
+@@ -105,7 +105,7 @@ COREFLAGS += -Dgetauxval=0*
+ endif
+ endif
+ 
+-GIT_REVISION := $(shell git rev-parse --short HEAD || echo unknown)
++GIT_REVISION := -$(shell git rev-parse --short HEAD || echo unknown)
+ COREFLAGS += -DREVISION=\"$(GIT_REVISION)\"
+ 
+ ifneq ($(filter armeabi%, $(TARGET_ARCH_ABI)),)

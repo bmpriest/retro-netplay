@@ -1,0 +1,17 @@
+diff --git a/mednafen/mthreading/MThreading_POSIX.cpp b/mednafen/mthreading/MThreading_POSIX.cpp
+index 9d4a607..d78983c 100644
+--- a/mednafen/mthreading/MThreading_POSIX.cpp
++++ b/mednafen/mthreading/MThreading_POSIX.cpp
+@@ -259,7 +259,12 @@ uint64 Thread_SetAffinity(Thread* thread, uint64 mask)
+ {
+  assert(mask != 0);
+  //
++#ifdef __ANDROID__
++ // Bionic has no call for this, and which CPU a thread runs on changes no emulation.
++ return 0;
++#else
+  throw MDFN_Error(0, _("Setting affinity to 0x%016llx failed: %s"), (unsigned long long)mask, _("pthread_setaffinity_np() not available."));
++#endif
+ }
+ #endif
+ 
