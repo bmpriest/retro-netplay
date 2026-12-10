@@ -1057,6 +1057,7 @@ test:
 	@./testing/test-mgba-launch.sh
 	@./testing/test-mgba-manage.sh
 	@./testing/test-dsp-manage.sh
+	@./testing/test-dsp-shadow.sh
 	@./testing/test-nds-manage.sh
 	@./testing/test-hints.sh
 	@./testing/test-instanced-ui.sh

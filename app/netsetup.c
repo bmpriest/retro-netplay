@@ -1181,6 +1181,7 @@ bool NS_pakStatus(NS_ManagedPak pak, NS_PakStatus* out) {
 		else if (!strcmp(line, "base_bundled")) out->base_bundled = atoi(eq) != 0;
 		else if (!strcmp(line, "present")) out->present = atoi(eq) != 0;
 		else if (!strcmp(line, "backup")) out->has_backup = atoi(eq) != 0;
+		else if (!strcmp(line, "upstream")) out->upstream = atoi(eq) != 0;
 		else if (!strcmp(line, "backup_date")) snprintf(out->backup_date, sizeof(out->backup_date), "%s", eq);
 	}
 	fclose(f);

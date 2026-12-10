@@ -1561,8 +1561,10 @@ static void ds_row_action(NS_ManagedPak k, const CoreState* st) {
 		return;
 	}
 	if (k == NS_PAK_DSP) {
-		/* Netplay's own DSP.pak, only switched off: switch it back on. */
-		if (pak_status.managed && pak_status.installed && !pak_status.missing && !pak_status.mismatch) {
+		/* Netplay's own DSP.pak, or an upstream one that can hold a session,
+		 * only switched off: switch it back on. */
+		if (((pak_status.managed && !pak_status.mismatch) || pak_status.upstream) &&
+		    pak_status.installed && !pak_status.missing) {
 			NS_settings()->dsperate = true;
 			NS_settingsSave(); cores_fresh = false;
 			snprintf(status, sizeof(status), "DSperate plays over Netplay again.");

@@ -117,8 +117,29 @@ manifest_value() {
 
 backup_path_for() { manifest_value "backup.$1"; }
 
+# A DSP.pak Netplay did not install whose DSperate can hold a session: v3.5.0
+# and later carry Netplay's LAN fixes, and dsp-hook.sh supplies the session.
+# Not a mismatch: replacing it with Netplay's older build would be a step back.
+# Under the hook the pak's binary is dsp-shadow.sh, and the real one is in the
+# stash.
+dsp_upstream() {
+	_pakdir=$SDCARD_PATH/Emus/$2/$PAK.pak
+	[ "$KIND" = dsp ] || return 1
+	_bin=$1
+	if grep -q "Netplay's session wrapper for an upstream DSP.pak" "$_bin" 2>/dev/null; then
+		_bin=${NETPLAY_DSP_STASH:-/tmp/netplay/dsp}/dsperate
+	fi
+	# Netplay's own build, as installed: its launcher has the session. An
+	# update unzipped over it keeps the marker but not the binary it records.
+	if [ -f "$_pakdir/.netplay-installed" ] && grep -qx "$MARKER" "$_pakdir/.netplay-installed" &&
+	   grep -qx "core_sha256=$(hash_file "$_bin")" "$_pakdir/.netplay-installed"; then
+		return 1
+	fi
+	grep -q DS_LAN_TIMEOUT_MS "$_bin" 2>/dev/null && grep -q -e '--lan-join' "$_bin" 2>/dev/null
+}
+
 status() {
-	_any=0; _mismatch=0; _ignored=1; _missing=0
+	_any=0; _mismatch=0; _ignored=1; _missing=0; _upstream=0
 	for _p in $(platform_dirs); do
 		_core=$(core_rel "$_p")
 		_expected="$NETPLAY_PAK/cores/$KIND/$_p/$PAK.pak/$_core"
@@ -132,6 +153,9 @@ status() {
 		_eh=$(hash_file "$_expected"); _ih=$(hash_file "$_installed")
 		if [ -n "$_eh" ] && [ "$_eh" = "$_ih" ]; then
 			say "platform.$_p=ok"
+		elif dsp_upstream "$_installed" "$_p"; then
+			_upstream=1
+			say "platform.$_p=upstream"
 		elif [ -f "$IGNORE_DIR/$_p" ] &&
 		     [ "$(cat "$IGNORE_DIR/$_p" 2>/dev/null)" = "$_ih:$_eh" ]; then
 			_mismatch=1
@@ -147,6 +171,7 @@ status() {
 	say "missing=$_missing"
 	say "mismatch=$_mismatch"
 	say "mismatch_ignored=$_ignored"
+	say "upstream=$_upstream"
 	_date=$(manifest_value installed_at 2>/dev/null || true)
 	say "backup_date=$_date"
 	pak_present && say "present=1" || say "present=0"

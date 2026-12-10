@@ -238,7 +238,10 @@ static void refresh_core(const CoreDef* d, CoreState* st) {
 		const NS_PakStatus* p = &st->pak;
 		bool ours = p->managed && p->installed && !p->missing;
 		if (d->kind == CK_DSP) {
-			if (ours && NS_settings()->dsperate) { st->mark = MARK_CHECK; st->state = "ready"; }
+			/* An upstream DSP.pak (DSperate v3.5.0+) plays sessions through
+			 * dsp-hook.sh just as Netplay's own does. */
+			bool usable = ours || (p->upstream && p->installed && !p->missing);
+			if (usable && NS_settings()->dsperate) { st->mark = MARK_CHECK; st->state = "ready"; }
 			else if (p->present) { st->mark = MARK_CIRCLE; st->state = "off"; }
 			else { st->mark = MARK_DASH; st->state = "absent"; }
 		} else if (d->kind == CK_MGBA) {

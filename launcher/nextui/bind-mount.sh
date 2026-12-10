@@ -183,6 +183,14 @@ do_up() {
 		_fail=$((_fail + 1))
 	fi
 
+	# An upstream DSP.pak gets the session through a wrapper over its DSperate.
+	# Not part of the all-or-nothing count below: without it DS games play
+	# offline, and every other system is still covered.
+	if [ -f "$NP/launcher/dsp-hook.sh" ] &&
+	   ! SDCARD_PATH="$SDCARD_PATH" PLATFORM="$PLATFORM" NETPLAY_PAK="$NP" sh "$NP/launcher/dsp-hook.sh" up; then
+		log "DSP.pak could not be covered; its games play offline"
+	fi
+
 	# Arming is all-or-nothing. A partial success used to report success and
 	# silently leave one system launching without the shim. The caller can now
 	# roll this set back and choose the launch-stub fallback consistently.
@@ -197,6 +205,8 @@ do_down() {
 	log "$_n pak(s) unmounted"
 
 	[ -x "$NP/launcher/wrap-pak.sh" ] && "$NP/launcher/wrap-pak.sh" down
+	[ ! -f "$NP/launcher/dsp-hook.sh" ] ||
+		SDCARD_PATH="$SDCARD_PATH" PLATFORM="$PLATFORM" NETPLAY_PAK="$NP" sh "$NP/launcher/dsp-hook.sh" down
 
 	# Any legacy stubs go too, so "off" means off by either mechanism.
 	if [ -f "$NETPLAY_STATE/stubs.list" ] && [ -x "$NP/launcher/install-stubs.sh" ]; then

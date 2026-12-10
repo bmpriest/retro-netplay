@@ -45,6 +45,36 @@ Nothing below happens without `.userdata/shared/Netplay/session`.
    access point), 50 ms on ad hoc, or `dsp_lan_timeout_ms=<n>` from the
    session file if present (see the measurements below).
 
+### An upstream DSP.pak (DSperate v3.5.0 and later)
+
+DSperate has carried Netplay's LAN fixes (0101 and 0103 below, as
+`DS_LAN_TIMEOUT_MS`) since v3.5.0, so the upstream pak, from
+minui-nintendo-dsperate-pak 0.3.0 (DSperate v4.4.2), can play a session as it
+is. Its `launch.sh` never reads Netplay's session, though, so on its own a
+session's DS game plays offline. Netplay does not replace that pak with its
+older build:
+
+- `launcher/nextui/dsp-hook.sh`, run with the rest of Netplay's hooks
+  (`bind-mount.sh up`/`down`), binds the real binary at
+  `/tmp/netplay/dsp/dsperate` and mounts `dsp-shadow.sh` over
+  `Emus/<platform>/DSP.pak/<platform>/dsperate`. The pak's files are not
+  written to. It covers any DSP.pak whose DSperate has the LAN fixes, except
+  Netplay's own build as installed: `.netplay-installed` together with the
+  binary hash it records. An update unzipped over Netplay's pak keeps that
+  marker, but not the binary, so it counts as upstream.
+- `dsp-shadow.sh` does steps 1-6 above around the real binary, which the pak's
+  launcher runs with its own arguments. Without a session it runs DSperate
+  unchanged. It also puts the H700 framebuffer geometry back, as
+  Netplay's launcher does.
+- `pak-manage.sh dsp status` reports such a pak as `platform.<p>=upstream`
+  and `upstream=1`, not a mismatch, so the app neither prompts to replace it
+  nor offers a reinstall. The Cores screen shows it ready once DSperate is on.
+
+Upstream lacks 0102 and 0106: DSperate opens only the first controller. A
+Bluetooth pad, or DevBridge's virtual pad, is not read. DevBridge's
+`game-launch` binds its virtual pad over the physical one while DSP.pak runs,
+as it does for DraStic, so the device tests still drive it.
+
 ## Patches on top of upstream
 
 `dsperate/` is [minui-nintendo-dsperate-pak](https://github.com/josegonzalez/minui-nintendo-dsperate-pak)

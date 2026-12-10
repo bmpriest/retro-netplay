@@ -71,3 +71,48 @@ test "$(cat "$SD/Emus/tg5040/DSP.pak.bak/tg5040/dsperate")" = old
 OUT=$(run status); echo "$OUT" | grep -q '^present=0$'
 echo "$OUT" | grep -q '^managed=0$'
 echo '  ok   remove deletes DSP.pak and leaves the old copy where install put it'
+
+echo '== an upstream DSP.pak (DSperate v3.5.0 and later)'
+# What josegonzalez's pak 0.3.0 ships: Netplay's LAN fixes are upstream, and
+# dsp-hook.sh supplies the session, so it is not a mismatch to "fix".
+mkdir -p "$SD/Emus/tg5040/DSP.pak/tg5040"
+printf 'upstream --lan-host --lan-join DS_LAN_TIMEOUT_MS\n' > "$SD/Emus/tg5040/DSP.pak/tg5040/dsperate"
+OUT=$(run status)
+echo "$OUT" | grep -q '^platform.tg5040=upstream$'
+echo "$OUT" | grep -q '^upstream=1$'
+echo "$OUT" | grep -q '^mismatch=0$'
+echo '  ok   a LAN-capable DSperate Netplay did not install is upstream, not a mismatch'
+
+# Under the hook the pak's binary is dsp-shadow.sh; the real one is stashed.
+STASH="$ROOT/stash"
+mkdir -p "$STASH"
+mv "$SD/Emus/tg5040/DSP.pak/tg5040/dsperate" "$STASH/dsperate"
+cp "$PWD/launcher/nextui/dsp-shadow.sh" "$SD/Emus/tg5040/DSP.pak/tg5040/dsperate"
+OUT=$(NETPLAY_DSP_STASH="$STASH" run status)
+echo "$OUT" | grep -q '^platform.tg5040=upstream$'
+printf 'upstream 3.0.5\n' > "$STASH/dsperate"
+OUT=$(NETPLAY_DSP_STASH="$STASH" run status)
+echo "$OUT" | grep -q '^platform.tg5040=mismatch$'
+echo '  ok   under the hook, status judges the stashed DSperate, not the wrapper'
+
+printf 'upstream 3.0.5\n' > "$SD/Emus/tg5040/DSP.pak/tg5040/dsperate"
+OUT=$(run status)
+echo "$OUT" | grep -q '^platform.tg5040=mismatch$'
+echo "$OUT" | grep -q '^upstream=0$'
+echo '  ok   an older DSperate without the LAN fixes is still a mismatch'
+
+# An update unzipped over Netplay's own pak keeps its marker, which records
+# the binary Netplay installed; the binary is the update's.
+BIN="$SD/Emus/tg5040/DSP.pak/tg5040/dsperate"
+printf 'upstream --lan-host --lan-join DS_LAN_TIMEOUT_MS\n' > "$BIN"
+printf 'netplay-dsp-v1\nplatform=tg5040\ncore_sha256=%s\n' "$(printf 'netplay 3.0.5' | sha256sum | cut -d' ' -f1)" \
+	> "$SD/Emus/tg5040/DSP.pak/.netplay-installed"
+OUT=$(run status)
+echo "$OUT" | grep -q '^platform.tg5040=upstream$'
+echo '  ok   an update unzipped over Netplay'"'"'s pak (stale marker) is upstream'
+
+printf 'netplay-dsp-v1\nplatform=tg5040\ncore_sha256=%s\n' "$(sha256sum "$BIN" | cut -d' ' -f1)" \
+	> "$SD/Emus/tg5040/DSP.pak/.netplay-installed"
+OUT=$(run status)
+echo "$OUT" | grep -q '^platform.tg5040=mismatch$'
+echo '  ok   Netplay'"'"'s own build, as its marker records it, is judged by hash as before'

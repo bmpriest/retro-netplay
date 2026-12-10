@@ -361,6 +361,10 @@ typedef struct {
 	bool base_bundled;     /* NS_PAK_NDS: Netplay can install NDS.pak itself */
 	bool present;          /* a <pak>.pak is on the card, whoever put it there */
 	bool has_backup;       /* restoring would put a pre-Netplay copy back */
+	/* NS_PAK_DSP: a DSP.pak Netplay did not install, with a DSperate that can
+	 * hold a session (v3.5.0+); launcher/nextui/dsp-hook.sh supplies the
+	 * session. Not a mismatch. */
+	bool upstream;
 	char backup_date[32];
 } NS_PakStatus;
 
