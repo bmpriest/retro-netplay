@@ -15,6 +15,9 @@
 #                   A device given as USER@ADDR logs in as USER instead, with
 #                   $DEVBRIDGE_PASSWORD_USER if that is set (e.g. an A30 as
 #                   root and a Mini Flip as spruce@ADDR in one run).
+#                   Same user, different passwords: set
+#                   $DEVBRIDGE_PASSWORD_USER_ADDRESS (address with
+#                   non-alphanumerics as _, e.g. _root_127_0_0_1).
 #   --keep-going    run every line even after a failure
 #   --play-only     the game is already running on both (another way of
 #                   starting it, such as pure RetroArch's menus): skip the
@@ -75,6 +78,10 @@ if [ -n "${DEVBRIDGE_PASSWORD+set}" ]; then
 #!/bin/sh
 u=${1%%@*}
 case $u in *[!A-Za-z0-9_]*|'') u= ;; esac
+# Same user, different passwords (Onion's empty root beside spruce's): a
+# per-address one, $DEVBRIDGE_PASSWORD_USER_ADDRESS (non-alphanumerics as _).
+h=${1#*@}; h=${h%%"'"*}; h=$(printf %s "$h" | tr -c 'A-Za-z0-9' '_')
+[ -n "$u" ] && [ -n "$h" ] && eval "p=\${DEVBRIDGE_PASSWORD_${u}_$h:-}" && [ -n "$p" ] && { printf '%s\n' "$p"; exit 0; }
 [ -n "$u" ] && eval "p=\${DEVBRIDGE_PASSWORD_$u:-}" && [ -n "$p" ] && { printf '%s\n' "$p"; exit 0; }
 printf '%s\n' "$DEVBRIDGE_PASSWORD"
 ASKPASS
