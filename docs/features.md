@@ -3,7 +3,8 @@
 What Netplay.pak does today, as a player would describe it, and how far each
 part has been proven. How to use it is in the [README](../README.md); how it
 works is in [implementation.md](implementation.md); what is planned is in
-[upcoming.md](upcoming.md); which systems and cores take part is in
+[upcoming.md](upcoming.md); what is known not to work is in
+[known-issues.md](known-issues.md); which systems and cores take part is in
 [game-systems.md](game-systems.md).
 
 Status words:

@@ -45,7 +45,7 @@ If the card's NDS.pak carries another DraStic build, the app says "This
 NDS.pak's DraStic build is not supported" and leaves it alone. The check is the
 `drastic` binary's hash alone, which is not enough: NDS.pak 0.12.0 carries the
 same DraStic binary as 0.14.1, passes, and comes up on a white screen under the
-0.14.1 launcher. A stricter release check is in [../upcoming.md](../upcoming.md).
+0.14.1 launcher. It is listed in [../known-issues.md](../known-issues.md).
 
 ### What the launcher does
 

@@ -200,7 +200,7 @@ further.
 
 | Area | Documents |
 |---|---|
-| Product | [features.md](features.md), [upcoming.md](upcoming.md), [game-systems.md](game-systems.md), [compatibility.md](compatibility.md) |
+| Product | [features.md](features.md), [upcoming.md](upcoming.md), [known-issues.md](known-issues.md), [game-systems.md](game-systems.md), [compatibility.md](compatibility.md) |
 | Analysis | [shim-architecture](analysis/shim-architecture.md), [state-sync](analysis/state-sync.md), [determinism](analysis/determinism.md), [adhoc](analysis/adhoc.md), [varnish](analysis/varnish.md) |
 | Plans | [rollback](analysis/rollback.md), [usb-cable-plan](analysis/usb-cable-plan.md), [retroarch-plan](analysis/retroarch-plan.md), [retroarch-protocol](analysis/retroarch-protocol.md) |
 | Game Boy family | [multi-instance](gbs/multi-instance.md), [mgba-groundwork](gbs/mgba-groundwork.md) |
