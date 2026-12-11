@@ -217,10 +217,11 @@ int main(int argc, char** argv) {
 	expect("NextUI 64-bit", "NextUI 64-bit", "GG", "gearsystem-link", "");
 	expect("spruce 64-bit", "spruce A30", "GG", "gearsystem-link", "");
 	expect("spruce Mini", "NextUI 64-bit", "GG", "gearsystem-link", "");
-	/* GBA: armGBA Together on spruce (an A30 too, two players); the Miyoo
-	 * Minis and RedOnion run gpSP Plus. */
+	/* GBA: armGBA Together on 64-bit spruce; the A30, the Miyoo Minis and
+	 * RedOnion run gpSP Plus. */
 	expect("spruce A30", "spruce Mini", "GBA", "gpsp-plus", "");
-	expect("spruce 64-bit", "spruce A30", "GBA", "armgba-together", "");
+	expect("spruce 64-bit", "spruce A30", "GBA", "gpsp-plus", "");
+	expect("spruce A30", "spruce A30", "GBA", "gpsp-plus", "");
 	expect("spruce 64-bit", "RedOnion Flip", "GBA", "gpsp-plus", "");
 	expect("RedOnion Flip", "RedOnion Flip", "GBA", "gpsp-plus", "");
 	expect("spruce Mini", "spruce Mini", "SFC", "supafaust", "");

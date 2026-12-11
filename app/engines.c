@@ -58,16 +58,17 @@ static const NS_Engine ENGINES[] = {
 	{ "GBC",    "armgba-together", "armgba",             "together", 2, true,  ENG_GATE_NONE, 4 },
 	{ "GBC",    "armgba-separate", "armgba",             "separate", 1, true,  ENG_GATE_NONE, 4 },
 	/* GBA. armGBA Together where every device has it (spruce always does,
-	 * NextUI with its armGBA pak): an A30 keeps up for two players, three
-	 * want 64-bit devices, and four are untested, so it seats three. Then
-	 * our paired mGBA (NextUI's MGBA pak, 64-bit). Then gpSP Plus
-	 * (Ninoh-FOX), which Netplay ships for every device: every player's
-	 * GBA on each device over its cable link, or the Wireless Adapter for
-	 * the games that use one; the Miyoo Minis and RedOnion always land
-	 * here, as does any four-player session. Its armv7 and AArch64 builds
+	 * NextUI with its armGBA pak) and every device is 64-bit: three players
+	 * want 64-bit devices, and four are untested, so it seats three. The
+	 * A30 and the Miyoo Minis are the exceptions (decided 2026-12-10): they
+	 * play gpSP Plus. Then our paired mGBA (NextUI's MGBA pak, 64-bit).
+	 * Then gpSP Plus (Ninoh-FOX), which Netplay ships for every device:
+	 * every player's GBA on each device over its cable link, or the
+	 * Wireless Adapter for the games that use one; the A30, the Miyoo Minis
+	 * and RedOnion land here, as does any four-player session. Its armv7 and AArch64 builds
 	 * played each other on devices (Brick + Mini Flip, Mario Kart Super
 	 * Circuit). Last, plain gpSP's link for a peer from before gpSP Plus. */
-	{ "GBA",    "armgba-together", "armgba",             "together", 2, true,  ENG_GATE_NONE, 3, 3 },
+	{ "GBA",    "armgba-together", "armgba",             "together", 3, true,  ENG_GATE_NONE, 3, 3 },
 	{ "GBA",    "mgba-dual",       "mgba",               "paired",   3, true,  ENG_GATE_NONE, 2 },
 	{ "GBA",    "gpsp-plus",       "gpsp_plus",          "link",     1, true,  ENG_GATE_NONE, 4 },
 	{ "GBA",    "gpsp-link",       "gpsp",               "link",     1, true,  ENG_GATE_GPSP_GAMES, 4 },

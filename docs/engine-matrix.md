@@ -35,7 +35,7 @@ comes first.
 | GBC | tgbdual | tgbdual | link | 1 | no | 2 |
 | GBC | armgba-together | armgba | together | 2 | yes | 4 |
 | GBC | armgba-separate | armgba | separate | 1 | yes | 4 |
-| GBA | armgba-together | armgba | together | 2 | yes | 3 |
+| GBA | armgba-together | armgba | together | 3 | yes | 3 |
 | GBA | mgba-dual | mgba | paired | 3 | yes | 2 |
 | GBA | gpsp-plus | gpsp_plus | link | 1 | yes | 4 |
 | GBA | gpsp-link | gpsp | link | 1 | yes | 4 |
@@ -69,17 +69,17 @@ a device could install it.
 | Devices | FC | FDS | SFC | MD | SEGACD | 32X | MS | GG | GB | GBC | GBA | NGP | NGPC | WS | WSC | PS | N64 | GAMATE |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | spruce 64 + spruce 64 | fceumm | fceumm | supafaust | picodrive | picodrive | picodrive | picodrive | gearsystem-link | gambatte-dual | gambatte-dual | armgba-together | race-dual | race-dual | wswan-dual | wswan-dual | pcsx_rearmed | parallel_n64 | superwhizkid-dual |
-| spruce 64 + spruce A30 | fceumm | fceumm | supafaust | picodrive | picodrive | picodrive | picodrive | gearsystem-link | gambatte-dual | gambatte-dual | armgba-together | race-dual | race-dual | wswan-dual | wswan-dual | pcsx_rearmed | - | superwhizkid |
+| spruce 64 + spruce A30 | fceumm | fceumm | supafaust | picodrive | picodrive | picodrive | picodrive | gearsystem-link | gambatte-dual | gambatte-dual | gpsp-plus | race-dual | race-dual | wswan-dual | wswan-dual | pcsx_rearmed | - | superwhizkid |
 | spruce 64 + spruce Mini | fceumm | fceumm | supafaust | picodrive | picodrive | picodrive | picodrive | gearsystem-link | gambatte-dual | gambatte-dual | gpsp-plus | race-dual | race-dual | wswan-dual | wswan-dual | pcsx_rearmed | - | superwhizkid |
 | spruce 64 + NextUI 64 | fceumm | fceumm | supafaust | picodrive | picodrive | picodrive | picodrive | gearsystem-link | gambatte-dual | gambatte-dual | gpsp-plus / install-mgba:guest | race-dual | race-dual | wswan-dual | wswan-dual | pcsx_rearmed | - | superwhizkid-dual |
 | spruce 64 + NextUI 64+mGBA | fceumm | fceumm | supafaust | picodrive | picodrive | picodrive | picodrive | gearsystem-link | gambatte-dual | gambatte-dual | mgba-dual | race-dual | race-dual | wswan-dual | wswan-dual | pcsx_rearmed | - | superwhizkid-dual |
 | spruce 64 + NextUI 64+armGBA | fceumm | fceumm | supafaust | picodrive | picodrive | picodrive | picodrive | gearsystem-link | gambatte-dual | gambatte-dual | armgba-together | race-dual | race-dual | wswan-dual | wswan-dual | pcsx_rearmed | - | superwhizkid-dual |
 | spruce 64 + RedOnion Flip | fceumm | fceumm | supafaust | picodrive | picodrive | picodrive | picodrive | gearsystem-link | gambatte-dual | gambatte-dual | gpsp-plus | race-dual | race-dual | wswan-dual | wswan-dual | pcsx_rearmed | - | superwhizkid |
-| spruce A30 + spruce A30 | fceumm | fceumm | supafaust | picodrive | picodrive | picodrive | picodrive | gearsystem-link | gambatte-dual | gambatte-dual | armgba-together | race-dual | race-dual | wswan-dual | wswan-dual | pcsx_rearmed | - | superwhizkid |
+| spruce A30 + spruce A30 | fceumm | fceumm | supafaust | picodrive | picodrive | picodrive | picodrive | gearsystem-link | gambatte-dual | gambatte-dual | gpsp-plus | race-dual | race-dual | wswan-dual | wswan-dual | pcsx_rearmed | - | superwhizkid |
 | spruce A30 + spruce Mini | fceumm | fceumm | supafaust | picodrive | picodrive | picodrive | picodrive | gearsystem-link | gambatte-dual | gambatte-dual | gpsp-plus | race-dual | race-dual | wswan-dual | wswan-dual | pcsx_rearmed | - | superwhizkid |
 | spruce A30 + NextUI 64 | fceumm | fceumm | supafaust | picodrive | picodrive | picodrive | picodrive | gearsystem-link | gambatte-dual | gambatte-dual | gpsp-plus | - | - | wswan-dual | wswan-dual | - | - | superwhizkid |
 | spruce A30 + NextUI 64+mGBA | fceumm | fceumm | supafaust | picodrive | picodrive | picodrive | picodrive | gearsystem-link | gambatte-dual | gambatte-dual | gpsp-plus | - | - | wswan-dual | wswan-dual | - | - | superwhizkid |
-| spruce A30 + NextUI 64+armGBA | fceumm | fceumm | supafaust | picodrive | picodrive | picodrive | picodrive | gearsystem-link | gambatte-dual | gambatte-dual | armgba-together | - | - | wswan-dual | wswan-dual | - | - | superwhizkid |
+| spruce A30 + NextUI 64+armGBA | fceumm | fceumm | supafaust | picodrive | picodrive | picodrive | picodrive | gearsystem-link | gambatte-dual | gambatte-dual | gpsp-plus | - | - | wswan-dual | wswan-dual | - | - | superwhizkid |
 | spruce A30 + RedOnion Flip | fceumm | fceumm | supafaust | picodrive | picodrive | picodrive | picodrive | gearsystem-link | gambatte-dual | gambatte-dual | gpsp-plus | race-dual | race-dual | wswan-dual | wswan-dual | pcsx_rearmed | - | superwhizkid |
 | spruce Mini + spruce Mini | fceumm | fceumm | supafaust | picodrive | picodrive | picodrive | picodrive | gearsystem-link | gambatte-dual | gambatte-dual | gpsp-plus | race-dual | race-dual | wswan-dual | wswan-dual | pcsx_rearmed | - | superwhizkid |
 | spruce Mini + NextUI 64 | fceumm | fceumm | supafaust | picodrive | picodrive | picodrive | picodrive | gearsystem-link | gambatte-dual | gambatte-dual | gpsp-plus | - | - | wswan-dual | wswan-dual | - | - | superwhizkid |

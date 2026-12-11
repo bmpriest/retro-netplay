@@ -119,7 +119,7 @@ choose cores. Every device and firmware pairing is worked out in
 | MD/Genesis, Sega CD, 32X, Master System | PicoDrive | Shared screen |
 | Game Gear | Gearsystem with Gear-to-Gear (Netplay's build, every device), then Gearsystem, PicoDrive for older peers | Link cable (each player their own Game Gear), else shared screen |
 | GB/GBC | Gambatte Dual, then Gambatte; armGBA for 3-4 players | Dual: both consoles on each device. Otherwise a link cable over the network |
-| GBA | armGBA Together (A30 and up), mGBA Dual (64-bit), gpSP Plus, then gpSP | See below |
+| GBA | armGBA Together (64-bit), mGBA Dual (64-bit), gpSP Plus, then gpSP | See below |
 | Neo Geo Pocket / Color | RACE Dual (Netplay's build) | Link cable, both consoles on each device; not between a 32-bit and a 64-bit device |
 | WonderSwan / Color | WonderSwan Dual (Netplay's build) | Link cable, both consoles on each device; every device |
 | Gamate | superwhizkid Dual (64-bit), then superwhizkid (Netplay's builds) | Link cable: both consoles on each device, or one each |
@@ -140,8 +140,10 @@ GBA modes:
   comes from Netplay's bundled MGBA.pak, installed under **Extras > MGBA**.
 - **gpSP Plus** (Netplay's build, every device) runs every player's GBA on
   each device over the link cable (the default), or the Wireless Adapter for
-  the games that use one. The Miyoo Mini family and Onion always play GBA on it, as does any
-  four-player session.
+  the games that use one. On the adapter, when another player's game has no
+  adapter (Emerald with Ruby), the adapter game reopens once on the cable.
+  The A30, the Miyoo Mini family and Onion always play GBA on it, as does
+  any four-player session.
 - **gpSP** links over the Wireless Adapter, generation III Pokémon and
   Advance Wars 1 and 2 only: the last resort, for a peer from before gpSP Plus.
 
