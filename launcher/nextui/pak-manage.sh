@@ -117,6 +117,26 @@ manifest_value() {
 
 backup_path_for() { manifest_value "backup.$1"; }
 
+# The pak's own binary: under dsp-hook.sh, DSP.pak's is dsp-shadow.sh and the
+# real one is in the stash.
+real_core() {
+	_rc=$SDCARD_PATH/Emus/$1/$PAK.pak/$(core_rel "$1")
+	if [ "$KIND" = dsp ] &&
+	   grep -q "Netplay's session wrapper for an upstream DSP.pak" "$_rc" 2>/dev/null; then
+		_rc=${NETPLAY_DSP_STASH:-/tmp/netplay/dsp}/dsperate
+	fi
+	printf '%s\n' "$_rc"
+}
+
+# Netplay's own install, as it left it: the marker, and the binary the marker
+# records. An update unzipped over it (a newer DSP.pak) keeps the marker but
+# not the binary, and is the player's, not Netplay's to delete.
+ours_as_installed() {
+	_m=$SDCARD_PATH/Emus/$1/$PAK.pak/.netplay-installed
+	[ -f "$_m" ] && grep -qx "$MARKER" "$_m" &&
+		grep -qx "core_sha256=$(hash_file "$(real_core "$1")")" "$_m"
+}
+
 # A DSP.pak Netplay did not install whose DSperate can hold a session: v3.5.0
 # and later carry Netplay's LAN fixes, and dsp-hook.sh supplies the session.
 # Not a mismatch: replacing it with Netplay's older build would be a step back.
@@ -312,11 +332,12 @@ restore() {
 		for _p in $(printf '%s\n' "$_manifest_content" | sed -n 's/^platform=//p'); do
 			_dst="$SDCARD_PATH/Emus/$_p/$PAK.pak"
 			_backup=$(printf '%s\n' "$_manifest_content" | sed -n "s/^backup.$_p=//p" | tail -n 1)
-			# Only remove a pak that carries our ownership marker. A user replacing
-			# it after installation is never treated as disposable.
-			if [ -f "$_dst/.netplay-installed" ] &&
-			   grep -qx "$MARKER" "$_dst/.netplay-installed"; then
+			# Only remove the pak Netplay installed, as it installed it. A user
+			# replacing or updating it afterwards is never treated as disposable.
+			if ours_as_installed "$_p"; then
 				rm -rf "$_dst"
+			elif [ -e "$_dst" ]; then
+				say "kept.$_p=1"
 			fi
 			if [ -n "$_backup" ] && [ -e "$_backup" ] && [ ! -e "$_dst" ]; then
 				mv "$_backup" "$_dst" || exit 1
@@ -334,11 +355,16 @@ restore() {
 	say "ok=1"
 }
 
-# Deletes the pak outright; any backup stays where install moved it (and is no
-# longer offered for restore).
+# Deletes the pak Netplay installed; any backup stays where install moved it
+# (and is no longer offered for restore). A pak the player has since replaced
+# or updated stays.
 remove() {
 	for _p in $(platform_dirs); do
-		rm -rf "$SDCARD_PATH/Emus/$_p/$PAK.pak"
+		if ours_as_installed "$_p"; then
+			rm -rf "$SDCARD_PATH/Emus/$_p/$PAK.pak"
+		elif [ -e "$SDCARD_PATH/Emus/$_p/$PAK.pak" ]; then
+			say "kept.$_p=1"
+		fi
 	done
 	retire_manifest removed
 	say "ok=1"
@@ -375,6 +401,16 @@ overlay_supported() {
 
 overlay_files() { (cd "$(overlay_src "$1")" && find . -type f | sed 's|^\./||'); }
 
+# Every file the overlay put there is still Netplay's. An NDS.pak update
+# replaces launch.sh, which loads the radio, and leaves the radio library, so
+# the library's hash alone reported a DraStic without its radio as ready.
+overlay_intact() {
+	for _f in $(overlay_files "$1"); do
+		[ "$(hash_file "$(overlay_src "$1")/$_f")" = \
+		  "$(hash_file "$SDCARD_PATH/Emus/$1/$PAK.pak/$_f")" ] || return 1
+	done
+}
+
 overlay_status() {
 	_any=0; _mismatch=0; _ignored=1; _missing=0; _base=0; _unsupported=0
 	for _p in $(platform_dirs); do
@@ -398,8 +434,11 @@ overlay_status() {
 		fi
 		_any=1
 		_eh=$(hash_file "$_expected"); _ih=$(hash_file "$_installed")
-		if [ -n "$_eh" ] && [ "$_eh" = "$_ih" ]; then
+		if [ -n "$_eh" ] && [ "$_eh" = "$_ih" ] && overlay_intact "$_p"; then
 			say "platform.$_p=ok"
+		elif [ -n "$_eh" ] && [ "$_eh" = "$_ih" ]; then
+			_mismatch=1; _ignored=0
+			say "platform.$_p=mismatch"
 		elif [ -f "$IGNORE_DIR/$_p" ] &&
 		     [ "$(cat "$IGNORE_DIR/$_p" 2>/dev/null)" = "$_ih:$_eh" ]; then
 			_mismatch=1

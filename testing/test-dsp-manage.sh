@@ -72,6 +72,25 @@ OUT=$(run status); echo "$OUT" | grep -q '^present=0$'
 echo "$OUT" | grep -q '^managed=0$'
 echo '  ok   remove deletes DSP.pak and leaves the old copy where install put it'
 
+# A newer DSP.pak unzipped over Netplay's keeps Netplay's marker, but it is the
+# player's now: neither restore nor remove deletes it.
+run install | grep -q '^ok=1$'
+printf 'update 0.3.0\n' > "$SD/Emus/tg5040/DSP.pak/tg5040/dsperate"
+OUT=$(run restore 1 0 0)
+echo "$OUT" | grep -q '^kept.tg5040=1$'
+test "$(cat "$SD/Emus/tg5040/DSP.pak/tg5040/dsperate")" = 'update 0.3.0'
+test ! -e "$SD/Emus/h700/DSP.pak"
+echo '  ok   restore keeps an update unzipped over Netplay'"'"'s pak, and restores the rest'
+rm -rf "$SD/Emus/tg5040/DSP.pak.bak"
+run install | grep -q '^ok=1$'
+printf 'update 0.3.0\n' > "$SD/Emus/tg5040/DSP.pak/tg5040/dsperate"
+OUT=$(run remove)
+echo "$OUT" | grep -q '^kept.tg5040=1$'
+test "$(cat "$SD/Emus/tg5040/DSP.pak/tg5040/dsperate")" = 'update 0.3.0'
+test ! -e "$SD/Emus/h700/DSP.pak"
+echo '  ok   remove keeps an updated pak and deletes the one Netplay installed'
+rm -rf "$SD/Emus/tg5040/DSP.pak"
+
 echo '== an upstream DSP.pak (DSperate v3.5.0 and later)'
 # What josegonzalez's pak 0.3.0 ships: Netplay's LAN fixes are upstream, and
 # dsp-hook.sh supplies the session, so it is not a mismatch to "fix".

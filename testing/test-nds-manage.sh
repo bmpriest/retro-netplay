@@ -48,6 +48,16 @@ echo "$OUT" | grep -q '^managed=1$'
 echo "$OUT" | grep -q '^mismatch=0$'
 echo '  ok   a fresh overlay reports managed and matching'
 
+# An NDS.pak update replaces launch.sh, which loads the radio, and leaves the
+# radio library: DraStic would play without its radio.
+cp "$SD/Emus/tg5040/NDS.pak/launch.sh" "$ROOT/overlay-launch.sh"
+printf '#!/bin/sh\n# NDS.pak update\n' > "$SD/Emus/tg5040/NDS.pak/launch.sh"
+OUT=$(run status); echo "$OUT" | grep -q '^platform.tg5040=mismatch$'
+echo "$OUT" | grep -q '^mismatch=1$'
+echo "$OUT" | grep -q '^mismatch_ignored=0$'
+cp "$ROOT/overlay-launch.sh" "$SD/Emus/tg5040/NDS.pak/launch.sh"
+echo '  ok   an update that replaced the overlay'"'"'s launcher is a mismatch, though the radio is there'
+
 run reinstall | grep -q '^ok=1$'
 run restore 1 0 0 >/dev/null
 grep -q '^# upstream$' "$SD/Emus/tg5040/NDS.pak/launch.sh"
