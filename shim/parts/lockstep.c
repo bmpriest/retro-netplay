@@ -70,6 +70,13 @@ static int guest_options_service(void) {
 			shim_log("ignoring host option %s: not host-decided in this build\n", key);
 			continue;
 		}
+		/* Reopened on the Link Cable because another player's game cannot
+		 * use the adapter (gba_cart_tick): the host's "wireless" would put
+		 * this device back where it cannot link. */
+		if (!strcmp(key, "armgba_link_port") && !strcmp(value, "wireless") && gba_cable_forced()) {
+			shim_log("keeping armgba_link_port=cable over the host's wireless: reopened on the cable\n");
+			continue;
+		}
 		/* Before the game loads a frontend may not have answered for the core
 		 * yet (RetroArch has not), so "ours" can be unknown. */
 		const char* ours = current_option_value(key);

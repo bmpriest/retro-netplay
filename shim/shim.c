@@ -556,6 +556,9 @@ static bool note_input_stall(void) {
 
 /* The shim is one compilation unit: these parts are included in this
  * order (each may use what an earlier one declares). See parts/README. */
+/* shim.c, below: a launch reopened on the GBA Link Cable (gba_cart_tick). */
+static bool gba_cable_forced(void);
+static void gba_cart_tick(void);
 #include "parts/session.c"
 #include "parts/roster.c"
 #include "parts/profiles.c"
@@ -610,6 +613,7 @@ void retro_run(void) {
 		return;
 	}
 	pump_netpacket();
+	if (session_active && !solo_mode) gba_cart_tick();
 	if (session_active && dual_link_mode) {
 		dual_link_tick();
 		return;
@@ -988,10 +992,33 @@ static bool gpsp_plus_core(void) {
 	return real && strstr(real, "gpsp_plus") != NULL;
 }
 
+/* Mixed cartridges on the Wireless Adapter (NPF_GBA_CART). Each device picks
+ * its port from its own cartridge as its game opens, and the host's opens
+ * first, so Emerald against Ruby put one device on the adapter and the other
+ * on its cable, and nothing linked. Once connected, each device tells the
+ * others its cartridge and port (gba_cart_tick); a device that opened on the
+ * adapter while another player's game cannot use it, or has not, asks the
+ * launcher to reopen it once on the Link Cable (NETPLAY_GBA_PORT=cable). */
+#define SHIM_ENV_GBA_PORT         "NETPLAY_GBA_PORT"
+#define SHIM_ENV_GBA_CABLE_MARKER "NETPLAY_GBA_CABLE_MARKER"
+static bool gba_cart_tracked;     /* a GBA link game whose port Netplay chose */
+static uint8_t gba_cart_flags;    /* NETLINK_GBA_* for this device */
+static bool gba_cable_requested;
+
+static bool gba_cable_forced(void) {
+	const char* v = getenv(SHIM_ENV_GBA_PORT);
+	return v && !strcmp(v, "cable");
+}
+
 static void gba_link_port_for_game(const struct retro_game_info* game) {
 	char port[16];
+	gba_cart_tracked = false;
 	if (!session_value("option.gba_link_port", port, sizeof(port))) return;
 	bool wireless = !strcmp(port, "wireless");
+	if (wireless && gba_cable_forced()) {
+		shim_log("GBA link: another player's game cannot use the Wireless Adapter; Link Cable for this launch\n");
+		wireless = false;
+	}
 	struct retro_system_info info;
 	memset(&info, 0, sizeof(info));
 	core.get_system_info(&info);
@@ -1007,13 +1034,79 @@ static void gba_link_port_for_game(const struct retro_game_info* game) {
 	bool adapter = gba_uses_adapter(header, 0xB0);
 	const char* key = armgba ? "armgba_link_port" : "gpsp_serial";
 	const char* value;
+	/* gpSP Plus: a game without the adapter takes the real cable even when
+	 * the session chose Wireless, so it speaks the same cable as a partner
+	 * that reopened on it (its "auto" would pick the game's own protocol). */
 	if (armgba) value = wireless && adapter ? "wireless" : "cable";
-	else if (wireless) value = "auto";
+	else if (wireless && (adapter || !gpsp_plus_core())) value = "auto";
 	else if (gpsp_plus_core()) value = "mul_cable";
 	else value = gba_is_pokemon(header, 0xB0) ? "mul_poke" : "auto";
 	set_option_override(key, value);
+	gba_cart_tracked = true;
+	gba_cart_flags = (adapter ? NETLINK_GBA_USES_ADAPTER : 0) |
+	                 (wireless && adapter ? NETLINK_GBA_ON_ADAPTER : 0);
 	shim_log("GBA link: %s chosen, %.4s %s the Wireless Adapter -> %s=%s\n", wireless ? "Wireless Adapter" : "Link Cable",
 	         (const char*)header + 0xAC, adapter ? "uses" : "does not use", key, value);
+}
+
+/* After the core has opened the game: the port it really opened on. armGBA's
+ * comes from the host on a guest (host-decided), whatever this cartridge
+ * chose. */
+static void gba_cart_note_loaded(void) {
+	if (!gba_cart_tracked) return;
+	const char* v = find_option_override("armgba_link_port");
+	if (v) {
+		if (!strcmp(v, "wireless")) gba_cart_flags |= NETLINK_GBA_ON_ADAPTER;
+		else gba_cart_flags &= (uint8_t)~NETLINK_GBA_ON_ADAPTER;
+	}
+}
+
+static void request_gba_cable_relaunch(const char* why) {
+	gba_cable_requested = true;
+	const char* marker = getenv(SHIM_ENV_GBA_CABLE_MARKER);
+	if (!marker || !marker[0]) {
+		shim_log("GBA link: %s, but this launcher cannot reopen the game on the cable\n", why);
+		return;
+	}
+	FILE* f = fopen(marker, "w");
+	if (!f) {
+		shim_log("GBA link: could not write %s: %s\n", marker, strerror(errno));
+		return;
+	}
+	fprintf(f, "%s\n", why);
+	fclose(f);
+	shim_log("GBA link: %s; reopening the game on the Link Cable\n", why);
+	exit_requested = 1;
+	if (fe_environment) fe_environment(RETRO_ENVIRONMENT_SHUTDOWN, NULL);
+}
+
+static void gba_cart_tick(void) {
+	static uint32_t told_generation;
+	static int told;
+	if (!gba_cart_tracked || gba_cable_requested || !NetLink_isConnected()) return;
+	if (!NetLink_peerFeaturesKnown()) return;
+	uint32_t generation = NetLink_connectionGeneration();
+	if (!told || generation != told_generation) {
+		told = NetLink_sendGbaCart(gba_cart_flags) > 0;
+		told_generation = generation;
+		if (told)
+			shim_log("GBA link: told the others this cartridge %s the Wireless Adapter and opened on %s\n",
+			         (gba_cart_flags & NETLINK_GBA_USES_ADAPTER) ? "uses" : "does not use",
+			         (gba_cart_flags & NETLINK_GBA_ON_ADAPTER) ? "it" : "the cable");
+	}
+	/* Only between builds that tell each other; an older peer plays as
+	 * before. */
+	if (!told || !(gba_cart_flags & NETLINK_GBA_ON_ADAPTER)) return;
+	if (!(gba_cart_flags & NETLINK_GBA_USES_ADAPTER)) {
+		request_gba_cable_relaunch("this game does not use the Wireless Adapter the host chose");
+		return;
+	}
+	uint8_t peers = 0;
+	if (NetLink_peerGbaCarts(&peers) == 0) return;
+	if (!(peers & NETLINK_GBA_USES_ADAPTER))
+		request_gba_cable_relaunch("another player's game does not use the Wireless Adapter");
+	else if (!(peers & NETLINK_GBA_ON_ADAPTER))
+		request_gba_cable_relaunch("another player opened on the Link Cable");
 }
 
 /* gpSP Plus's dual cable runs the other consoles' games here too, and looks
@@ -1237,6 +1330,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 	                    (netplay_mode || dual_link_mode || armgba_session);
 	if (host_decides && NetLink_getRole() == NETLINK_ROLE_CLIENT) guest_options_before_load();
 	bool loaded = core.load_game(game);
+	if (loaded) gba_cart_note_loaded();
 	if (loaded) note_memory_at_load();
 	if (loaded) force_same_controllers();
 	if (loaded && host_decides) host_options_publish();

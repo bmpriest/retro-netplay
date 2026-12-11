@@ -240,6 +240,15 @@ typedef enum {
 } NetLinkLinkReason;
 
 bool NetLink_sendLinkVerdict(bool can_pair, uint32_t reason);
+/* GBA link port (NPF_GBA_CART): each device tells the others whether its
+ * cartridge uses the Wireless Adapter and whether its game opened on it.
+ * sendGbaCart reaches only peers with the feature and returns how many;
+ * peerGbaCarts returns how many peers have told on this connection, with
+ * their flags ANDed. */
+#define NETLINK_GBA_USES_ADAPTER 0x01
+#define NETLINK_GBA_ON_ADAPTER   0x02
+int NetLink_sendGbaCart(uint8_t flags);
+int NetLink_peerGbaCarts(uint8_t* and_flags);
 bool NetLink_takeLinkVerdict(bool* can_pair, uint32_t* reason);
 
 /* Periodic agreement check. Without it a divergence is silent and the two

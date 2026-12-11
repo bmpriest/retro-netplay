@@ -52,6 +52,7 @@ peer's first frame, at most a heartbeat later even from v1.1.0).
 | v1.1.0 | 18 | none (legacy) |
 | v1.2.0 | 18 | `NPF_DELAY_SWITCH`, `NPF_UDP_REDUNDANCY8`, `NPF_RTT_DATAGRAM`, `NPF_ROLLBACK` |
 | v1.3.0 | 18 | v1.2.0's, and `NPF_ANALOG`, `NPF_BIG_PACKETS`, `NPF_MULTIPEER` |
+| v1.3.2 | 18 | v1.3.0's, and `NPF_GBA_CART` |
 
 | Bit | Feature | What a legacy peer would do without the gate |
 |---|---|---|
@@ -61,6 +62,8 @@ peer's first frame, at most a heartbeat later even from v1.1.0).
 | 3 | `NPF_ROLLBACK`: the session identity may carry rollback's offer bits; the host decides rollback in the core exchange | refuse the session ("mode differs") |
 | 4 | `NPF_ANALOG`: input entries are `{frame, buttons, analog}` (12 bytes) on the stream and in datagrams, the analog word one byte per stick axis; lockstep feeds both players' sticks to the core (rollback and the linked-console modes keep them neutral) | drop every 12-byte input, then stop for want of the peer's input; without the bit both sides run neutral sticks, as before |
 | 5 | `NPF_BIG_PACKETS`: a core's link packet (`CMD_DATA`) may be up to `NETLINK_MAX_DATA` (20 KB) instead of 2 KB; gpSP Plus's dual cable sends 16 KB chunks | read the frame as lost framing and drop the connection |
+| 6 | `NPF_MULTIPEER`: three and four players; the host assigns client ids (`CMD_ASSIGN_ID`) and relays guests' inputs and packets | stays a two-player peer and is never sent `CMD_ASSIGN_ID` |
+| 7 | `NPF_GBA_CART`: each device tells the others whether its GBA cartridge uses the Wireless Adapter and whether its game opened on it (`CMD_GBA_CART`); a device on the adapter while another player's game cannot use it reopens on the Link Cable | ignore it; without the bit each device keeps the port its own cartridge chose, as before |
 
 Rollback's own later additions (re-entry, `RB_MODE_REENTER`) are agreed inside
 rollback's identity bits, between builds that both have `NPF_ROLLBACK`.

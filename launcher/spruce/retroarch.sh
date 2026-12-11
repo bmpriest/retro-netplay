@@ -209,7 +209,10 @@ shift "$count"
 # on exit. RetroArch keeps one --appendconfig, a |-separated list, so ours joins
 # spruce's when it passed one.
 SESSION_CFG="$NP/launcher/retroarch-session.cfg"
-if [ -f "$SESSION_CFG" ]; then
+# Saves stay in the folder of the core the player launched (np_save_cfg).
+SAVES_CFG=$(np_save_cfg "$SPRUCE_CORE" "$REAL_CORE" "$ROM" "$@")
+[ -n "$SAVES_CFG" ] && [ -f "$SESSION_CFG" ] && SESSION_CFG="$SESSION_CFG|$SAVES_CFG"
+if [ -f "${SESSION_CFG%%|*}" ]; then
 	# The 32-bit overlay sits between spruce's own appends and the session
 	# cfg: platform settings first, then the word-size driver/pad layer,
 	# then Netplay's session rules on top.

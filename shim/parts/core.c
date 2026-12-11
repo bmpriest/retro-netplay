@@ -93,6 +93,9 @@ static void ensure_loaded(void) {
 		else if (!strcmp(notice, "serial-fallback"))
 			snprintf(startup_notice, sizeof(startup_notice),
 			         "Cartridges not paired locally. Using link cable...");
+		else if (!strcmp(notice, "gba-cable"))
+			snprintf(startup_notice, sizeof(startup_notice),
+			         "Other game has no Wireless Adapter. Using link cable...");
 		else if (!strcmp(notice, "mismatch"))
 			snprintf(startup_notice, sizeof(startup_notice),
 			         "Core builds differ. Desyncs may occur...");

@@ -96,6 +96,7 @@ enum {
 	CMD_ASSIGN_ID        = 0x19, /* {assigned_id (u16), max_players (u16)} - NPF_MULTIPEER */
 	CMD_ABSENT           = 0x1A, /* {absent mask (u16)} host -> guests, NPF_MULTIPEER: player
 	                              * slots refused (another game) whose input is neutral */
+	CMD_GBA_CART         = 0x1B, /* {flags (u8): NETLINK_GBA_*} - NPF_GBA_CART */
 };
 
 typedef struct __attribute__((packed)) {
@@ -150,6 +151,9 @@ typedef struct {
 	bool     peer_features_known;
 	uint32_t peer_features;
 	uint32_t features;
+	/* CMD_GBA_CART from this peer on this connection (NETLINK_GBA_*). */
+	uint8_t  gba_cart;
+	bool     gba_cart_known;
 
 	uint32_t my_udp_token;
 	uint32_t peer_udp_token;
@@ -1505,6 +1509,7 @@ static void drop_peer(int idx, const char* reason) {
 		p->checkpoint_ack_ready = false;
 		p->peer_features_known = false;
 		p->peer_features = p->features = 0;
+		p->gba_cart_known = false;
 		nl_log("peer lost: %s (peer %u, rx %ldms ago, tx %ldms ago, %u pkts in, %u dropped)\n",
 		       reason, cid, ms_since(&p->last_rx), ms_since(&p->last_tx),
 		       nl.rx_count, nl.dropped);
@@ -1572,6 +1577,7 @@ static void activate_peer(int idx, int fd, uint32_t peer_ip) {
 	p->session_identity_ready = false;
 	p->peer_features_known = false;
 	p->peer_features = p->features = 0;
+	p->gba_cart_known = false;
 	p->redundancy = nl.inet ? INET_REDUNDANCY : UDP_REDUNDANCY;
 	p->checkpoint_ack_ready = false;
 	p->resync_request_ready = false;
@@ -1876,6 +1882,14 @@ static void handle_tcp_frame(int idx, const NetLinkHeader* hdr, const uint8_t* b
 
 	if (hdr->cmd == CMD_RTT_ECHO && size == 4) {
 		note_rtt_echo(idx, ntohl(*(const uint32_t*)buf), false);
+		return;
+	}
+
+	if (hdr->cmd == CMD_GBA_CART && size == 1) {
+		pthread_mutex_lock(&nl.lock);
+		p->gba_cart = buf[0];
+		p->gba_cart_known = true;
+		pthread_mutex_unlock(&nl.lock);
 		return;
 	}
 
@@ -3089,6 +3103,33 @@ bool NetLink_rttPercentile(unsigned pct, uint32_t* us, unsigned* samples) {
 bool NetLink_sendLinkVerdict(bool can_pair, uint32_t reason) {
 	uint32_t wire[2] = { htonl(can_pair ? 1u : 0u), htonl(reason) };
 	return send_command(CMD_LINK_VERDICT, wire, sizeof(wire));
+}
+
+int NetLink_sendGbaCart(uint8_t flags) {
+	int slots = max_peer_slots(), sent = 0;
+	for (int i = 0; i < slots; i++) {
+		pthread_mutex_lock(&nl.lock);
+		bool to = nl.peers[i].active && nl.peers[i].peer_features_known &&
+		          (nl.peers[i].features & NPF_GBA_CART);
+		pthread_mutex_unlock(&nl.lock);
+		if (to && send_command_peer(i, CMD_GBA_CART, &flags, 1, NetLink_localClientId())) sent++;
+	}
+	return sent;
+}
+
+int NetLink_peerGbaCarts(uint8_t* and_flags) {
+	uint8_t all = 0xFF;
+	int known = 0;
+	pthread_mutex_lock(&nl.lock);
+	int slots = max_peer_slots();
+	for (int i = 0; i < slots; i++) {
+		if (!nl.peers[i].active || !nl.peers[i].gba_cart_known) continue;
+		all &= nl.peers[i].gba_cart;
+		known++;
+	}
+	pthread_mutex_unlock(&nl.lock);
+	if (and_flags) *and_flags = known ? all : 0;
+	return known;
 }
 
 bool NetLink_takeLinkVerdict(bool* can_pair, uint32_t* reason) {

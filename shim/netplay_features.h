@@ -63,10 +63,16 @@ enum {
 	 * and enforces host-assigned sender IDs. A peer without this bit is
 	 * strictly 2-player and never receives CMD_ASSIGN_ID. */
 	NPF_MULTIPEER       = 1u << 6,
+	/* v1.3.2 */
+	/* CMD_GBA_CART: which GBA link port each device's game opened on, and
+	 * whether its cartridge uses the Wireless Adapter. A device that opened
+	 * on the adapter while another player's game cannot use it reopens on
+	 * the Link Cable. A legacy build ignores the message; not sent to it. */
+	NPF_GBA_CART        = 1u << 7,
 };
 
 /* Everything this build has. */
 #define NPF_LOCAL (NPF_DELAY_SWITCH | NPF_UDP_REDUNDANCY8 | NPF_RTT_DATAGRAM | NPF_ROLLBACK | \
-                   NPF_ANALOG | NPF_BIG_PACKETS | NPF_MULTIPEER)
+                   NPF_ANALOG | NPF_BIG_PACKETS | NPF_MULTIPEER | NPF_GBA_CART)
 
 #endif

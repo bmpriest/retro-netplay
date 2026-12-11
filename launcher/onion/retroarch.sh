@@ -140,8 +140,11 @@ shift "$count"
 # no save states, rewind, run-ahead or fast-forward, and nothing written back
 # to Onion's config on exit. RetroArch keeps one --appendconfig, a |-separated
 # list, so ours joins one Onion passed.
+# Saves stay in the folder of the core the player launched (np_save_cfg).
 SESSION_CFG="$NP/launcher/retroarch-session.cfg"
-if [ -f "$SESSION_CFG" ]; then
+SAVES_CFG=$(np_save_cfg "$ONION_CORE" "$REAL_CORE" "$ROM" "$@")
+[ -n "$SAVES_CFG" ] && [ -f "$SESSION_CFG" ] && SESSION_CFG="$SESSION_CFG|$SAVES_CFG"
+if [ -f "${SESSION_CFG%%|*}" ]; then
 	count=$#
 	prev=
 	appended=0

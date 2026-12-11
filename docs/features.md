@@ -56,7 +56,9 @@ adapter is carried over the network. Two players, GBA up to four.
   player's GBA on each device over the cable link, or the Wireless Adapter for
   the games that use one. The cable is the default: it also links two
   different games (Emerald with Ruby), which the adapter cannot when only one
-  of them has it. The host can switch to the adapter in View Cores. Its armv7
+  of them has it. The host can switch to the adapter in View Cores; then a
+  device whose game uses the adapter, partnered with one that does not,
+  reopens its game once on the cable (from v1.3.2, between v1.3.2 devices). Its armv7
   and AArch64 builds play each other. Plain
   gpSP (the Wireless Adapter, Pokémon generation III, Advance Wars 1 and 2) is
   left for a peer from before gpSP Plus.
@@ -191,6 +193,12 @@ Frontend save states, auto-save and auto-resume are off during a session: a
 save state from one device means nothing to the other. Rewind is off with them,
 and fast forward is held to the game's own speed. In-game saves work as
 described per mode above.
+
+spruce and Onion keep a save folder per core. When a session runs another
+core than the one the player launched (gpSP Plus for gpSP, Gambatte Dual for
+Gambatte), the session reads and writes the save in the launched core's folder,
+so progress is the player's own either way (v1.3.2). NextUI keeps one save
+folder per system and needs nothing.
 
 ### Game invitations
 

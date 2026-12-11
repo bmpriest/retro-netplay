@@ -725,6 +725,63 @@ check "armGBA Separate reaches the shim" "$ARMGBA_MODE" "separate"
 rm -rf "$ROOT/RetroArch"
 
 echo
+echo "== saves stay in the folder of the core the player launched"
+SV=$ROOT/savecfg
+mkdir -p "$SV/saves/gpSP" "$SV/saves/mGBA Dual" "$SV/saves/Odd Core"
+printf 'savefile_directory = "%s/saves"\nsort_savefiles_enable = "true"\nsort_savefiles_by_content_enable = "false"\n' "$SV" > "$SV/ra.cfg"
+save_cfg() (
+	NETPLAY_RA_SAVES_CFG=$SV/ra-saves.cfg
+	. "$NP/launcher/core-route.sh"
+	out=$(np_save_cfg "$@" 2>/dev/null)
+	[ -n "$out" ] || exit 0
+	sed -n 's/^savefile_directory = "\(.*\)"$/\1/p' "$out"
+	grep -q '^sort_savefiles_enable = "false"$' "$out" || echo " (sorting left on)"
+)
+check "gpSP launched, mGBA Dual running: gpSP's folder" \
+	"$(save_cfg /c/gpsp_libretro.so /n/mgba_dual_libretro.so /R/Ruby.zip --config "$SV/ra.cfg" -L x /R/Ruby.zip)" "$SV/saves/gpSP"
+check "the same core: nothing to change" \
+	"$(save_cfg /c/gpsp_libretro.so /n/gpsp_libretro.so /R/Ruby.zip --config "$SV/ra.cfg")" ""
+mkdir -p "$ROOT/spruce/scripts/emu/lib"
+printf 'get_core_folder() { case "$1" in race_libretro.so) echo RACE-64 ;; *) echo UNKNOWN ;; esac; }\n' \
+	> "$ROOT/spruce/scripts/emu/lib/core_mappings.sh"
+check "spruce's own table names the folder" \
+	"$(save_cfg /c/race_libretro.so /n/race_dual_libretro.so /R/Pac.ngc --config "$SV/ra.cfg")" "$SV/saves/RACE-64"
+check "a core spruce's table does not know falls back to Netplay's" \
+	"$(save_cfg /c/gambatte_libretro.so /n/gambatte_dual_libretro.so /R/Red.gb --config "$SV/ra.cfg")" "$SV/saves/Gambatte"
+rm -rf "$ROOT/spruce"
+: > "$SV/saves/mGBA Dual/Kart.srm"; sleep 1; : > "$SV/saves/Odd Core/Kart.srm"
+check "an unknown core: the folder of the game's newest save" \
+	"$(save_cfg /c/odd_libretro.so /n/gpsp_plus_libretro.so /R/Kart.gba --config "$SV/ra.cfg")" "$SV/saves/Odd Core"
+check "an unknown core and no save: nothing to change" \
+	"$(save_cfg /c/odd_libretro.so /n/gpsp_plus_libretro.so /R/None.gba --config "$SV/ra.cfg")" ""
+mkdir -p "$SV/home/.retroarch"; cp "$SV/ra.cfg" "$SV/home/.retroarch/retroarch.cfg"
+check "no --config (Onion): RetroArch's default config" \
+	"$(HOME=$SV/home save_cfg /c/gpsp_libretro.so /n/gpsp_plus_libretro.so /R/Ruby.zip -L x /R/Ruby.zip)" "$SV/saves/gpSP"
+sed 's/sort_savefiles_enable = "true"/sort_savefiles_enable = "false"/' "$SV/ra.cfg" > "$SV/flat.cfg"
+check "saves not sorted by core: nothing to change" \
+	"$(save_cfg /c/gpsp_libretro.so /n/mgba_dual_libretro.so /R/Ruby.zip --config "$SV/flat.cfg")" ""
+rm -rf "$SV"
+
+echo
+echo "== the shim's GBA cable request reopens the game once, on the cable"
+GBA_RUNS=$(
+	. "$NP/launcher/core-route.sh"
+	np_run_frontend() {
+		printf '%s;' "${NETPLAY_GBA_PORT:-none}:${NETPLAY_CORE_NOTICE:-none}"
+		[ -n "$NETPLAY_GBA_CABLE_MARKER" ] && echo "another player's game does not use the Wireless Adapter" > "$NETPLAY_GBA_CABLE_MARKER"
+		return 0
+	}
+	np_run_frontend_gba x 2>/dev/null
+)
+check "first run as chosen, second on the cable with its notice, no third" "$GBA_RUNS" "none:none;cable:gba-cable;"
+GBA_RUNS=$(
+	. "$NP/launcher/core-route.sh"
+	np_run_frontend() { printf 'run;'; return 3; }
+	rc=0; np_run_frontend_gba x || rc=$?; echo "rc=$rc"
+)
+check "no request: one run, its exit status kept" "$GBA_RUNS" "run;rc=3"
+
+echo
 echo "== a pak tag that is not a system routes by the folder's name"
 SESSION_BEFORE=$(cat "$STATE/session" 2>/dev/null || true)
 printf 'engine_core.GB=%s\nengine_core.GBA=%s\n' "$ROOT/gambatte_libretro.so" "$ROOT/armgba_libretro.so" \

@@ -1416,6 +1416,56 @@ gba_case() { # <name> <port> <core file> <want gpsp_serial> <description>
 gba_case gbaw wireless fake_libretro.so      auto      "Wireless Adapter: FireRed left to the core (its adapter)"
 gba_case gbac cable    fake_libretro.so      mul_poke  "Link Cable, stock gpSP: FireRed on its Pokemon cable"
 gba_case gbap cable    gpsp_plus_libretro.so mul_cable "Link Cable, gpSP Plus: FireRed on the real cable (links with Ruby)"
+NETPLAY_GBA_PORT=cable gba_case gbaf wireless gpsp_plus_libretro.so mul_cable "Wireless, reopened on the cable: FireRed on the real cable"
+# A Ruby header: a Pokemon game without the Wireless Adapter.
+python3 -c "
+h = bytearray(0xC0)
+h[0xA0:0xAC] = b'POKEMON RUBY'
+h[0xAC:0xB0] = b'AXVE'
+open('$OUT/ruby.gba', 'wb').write(h)"
+printf 'role=host\nport=%s\nmode=link\noption.gba_link_port=wireless\n' "$((PORT + 40))" > "$OUT/gbar.session"
+FAKE_CORE_NAME=gpSP FAKE_CORE_REPORT_OPTIONS=gpsp_serial HARNESS_ROM="$OUT/ruby.gba" NETPLAY_REAL_CORE="$OUT/gpsp_plus_libretro.so" \
+	NETPLAY_SESSION="$OUT/gbar.session" timeout 5 "$OUT/harness" "$SHIM" 20 15 > "$OUT/gbar.log" 2>&1 || true
+expect "$OUT/gbar.log" "core:option-load gpsp_serial=mul_cable\$" "Wireless, gpSP Plus, Ruby: the real cable, as a reopened partner speaks"
+
+echo
+echo "== Wireless with mixed cartridges: the adapter side reopens on the cable"
+PORT50=$((PORT + 50))
+printf 'role=host\nport=%s\nmode=link\noption.gba_link_port=wireless\n' "$PORT50" > "$OUT/mixh.session"
+printf 'role=client\nport=%s\npeer=127.0.0.1\nmode=link\noption.gba_link_port=wireless\n' "$PORT50" > "$OUT/mixc.session"
+rm -f "$OUT/mixh.marker" "$OUT/mixc.marker"
+FAKE_CORE_NAME=gpSP HARNESS_ROM="$OUT/firered.gba" NETPLAY_REAL_CORE="$OUT/gpsp_plus_libretro.so" \
+	NETPLAY_GBA_CABLE_MARKER="$OUT/mixh.marker" NETPLAY_SESSION="$OUT/mixh.session" \
+	timeout 8 "$OUT/harness" "$SHIM" 200 15 > "$OUT/mixh.log" 2>&1 &
+MIXH=$!
+sleep 0.5
+FAKE_CORE_NAME=gpSP HARNESS_ROM="$OUT/ruby.gba" NETPLAY_REAL_CORE="$OUT/gpsp_plus_libretro.so" \
+	NETPLAY_GBA_CABLE_MARKER="$OUT/mixc.marker" NETPLAY_SESSION="$OUT/mixc.session" \
+	timeout 8 "$OUT/harness" "$SHIM" 200 15 > "$OUT/mixc.log" 2>&1 &
+MIXC=$!
+wait $MIXH || true; wait $MIXC || true
+expect "$OUT/mixh.log" "GBA link: another player's game does not use the Wireless Adapter; reopening" "FireRed host on the adapter: reopens on the cable"
+[ -f "$OUT/mixh.marker" ] && echo "  ok   the host's launcher is asked to relaunch" || { echo "  MISS the host's launcher is asked to relaunch"; fail=1; }
+[ ! -f "$OUT/mixc.marker" ] && echo "  ok   the Ruby guest, already on the cable, stays" || { echo "  MISS the Ruby guest, already on the cable, stays"; fail=1; }
+expect "$OUT/mixc.log" "told the others this cartridge does not use the Wireless Adapter" "the Ruby guest tells the host"
+
+echo
+echo "== Wireless with the same adapter game on both: no relaunch"
+PORT51=$((PORT + 51))
+printf 'role=host\nport=%s\nmode=link\noption.gba_link_port=wireless\n' "$PORT51" > "$OUT/samh.session"
+printf 'role=client\nport=%s\npeer=127.0.0.1\nmode=link\noption.gba_link_port=wireless\n' "$PORT51" > "$OUT/samc.session"
+FAKE_CORE_NAME=gpSP HARNESS_ROM="$OUT/firered.gba" NETPLAY_REAL_CORE="$OUT/gpsp_plus_libretro.so" \
+	NETPLAY_GBA_CABLE_MARKER="$OUT/samh.marker" NETPLAY_SESSION="$OUT/samh.session" \
+	timeout 8 "$OUT/harness" "$SHIM" 200 15 > "$OUT/samh.log" 2>&1 &
+SAMH=$!
+sleep 0.5
+FAKE_CORE_NAME=gpSP HARNESS_ROM="$OUT/firered.gba" NETPLAY_REAL_CORE="$OUT/gpsp_plus_libretro.so" \
+	NETPLAY_GBA_CABLE_MARKER="$OUT/samc.marker" NETPLAY_SESSION="$OUT/samc.session" \
+	timeout 8 "$OUT/harness" "$SHIM" 200 15 > "$OUT/samc.log" 2>&1 &
+SAMC=$!
+wait $SAMH || true; wait $SAMC || true
+expect "$OUT/samc.log" "told the others this cartridge uses the Wireless Adapter and opened on it" "both tell each other"
+[ ! -f "$OUT/samh.marker" ] && [ ! -f "$OUT/samc.marker" ] && echo "  ok   neither reopens" || { echo "  MISS neither reopens"; fail=1; }
 
 echo
 if [ "$fail" -eq 0 ]; then
