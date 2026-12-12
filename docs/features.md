@@ -168,7 +168,10 @@ Up to three guests join one host over house Wi-Fi or ad hoc; internet rooms
 stay two-player. Every player is listed on each device, P1 the host. A device
 that joins during a game, or whose game seats fewer players, spectates if it
 has the same game and core open; a different game is refused. A spectator
-never pauses the players, and a guest that leaves frees its place.
+never pauses the players, and a guest that leaves frees its place. So does a
+guest whose device has been out of reach for a minute: the others' next games
+are set up for the players still there. If it comes back, it takes its seat
+again and is counted in.
 
 ### A session outlives the app
 
@@ -185,7 +188,8 @@ ends it.
   waiting player may also choose to stop waiting.
 - A player whose device crashes, sleeps or loses the network leaves the other
   with **Wait / Continue solo / Exit game**. Continue solo keeps playing alone;
-  the session stays armed for later games.
+  the session stays armed for later games. With three or four players, a guest
+  gone for a minute is dropped from the session, as if it had left.
 
 ### Saves and save states
 

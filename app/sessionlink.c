@@ -31,6 +31,9 @@
 #include <unistd.h>
 
 #define INVITE_WAIT_MS 4000
+/* Host: a guest lost this long is dropped from the session, as if it had left,
+ * so the others play on without it (NETPLAY_LOST_DROP_MS overrides, for tests). */
+#define LOST_DROP_MS   60000
 #define END_WAIT_MS    2000
 #define MAX_PENDING    8
 #define MAX_RELAYS     8
@@ -50,7 +53,10 @@ typedef struct {
 	int      fd;                /* the stream, -1 while not linked */
 	bool     tcp;               /* a TCP stream (LAN): its own round trip */
 	bool     hello_sent;
-	bool     left;              /* the guest ended its session (LEFT) */
+	bool     left;              /* the guest ended its session (LEFT), or was dropped */
+	bool     dropped;           /* host: left because it was lost for LOST_DROP_MS */
+	bool     resync;            /* host: tell it CHANGED once greeted (back after a drop) */
+	double   lost_at;           /* host: when its stream ended (0 while linked) */
 	bool     acked_end;         /* ENDED heard for the pending END */
 	char     nick[32];
 	/* The peer's NPF_* bits from its HELLO's fifth field; a HELLO without
@@ -419,13 +425,16 @@ static Link* adopt_record(Link* k) {
 		o->hello_sent = k->hello_sent;
 		o->features = k->features;
 		snprintf(o->ip, sizeof(o->ip), "%s", k->ip);
-		o->left = false;
+		/* Back after being dropped: it syncs again, so the host counts it in. */
+		if (o->dropped) o->resync = true;
+		o->left = o->dropped = false;
+		o->lost_at = 0;
 		o->acked_end = false;
 		memcpy(o->rbuf, k->rbuf, k->rlen);
 		o->rlen = k->rlen;
 		memset(k, 0, sizeof(*k));
 		k->fd = -1;
-		sl_log("%s linked again\n", o->nick);
+		sl_log("%s linked again%s\n", o->nick, o->resync ? " after being dropped: it syncs again" : "");
 		return o;
 	}
 	return k;
@@ -535,6 +544,7 @@ static void detach(Link* k, const char* why) {
 	k->rlen = 0;
 	/* A record never named holds nothing worth keeping. */
 	if (!k->nick[0]) k->used = false;
+	else if (sl.host && !k->left) k->lost_at = now_ms();
 	sl.players_dirty = true;
 	bool any = false;
 	for (int i = 0; i < RECORDS; i++) if (linked(&sl.link[i])) any = true;
@@ -546,6 +556,33 @@ static void detach(Link* k, const char* why) {
 	}
 	write_status(true);
 	pthread_cond_broadcast(&sl.cond);
+}
+
+/* Host: a guest lost for LOST_DROP_MS, while another guest is still here, is
+ * dropped - shown as left, which frees its place: the app forgets it and the
+ * others sync again without it. It keeps its record, so if it links again it
+ * takes its seat back if still free, and syncs again to be counted in.
+ * Caller holds the lock. */
+static void drop_lost(void) {
+	static double after = -1;
+	if (after < 0) {
+		const char* e = getenv("NETPLAY_LOST_DROP_MS");
+		after = e && *e ? atof(e) : LOST_DROP_MS;
+	}
+	/* Only while another guest is here to play on: dropping a pair's only
+	 * guest would change nothing but leave the host deciding for no one. */
+	int here = 0;
+	for (int i = 0; i < RECORDS; i++) if (linked(&sl.link[i]) && sl.link[i].nick[0]) here++;
+	if (!here) return;
+	double now = now_ms();
+	for (int i = 0; i < RECORDS; i++) {
+		Link* k = &sl.link[i];
+		if (!k->used || !k->nick[0] || linked(k) || k->left || !k->lost_at || now - k->lost_at < after) continue;
+		k->left = k->dropped = true;
+		sl_log("%s was lost for %.0f s: dropped from the session\n", k->nick, (now - k->lost_at) / 1000);
+		sl.players_dirty = true;
+		write_status(true);
+	}
 }
 
 /* Host: a new guest named itself and is not one coming back. Past
@@ -702,9 +739,14 @@ static void* serve(void* arg) {
 				k->hello_sent = true;
 				if (!link_send(k, hello)) { detach(k, "could not greet the peer"); continue; }
 			}
+			if (k->resync && k->nick[0]) {
+				k->resync = false;
+				if (!link_send(k, "CHANGED\n")) { detach(k, "could not reach the peer"); continue; }
+			}
 			p[np] = (struct pollfd){ k->fd, POLLIN, 0 };
 			who[np++] = k;
 		}
+		if (sl.host) drop_lost();
 		if (sl.host && sl.players_dirty) {
 			sl.players_dirty = false;
 			send_players();

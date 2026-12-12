@@ -8,8 +8,9 @@
 # Checks, each way: both see the other's nickname, route and round trip; an
 # invitation is received and its answer comes back; with no link, requests
 # say so (the old datagrams' cue); a guest that vanishes is seen as lost and
-# its return as connected; the host's end reaches the guest. Sealed only: an
-# arming exchange on the same room is told apart from a link.
+# its return as connected, and one lost past a limit is dropped; the host's end
+# reaches the guest. Sealed only: an arming exchange on the same room is told
+# apart from a link.
 
 set -u
 cd "$(dirname "$0")"
@@ -214,6 +215,43 @@ until_ok 3 sh -c "for g in Bea2 Cy Dee; do test -f '$OUT'/tcp-\$g/ended || exit 
 [ $? -eq 0 ] && [ "$r" = ENDED ]
 say $? "tcp: the host's end reached all three and they all acknowledged (${r:-no answer})"
 kill $hpid $bea $cy $dee 2>/dev/null; wait 2>/dev/null
+
+# A guest lost for a while (a minute on devices, 2 s here) is dropped: it shows
+# as left, so the app frees its place and the others play on without it. If it
+# comes back, it takes its seat again and is told to sync, to be counted in.
+PORT=$((PORT + 5))
+H=$OUT/drop-host
+mkdir -p "$H" "$OUT/drop-Bea" "$OUT/drop-Cy"
+NETPLAY_LOST_DROP_MS=2000 "$L" host tcp "$H" Ann $PORT 2> "$H.log" & hpid=$!
+until_ok 3 linked "$H" waiting
+"$L" guest tcp "$OUT/drop-Bea" Bea $PORT 2> "$OUT/drop-Bea.log" & bea=$!
+until_ok 10 linked "$H" connected
+kill -9 $bea; wait $bea 2>/dev/null
+until_ok 5 linked "$H" lost
+sleep 3
+[ "$(field "$H/link.status" link)" = lost ] && ! grep -q "Bea was lost" "$H.log"
+say $? "drop: a pair's only guest stays lost, not dropped (nobody would play on)"
+"$L" guest tcp "$OUT/drop-Bea" Bea $PORT 2>> "$OUT/drop-Bea.log" & bea=$!
+until_ok 10 linked "$H" connected
+"$L" guest tcp "$OUT/drop-Cy" Cy $PORT 2> "$OUT/drop-Cy.log" & cy=$!
+until_ok 10 sh -c "[ \"\$(sed -n 's/^guest_count=//p' '$H/link.status')\" = 2 ]"
+cyseat=$(for n in 2 3; do [ "$(field "$H/link.status" player_${n}_nick)" = Cy ] && echo $n; done)
+kill -9 $cy; wait $cy 2>/dev/null
+until_ok 5 sh -c "grep -q '^player_${cyseat}_state=lost' '$OUT/drop-Bea/link.status'"
+lost=$?
+sleep 1
+[ $lost -eq 0 ] && ! grep -q "Cy was lost" "$H.log"
+say $? "drop: a guest just lost is not dropped yet"
+until_ok 5 sh -c "grep -q 'Cy was lost for [0-9]* s: dropped' '$H.log'"
+[ $? -eq 0 ] && until_ok 3 sh -c "grep -q '^player_${cyseat}_state=left' '$OUT/drop-Bea/link.status'" &&
+	[ "$(field "$H/link.status" player_${cyseat}_state)" = left ]
+say $? "drop: lost past the limit, it is dropped and shown as left, to the host and the other guest"
+"$L" guest tcp "$OUT/drop-Cy" Cy $PORT 2>> "$OUT/drop-Cy.log" & cy=$!
+until_ok 10 sh -c "grep -q 'Cy linked again after being dropped' '$H.log'"
+[ $? -eq 0 ] && until_ok 3 test -s "$OUT/drop-Cy/changed" &&
+	until_ok 3 sh -c "[ \"\$(sed -n 's/^player_${cyseat}_state=//p' '$H/link.status')\" = connected ]"
+say $? "drop: back again, it takes its seat (p$cyseat) and is told to sync, to be counted in"
+kill $hpid $bea $cy 2>/dev/null; wait 2>/dev/null
 
 if [ "$fail" -ne 0 ]; then
 	for f in "$OUT"/*.log; do echo "--- $f"; tail -n 25 "$f"; done

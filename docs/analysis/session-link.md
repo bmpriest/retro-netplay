@@ -74,7 +74,19 @@ hold a socket file):
 
 **Status.** Each daemon writes its view for the app into `link.status`:
 `link=waiting|connected|lost|left` (left: the guest ended its own session
-and said so, `LEFT`), `peer_nick`, `route=lan|direct|relay`, `rtt_ms`.
+and said so, `LEFT`, or the host dropped it after a minute lost),
+`peer_nick`, `route=lan|direct|relay`, `rtt_ms`.
+
+**Dropping a lost guest (2026-12-12).** On the host, a guest's record shows
+`lost` from the moment its stream ends. After a minute (`LOST_DROP_MS`;
+`NETPLAY_LOST_DROP_MS` for tests), while another guest is still linked (a
+pair's only guest stays `lost`), the host marks it `left`, so the app forgets
+it as it does a guest that left (`prune_guests`, 10 s after its last sync),
+recounts the players, decides the cores again and sends `CHANGED`. The record
+stays: a dropped guest that links again under its nickname takes it back, and
+its seat if that is free, and the host sends it `CHANGED` so it syncs and is
+admitted again. A game already running keeps the player count it was launched
+with.
 `NS_sessionInfo` reads it; the NextUI screens and spruce's `ctl status` show
 it.
 
@@ -111,7 +123,8 @@ busy - `Bea is busy (in a game)`.
   `app/spruce/__main__.py`'s session row and view.
 - Test: `shim/test/session-link.sh` (two stand-in daemons, `link_daemon.c`,
   plain and sealed: hello, invitations both ways with the answer back,
-  NOLINK with no link, a vanished guest seen lost then back, an arming
+  NOLINK with no link, a vanished guest seen lost then back, one lost past
+  the limit dropped and counted in again on its return, an arming
   exchange told apart, the end reaching the guest).
 
 ## On devices (2026-11-22)

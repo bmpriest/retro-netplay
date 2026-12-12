@@ -207,6 +207,28 @@ int main(void) {
 	CHECK(guest_sync(4, "10.0.0.5") == 1, "guest 4 is refused (busy)");
 	CHECK(host_guest_count == 3, "still three guests");
 
+	printf("== a guest that left, or was lost a minute and dropped: three players again\n");
+	/* The session link shows a dropped guest as left, as one that ended its
+	 * session; the host forgets it 10 s after its last sync. */
+	char link_status[600];
+	snprintf(link_status, sizeof(link_status), "%s/host/link.status", root);
+	put(link_status, "players=4\nyou=1\nplayer_1_state=host\n"
+	                 "player_2_ip=10.0.0.2\nplayer_2_state=connected\n"
+	                 "player_3_ip=10.0.0.3\nplayer_3_state=left\n"
+	                 "player_4_ip=10.0.0.4\nplayer_4_state=connected\n");
+	for (int g = 0; g < host_guest_count; g++) host_guests[g].synced_ms -= 20000;
+	for (int t = 0; t < 10; t++) prune_left_guests_tick();
+	CHECK(host_guest_count == 2 && session_players == 3, "the host forgets it (%d guests, %d players)",
+	      host_guest_count, session_players);
+	CHECK(has_line(host_live, "players=3"), "the host's session file says 3 players");
+	CHECK(guest_sync(1, "10.0.0.2") == 0 && has_line(g1, "players=3"), "a guest still here syncs and has 3 players");
+	put(link_status, "players=4\nyou=1\nplayer_1_state=host\n"
+	                 "player_2_ip=10.0.0.2\nplayer_2_state=connected\n"
+	                 "player_3_ip=10.0.0.3\nplayer_3_state=connected\n"
+	                 "player_4_ip=10.0.0.4\nplayer_4_state=connected\n");
+	CHECK(guest_sync(2, "10.0.0.3") == 0 && has_line(g2, "players=4") && host_guest_count == 3,
+	      "back again, it syncs (the session link tells it to) and is counted in: 4 players");
+
 	printf("== an older build already in: no third player\n");
 	host_guest_count = 0;
 	session_files(ns_state, "host");
