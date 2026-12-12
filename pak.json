@@ -7,9 +7,9 @@
   "repo_url": "https://github.com/bmpriest/retro-netplay",
   "release_filename": "NextUI-Netplay-Complete.zip",
   "changelog": {
-    "v1.3.2": "Fixes: Pokémon trades between different GBA games (mGBA Dual pairs them, gpSP Plus when it cannot); the GBA link defaults to the Link Cable, and on Wireless a game without the adapter puts everyone on the cable; spruce and Onion keep a game's save when the session runs another core; NextUI plays sessions on an updated DSP.pak and spots an NDS.pak update that dropped the DS radio; Onion's power save setting applies reliably. With three or four players, a device out of reach for a minute leaves the session, so the others' next games go ahead without it; it rejoins when it comes back.",
-    "v1.3.1": "Fixes: every platform on the same mGBA build; the paired cores (Gamate, mGBA, WonderSwan, Neo Geo Pocket resync) load a state into both consoles or neither.",
-    "v1.3.0": "Three and four players on LAN and ad hoc, with spectators. New link systems: Neo Geo Pocket, WonderSwan and Gamate; gpSP Plus for GBA; Nintendo 64 on 64-bit spruce devices. Onion/RedOnion app for the Miyoo Mini Plus and Mini Flip. A system no core can share plays offline instead of out of step.",
+    "v1.3.2": "Fixes Pokémon trades between different GBA games, and spruce and Onion keep your save when a session uses another core. With 3-4 players, a device gone for a minute leaves the session. Also fixes DSP.pak updates on NextUI and power save on Onion.",
+    "v1.3.1": "Fixes: every platform runs the same mGBA build, and paired cores resync reliably.",
+    "v1.3.0": "Three and four players on LAN and ad hoc. New link systems: Neo Geo Pocket, WonderSwan, Gamate, and N64 on spruce. A new app for Onion on the Miyoo Mini Plus and Mini Flip.",
     "v1.2.0": "Internet play (beta): host a room, share its number and passkey. Rollback (experimental) for less input lag in shared-screen games. Input delay follows the Wi-Fi during play.",
     "v1.1.0": "Added initial usb cable support. Best support for TrimUI Bricks. Also added explicit Game Gear Link support via GearSystem.",
     "v1.0.0": "First official release. Play together on NextUI or Spruce devices. Check github for previous version notes."
