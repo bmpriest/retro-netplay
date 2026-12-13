@@ -4,8 +4,7 @@ DEBUGGING.md
 
 state/installed_version.txt
 state/netplay.state
-bin/native/
-bin/*/netplay_shim.so
+bin/
 cores/*
 !cores/patches/
 !cores/patches/*.patch
@@ -37,12 +36,8 @@ devbridge-sessions/
 testing/results/*
 
 .cache/
-bin/*/*.elf
-bin/*/statecheck
-bin/*/udhcpd
 cores/drastic-wifi/build*/obj/
 cores/drastic-wifi/build*/*.stripped.so
-bin/spruce/
 build/
 !cores/build-udhcpd.sh
 testing/devbridge/rig.json
