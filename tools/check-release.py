@@ -40,7 +40,6 @@ def check(path, spruce):
         require('launch.sh', True)
         require('README.md')
         commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT).strip()
-        assert require('SOURCE_COMMIT').strip() == commit, 'archive source commit differs from checkout'
         assert not any(name.startswith(prefix + 'docs/') for name in names), 'docs/ is not shipped'
         require('launcher/invite.sh', True)
         require('pak_onboarding.json')

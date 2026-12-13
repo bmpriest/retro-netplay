@@ -18,7 +18,7 @@ and no in-app core downloader. See [release.md](release.md).
 ### Release automation
 
 For 1.1.0: a workflow that, on a published (non-pre-release) GitHub release,
-checks the tag matches `pak.json` and `SOURCE_COMMIT`, then opens a spruceOS
+checks the tag matches `pak.json` and the binaries' build stamp, then opens a spruceOS
 pull request with `App/Netplay` from the Spruce zip, as Cheevos does.
 
 

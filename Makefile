@@ -68,6 +68,7 @@ help:
 	@echo "make app-onion  build the engine and Miyoo-UI front end for Onion/RedOnion (MUI_DIR=Miyoo-UI checkout)"
 	@echo "make dist-onion  create Onion-Netplay.zip (App/Netplay)"
 	@echo "make dist-complete  build and validate both firmware Complete archives"
+	@echo "make release  from a clean commit: rebuild the apps and shims, then package and check all three zips"
 	@echo "make cores-dsp  build DSP.pak (DSperate, NDS local wireless) for $(DSP_PLATFORMS)"
 	@echo "make cores-nds  build the NDS.pak (DraStic) local wireless overlay for $(NDS_PLATFORMS)"
 	@echo "make varnish build the bundled Varnish.pak for $(VARNISH_PLATFORMS) (needs docker)"
@@ -898,7 +899,6 @@ dist-spruce: $(foreach p,$(SPRUCE_PLATFORMS),check-shim-$(if $(filter my285,$(p)
 	mv "$$D/launcher/session.conf.example" "$$D/launcher/pak_hints.json" \
 	   "$$D/launcher/pak_onboarding.json" "$$D/" && \
 	cp README.md "$$D/" && \
-	git rev-parse HEAD > "$$D/SOURCE_COMMIT" && \
 	if [ -d res/onboarding ]; then mkdir -p "$$D/res" && cp -R res/onboarding "$$D/res/"; fi && \
 	mkdir -p "$$D/cores/retroarch-options" && \
 	cp -R cores/retroarch-options/spruce "$$D/cores/retroarch-options/" && \
@@ -991,7 +991,6 @@ dist-onion: check-shim-my282 check-onion-app check-onion-cores
 	mv "$$D/launcher/session.conf.example" "$$D/launcher/pak_hints.json" \
 	   "$$D/launcher/pak_onboarding.json" "$$D/" && \
 	cp README.md "$$D/" && \
-	git rev-parse HEAD > "$$D/SOURCE_COMMIT" && \
 	cp res/spruce-netplay.png "$$D/netplay.png" && \
 	mkdir -p "$$D/res" && cp -R app/onion/build/fonts "$$D/res/fonts" && \
 	mkdir -p "$$D/cores/retroarch-options" && \
@@ -1101,6 +1100,17 @@ dist: dist-base dist-compatibility dist-full
 dist-complete: dist-full dist-spruce
 	@python3 tools/check-release.py
 
+# One command for a release: refuse uncommitted changes, rebuild Netplay's own
+# programs (each carries this commit's stamp), then package and check all three
+# zips. Cores are reused: they come from pinned revisions, and dist-complete's
+# check-netplay-cores refuses stale ones. Build them first after a pin changes.
+release:
+	@[ -z "$$(git status --porcelain --untracked-files=no)" ] || { echo "commit first: a release builds from a clean tree"; exit 1; }
+	$(MAKE) app app-spruce shim app-onion
+	$(MAKE) dist-complete dist-onion
+	@cd dist && sha256sum NextUI-Netplay-Complete.zip Spruce-Netplay-Complete.zip Onion-Netplay.zip
+.PHONY: release
+
 dist-base: $(BASE_DIST_CHECKS)
 	@rm -rf "$(BASE_STAGE)" "$(BASE_ARCHIVE)"
 	@mkdir -p "$(BASE_STAGE)/$(PAK)/launcher" "$(BASE_STAGE)/$(PAK)/state" dist
@@ -1111,7 +1121,6 @@ dist-base: $(BASE_DIST_CHECKS)
 		       -e 's/"release_filename":[[:space:]]*"NextUI-Netplay-Complete.zip"/"release_filename": "NextUI-Netplay-Beta-Complete.zip"/' \
 		       "$(BASE_STAGE)/$(PAK)/pak.json"; \
 	fi
-	@git rev-parse HEAD > "$(BASE_STAGE)/$(PAK)/SOURCE_COMMIT"
 	@cp launcher/nextui/pak-launch.sh "$(BASE_STAGE)/$(PAK)/launch.sh"
 	@launcher/flatten.sh nextui "$(BASE_STAGE)/$(PAK)/launcher"
 	@rm -f "$(BASE_STAGE)/$(PAK)/launcher/pak-launch.sh" "$(BASE_STAGE)/$(PAK)/launcher/session.conf.example"

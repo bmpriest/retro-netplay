@@ -34,6 +34,11 @@ and tests.
 Use the pinned sibling build-platforms checkout (or set `BUILDER`) and Docker.
 The Makefile fetches/builds pinned source dependencies where required.
 
+`make release` builds a release from a clean commit: it rebuilds the apps and
+shims, then packages and checks all three zips and prints their SHA-256 sums.
+It reuses the built cores, so build them first (below) on a fresh checkout or
+after a core pin or patch changes; `check-netplay-cores` refuses stale ones.
+
 ```sh
 make app app-spruce shim
 make cores
@@ -54,9 +59,9 @@ performance limits, particularly the A30, remain.
 
 Before shipping, verify ZIP integrity, both layouts, executable modes, AArch64
 machine types for the Spruce runtime, packaged dependencies, and absence of
-ROMs, mutable sessions, credentials and test artifacts. Record SHA-256 sums. Each archive includes SOURCE_COMMIT; the validator
-checks it against the current checkout as well as matching packaged native
-binaries to the local build outputs.
+ROMs, mutable sessions, credentials and test artifacts. Record SHA-256 sums. The validator
+checks every packaged Netplay binary's build stamp (`netplay-build:<commit>`)
+against the current checkout, with a clean tree.
 Use a clean checkout or record the final commit; packaging does not publish a
 GitHub release. The final source commit includes the reviewed UI and harness
 changes. Historical test reports must retain their original results and
