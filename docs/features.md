@@ -72,7 +72,13 @@ adapter is carried over the network. Two players, GBA up to four.
   on the Mini family. **Separate** links one console per device over the
   cable or Wireless Adapter: the full serial link, not just gpSP's titles.
   **Together** runs every console on both devices with shared inputs; each
-  device shows and plays its own.
+  device shows and plays its own. spruce now ships it as **arqGBA**, its new
+  name (`arq_gba_libretro.so`, options `arq_gba_*`). Netplay runs arqGBA
+  exactly as armGBA, translating the option names in the shim, but as its own
+  engine (`arqgba-together`, `arqgba-separate`): an arqGBA and an armGBA build
+  are different cores (on devices, armGBA crashed loading arqGBA's state), so a
+  session runs arqGBA only where every device has it, and mGBA Dual or gpSP
+  Plus otherwise.
 
 Each device keeps its own save. Reset affects only the local console.
 

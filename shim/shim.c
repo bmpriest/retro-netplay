@@ -1023,7 +1023,7 @@ static void gba_link_port_for_game(const struct retro_game_info* game) {
 	memset(&info, 0, sizeof(info));
 	core.get_system_info(&info);
 	if (!info.library_name) return;
-	bool armgba = contains_ci(info.library_name, "armgba");
+	bool armgba = core_is_armgba();   /* arqGBA too */
 	bool gpsp = contains_ci(info.library_name, "gpsp");
 	if (!armgba && !gpsp) return;
 	unsigned char header[0xB0];

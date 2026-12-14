@@ -1047,6 +1047,7 @@ static const char* const SHIM_CORES[] = {
 	"fceumm", "snes9x", "snes9x2005", "mednafen_supafaust",
 	"picodrive", "pcsx_rearmed", "gpsp", "gambatte", "armgba",
 	"genesis_plus_gx", "gearsystem",
+	"arq_gba",   /* armGBA renamed (spruce): see app/engines.c */
 };
 
 /* A launch.sh that names the system's core: Netplay's bind-mount wrapper
@@ -1608,10 +1609,17 @@ static bool read_link_option(const char* key, char* value, size_t cap) {
 	if (!link_option_path(key, path, sizeof(path))) return false;
 	if (opt_file_value(path, key, value, cap)) return true;
 	if (strncmp(key, "armgba_", 7)) return false;
+	/* arqGBA (armGBA renamed, spruce) first: its options are the current
+	 * ones on a device that has it, and an armGBA.opt beside them is left
+	 * from before the rename. Same options, named arq_gba_*. */
+	char arq_key[80];
+	snprintf(arq_key, sizeof(arq_key), "arq_gba_%s", key + 7);
+	snprintf(path, sizeof(path), "%s/RetroArch/.retroarch/config/arqGBA/arqGBA.opt", ns_sd);
+	if (opt_file_value(path, arq_key, value, cap)) return true;
 	snprintf(path, sizeof(path), "%s/RetroArch/.retroarch/config/armGBA/armGBA.opt", ns_sd);
 	if (opt_file_value(path, key, value, cap)) return true;
 	snprintf(path, sizeof(path), "%s/RetroArch/.retroarch/retroarch-core-options.cfg", ns_sd);
-	return opt_file_value(path, key, value, cap);
+	return opt_file_value(path, arq_key, value, cap) || opt_file_value(path, key, value, cap);
 }
 
 bool NS_setLinkOption(const char* key, const char* value) {
@@ -2208,7 +2216,7 @@ static bool link_mode_plays(const char* v) {
 	return !strcmp(v, "together") || !strcmp(v, "separate");
 }
 
-/* The armGBA engine the session runs, if any: GBA's, else Game Boy's (a
+/* The armGBA engine the session runs, if any (arqGBA's too): GBA's, else Game Boy's (a
  * four-player session runs gpSP Plus for GBA and armGBA for GB and GBC). The
  * engine table never puts Together on one of them and Separate on another
  * (Together needs the same tier everywhere), so the first one found decides
@@ -2218,7 +2226,7 @@ static const NS_Engine* armgba_engine(void) {
 	const NS_Engine* found = NULL;
 	for (int i = 0; i < 3; i++) {
 		const NS_Engine* e = chosen_engine(SYSTEMS[i]);
-		if (!e || strcmp(e->core, "armgba")) continue;
+		if (!e || (strcmp(e->core, "armgba") && strcmp(e->core, "arq_gba"))) continue;
 		if (!found) found = e;
 		else if (strcmp(found->mode, e->mode))
 			ns_log("armGBA: %s plays %s but the session's Link Mode is %s\n",

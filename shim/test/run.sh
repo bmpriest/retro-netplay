@@ -116,6 +116,26 @@ grep -q "armGBA link mode=together -> shared-screen (Together)" "$OUT/armgba-tog
 	|| { echo "  MISS armGBA Together"; cat "$OUT/armgba-together"; fail=1; }
 
 echo
+echo "== arqGBA (armGBA renamed): armGBA's path and options, in its own names"
+# The session speaks armGBA's names, as the app writes them; the core asks
+# for arq_gba_* and must get those values.
+printf 'role=host\nport=55995\narmgba_link_mode=together\noption.armgba_link_port=wireless\n' \
+	> "$OUT/arqgba.session"
+NETPLAY_REAL_CORE="$OUT/fake_libretro.so" NETPLAY_SESSION="$OUT/arqgba.session" \
+	FAKE_CORE_NAME=arqGBA HARNESS_EXPECT_CORE_NAME=arqGBA \
+	FAKE_CORE_REPORT_OPTIONS=arq_gba_link_port,arq_gba_link_screens,arq_gba_switch_controller \
+	"$OUT/harness" "$SHIM" 30 > "$OUT/arqgba-together" 2>&1 || true
+arq_expect() { # <pattern> <label>
+	grep -q "$1" "$OUT/arqgba-together" && echo "  ok   $2" \
+		|| { echo "  MISS $2"; tail -30 "$OUT/arqgba-together"; fail=1; }
+}
+arq_expect "armGBA link mode=together -> shared-screen (Together)" "the agreed Together picks shared screen"
+arq_expect "armGBA Together: this device shows and plays player 1" "armGBA's profile: the host shows player 1"
+arq_expect "core:option-load arq_gba_link_port=wireless" "the session's armgba_link_port reaches arq_gba_link_port"
+arq_expect "core:option-load arq_gba_link_screens=player 1" "the view reaches arq_gba_link_screens"
+arq_expect "core:option-load arq_gba_switch_controller=off" "the forced options reach arqGBA"
+
+echo
 echo "== per-core profiles: path and the console each device shows"
 printf 'role=client\npeer=127.0.0.1\nport=55994\n' > "$OUT/guest.session"
 profile_run() { # <out> <session> <core name>

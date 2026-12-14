@@ -32,6 +32,10 @@ static const Profile PROFILES[] = {
 	/* Netplay's own link cores: gearsystem-link, race-dual and wswan-dual for
 	 * every word size. */
 	{ "spruce 64-bit",          3, "64+32", SPRUCE_CORES SHIPPED ",gearsystem-link,race-dual,wswan-dual,parallel_n64", "" },
+	/* spruce since December 2026: armGBA renamed arqGBA (arq_gba_libretro.so),
+	 * which Netplay runs as armGBA but never pairs with an armGBA build. */
+	{ "spruce 64-bit + arqGBA", 3, "64+32", "fceumm,supafaust,snes9x,picodrive,gearsystem,gambatte-dual,gambatte-link,"
+	  "arqgba-together,arqgba-separate,mgba-dual,gpsp-link,pcsx_rearmed" SHIPPED ",gearsystem-link,race-dual,wswan-dual,parallel_n64", "" },
 	{ "spruce A30",             2, "32",    SPRUCE_CORES SHIPPED ",gearsystem-link,race-dual,wswan-dual", "" },
 	{ "spruce Mini",            1, "32",    SPRUCE_CORES SHIPPED ",gearsystem-link,race-dual,wswan-dual", "" },
 	{ "NextUI 64-bit",          3, "64",    NEXTUI_CORES SHIPPED ",gearsystem-link,race-dual,wswan-dual", "mgba-dual" },
@@ -108,6 +112,7 @@ static const char* short_name(const char* profile) {
 		{ "spruce 64-bit", "spruce 64" }, { "spruce A30", "spruce A30" }, { "spruce Mini", "spruce Mini" },
 		{ "NextUI 64-bit", "NextUI 64" }, { "NextUI 64-bit + mGBA", "NextUI 64+mGBA" },
 		{ "NextUI 64-bit + armGBA", "NextUI 64+armGBA" }, { "RedOnion Flip", "RedOnion Flip" },
+		{ "spruce 64-bit + arqGBA", "spruce 64+arqGBA" },
 	};
 	for (size_t i = 0; i < sizeof(A) / sizeof(A[0]); i++) if (!strcmp(A[i].name, profile)) return A[i].abbr;
 	return profile;
@@ -193,6 +198,8 @@ static void matrix(void) {
 		{ "NextUI 64-bit", "spruce 64-bit", "RedOnion Flip", "spruce A30" },
 		{ "spruce 64-bit", "spruce 64-bit", "spruce 64-bit", "NextUI 64-bit + armGBA" },
 		{ "spruce 64-bit", "spruce 64-bit", "NextUI 64-bit + armGBA", NULL },
+		{ "spruce 64-bit + arqGBA", "spruce 64-bit + arqGBA", "spruce 64-bit + arqGBA", NULL },
+		{ "spruce 64-bit + arqGBA", "spruce 64-bit + arqGBA", "NextUI 64-bit + armGBA", NULL },
 	};
 	for (size_t m = 0; m < sizeof(MIXES) / sizeof(MIXES[0]); m++) {
 		int devs[4], n = 0;
@@ -268,6 +275,21 @@ int main(int argc, char** argv) {
 	expect_n("spruce 64-bit,spruce 64-bit,spruce 64-bit", "NGPC", "race-dual", "");
 	expect_n("spruce 64-bit,spruce 64-bit,spruce 64-bit", "SFC", "supafaust", "");
 	expect_n("NextUI 64-bit,spruce A30,NextUI 64-bit", "NGPC", "-", "");
+
+	printf("== arqGBA (armGBA renamed, spruce)\n");
+	/* It runs where every device has it, in armGBA's place ... */
+	expect("spruce 64-bit + arqGBA", "spruce 64-bit + arqGBA", "GBA", "arqgba-together", "");
+	expect_n("spruce 64-bit + arqGBA,spruce 64-bit + arqGBA,spruce 64-bit + arqGBA", "GBA", "arqgba-together", "");
+	expect_n("spruce 64-bit + arqGBA,spruce 64-bit + arqGBA,spruce 64-bit + arqGBA", "GB", "arqgba-together", "");
+	expect("spruce 64-bit + arqGBA", "spruce 64-bit + arqGBA", "GB", "gambatte-dual", "");
+	/* ... and never against armGBA, a different build: mGBA Dual or gpSP
+	 * Plus instead, as for any pair without a common armGBA. */
+	expect("spruce 64-bit + arqGBA", "spruce 64-bit", "GBA", "mgba-dual", "");
+	expect("spruce 64-bit + arqGBA", "NextUI 64-bit + armGBA", "GBA", "gpsp-plus", "install-mgba:guest");
+	expect("NextUI 64-bit + armGBA", "spruce 64-bit + arqGBA", "GBA", "gpsp-plus", "install-mgba:host");
+	expect("spruce 64-bit + arqGBA", "NextUI 64-bit + mGBA", "GBA", "mgba-dual", "");
+	expect_n("spruce 64-bit + arqGBA,spruce 64-bit + arqGBA,NextUI 64-bit + armGBA", "GBA", "gpsp-plus", "");
+	expect_n("spruce 64-bit + arqGBA,spruce 64-bit,spruce 64-bit", "GB", "gambatte-dual", "");
 
 	printf("== spruce and NextUI\n");
 	expect("spruce 64-bit", "NextUI 64-bit + mGBA", "GBA", "mgba-dual", "");

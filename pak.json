@@ -1,12 +1,13 @@
 {
   "name": "Netplay",
-  "version": "v1.3.2",
+  "version": "v1.3.3",
   "type": "TOOL",
   "description": "Multiplayer for two to four handhelds: shared-screen, linked-console and DS local wireless play over LAN, and two-player internet play (beta).",
   "author": "bmpriest",
   "repo_url": "https://github.com/bmpriest/retro-netplay",
   "release_filename": "NextUI-Netplay-Complete.zip",
   "changelog": {
+    "v1.3.3": "Fixes armGBA on spruce, which now ships it as arqGBA.",
     "v1.3.2": "Fixes Pokémon trades between different GBA games, and spruce and Onion keep your save when a session uses another core. With 3-4 players, a device gone for a minute leaves the session. Also fixes DSP.pak updates on NextUI and power save on Onion.",
     "v1.3.1": "Fixes: every platform runs the same mGBA build, and paired cores resync reliably.",
     "v1.3.0": "Three and four players on LAN and ad hoc. New link systems: Neo Geo Pocket, WonderSwan, Gamate, and N64 on spruce. A new app for Onion on the Miyoo Mini Plus and Mini Flip.",

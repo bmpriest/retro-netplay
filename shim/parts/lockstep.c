@@ -18,7 +18,8 @@ static char engine_refusal[200];
 static const char* current_option_value(const char* key) {
 	const char* v = find_option_override(key);
 	if (v) return v;
-	struct retro_variable var = { key, NULL };
+	char kb[128];
+	struct retro_variable var = { option_key_to_core(key, kb, sizeof(kb)), NULL };
 	if (fe_environment && fe_environment(RETRO_ENVIRONMENT_GET_VARIABLE, &var)) return var.value;
 	return NULL;
 }

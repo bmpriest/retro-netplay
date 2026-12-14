@@ -38,11 +38,44 @@ static int core_is_fceumm(void) {
 	return info.library_name && contains_ci(info.library_name, "fceumm");
 }
 
+/* arqGBA is armGBA under its new name (spruce ships arq_gba_libretro.so since
+ * December 2026): the same core, with its options named arq_gba_* rather
+ * than armgba_*. The shim treats it as armGBA throughout, in armGBA's names:
+ * the session file, the host-decided options and the overrides all say
+ * armgba_*. Keys are translated only where they meet the core
+ * (option_key_from_core) or go to the frontend for one of the core's
+ * options (option_key_to_core). An arqGBA and an armGBA still never play
+ * each other: the core identity hashes the library name. */
+static int core_is_arqgba(void) {
+	static int known = -1;
+	if (known >= 0) return known;
+	struct retro_system_info info;
+	memset(&info, 0, sizeof(info));
+	core.get_system_info(&info);
+	if (!info.library_name) return 0;
+	known = contains_ci(info.library_name, "arqgba");
+	return known;
+}
+
 static int core_is_armgba(void) {
 	struct retro_system_info info;
 	memset(&info, 0, sizeof(info));
 	core.get_system_info(&info);
-	return info.library_name && contains_ci(info.library_name, "armgba");
+	return (info.library_name && contains_ci(info.library_name, "armgba")) || core_is_arqgba();
+}
+
+/* A key the core asked for, in the shim's names. */
+static const char* option_key_from_core(const char* key, char* buf, size_t cap) {
+	if (!key || strncmp(key, "arq_gba_", 8) || !core_is_arqgba()) return key;
+	snprintf(buf, cap, "armgba_%s", key + 8);
+	return buf;
+}
+
+/* One of the shim's names, as the core and its frontend know it. */
+static const char* option_key_to_core(const char* key, char* buf, size_t cap) {
+	if (!key || strncmp(key, "armgba_", 7) || !core_is_arqgba()) return key;
+	snprintf(buf, cap, "arq_gba_%s", key + 7);
+	return buf;
 }
 
 /* armGBA carries its own link modes (core option armgba_link_mode):
@@ -87,7 +120,8 @@ static const char* armgba_link_mode(const char* session_path) {
 		return mode;
 	}
 	if (fe_environment) {
-		struct retro_variable var = { "armgba_link_mode", NULL };
+		char kb[64];
+		struct retro_variable var = { option_key_to_core("armgba_link_mode", kb, sizeof(kb)), NULL };
 		if (fe_environment(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value && *var.value) {
 			snprintf(mode, sizeof(mode), "%s", var.value);
 			return mode;
@@ -230,10 +264,12 @@ static const CoreProfile* core_profile(void) {
 	core.get_system_info(&info);
 	if (!info.library_name) return NULL;
 	looked = 1;
+	/* arqGBA takes armGBA's profile, in armGBA's option names. */
+	const char* name = core_is_arqgba() ? "armGBA" : info.library_name;
 	for (size_t i = 0; i < sizeof(CORE_PROFILES) / sizeof(CORE_PROFILES[0]); i++) {
 		const CoreProfile* p = &CORE_PROFILES[i];
-		if ((p->exact && !strcmp(info.library_name, p->exact)) ||
-		    (p->contains && contains_ci(info.library_name, p->contains))) {
+		if ((p->exact && !strcmp(name, p->exact)) ||
+		    (p->contains && contains_ci(name, p->contains))) {
 			cached = p;
 			break;
 		}

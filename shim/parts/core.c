@@ -396,11 +396,13 @@ static bool shim_environment_answer(unsigned cmd, void* data) {
 
 	if (cmd == RETRO_ENVIRONMENT_GET_VARIABLE && session_active && data) {
 		struct retro_variable* var = data;
-		if (dual_link_mode && var->key) {
-			const char* pinned = dual_core_option(var->key);
+		char kb[128];
+		const char* key = option_key_from_core(var->key, kb, sizeof(kb));
+		if (dual_link_mode && key) {
+			const char* pinned = dual_core_option(key);
 			if (pinned) { var->value = pinned; return true; }
 		}
-		const char* forced = var->key ? find_option_override(var->key) : NULL;
+		const char* forced = key ? find_option_override(key) : NULL;
 		if (forced) {
 			var->value = forced;
 			return true;

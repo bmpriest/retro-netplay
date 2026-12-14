@@ -49,14 +49,26 @@ static const NS_Engine ENGINES[] = {
 	 * so the table never reaches it for two players. Past two it seats
 	 * everyone (its four-player adapter), so a 3-4 player Game Boy session
 	 * runs armGBA where every device has it; two players stay on Gambatte
-	 * Dual. */
+	 * Dual.
+	 *
+	 * arqGBA is armGBA under its new name (spruce ships arq_gba_libretro.so
+	 * since December 2026): the same core and options, armgba_* renamed
+	 * arq_gba_*. It runs exactly as armGBA does (the shim translates the
+	 * option names), but as its own engine, beside armGBA's: an arqGBA and
+	 * an armGBA build are different cores, which the shim will not pair, so
+	 * a session runs arqGBA only where every device has it. A build from
+	 * before these rows does not know their names and never picks them. */
 	{ "GB",     "armgba-together", "armgba",             "together", 2, true,  ENG_GATE_NONE, 4 },
 	{ "GB",     "armgba-separate", "armgba",             "separate", 1, true,  ENG_GATE_NONE, 4 },
+	{ "GB",     "arqgba-together", "arq_gba",            "together", 2, true,  ENG_GATE_NONE, 4 },
+	{ "GB",     "arqgba-separate", "arq_gba",            "separate", 1, true,  ENG_GATE_NONE, 4 },
 	{ "GBC",    "gambatte-dual",   "gambatte",           "paired",   1, true,  ENG_GATE_NONE, 2 },
 	{ "GBC",    "gambatte-link",   "gambatte",           "link",     1, true,  ENG_GATE_NONE, 2 },
 	{ "GBC",    "tgbdual",         "tgbdual",            "link",     1, false, ENG_GATE_NONE, 2 },
 	{ "GBC",    "armgba-together", "armgba",             "together", 2, true,  ENG_GATE_NONE, 4 },
 	{ "GBC",    "armgba-separate", "armgba",             "separate", 1, true,  ENG_GATE_NONE, 4 },
+	{ "GBC",    "arqgba-together", "arq_gba",            "together", 2, true,  ENG_GATE_NONE, 4 },
+	{ "GBC",    "arqgba-separate", "arq_gba",            "separate", 1, true,  ENG_GATE_NONE, 4 },
 	/* GBA. armGBA Together where every device has it (spruce always does,
 	 * NextUI with its armGBA pak) and every device is 64-bit: three players
 	 * want 64-bit devices, and four are untested, so it seats three. The
@@ -69,6 +81,7 @@ static const NS_Engine ENGINES[] = {
 	 * played each other on devices (Brick + Mini Flip, Mario Kart Super
 	 * Circuit). Last, plain gpSP's link for a peer from before gpSP Plus. */
 	{ "GBA",    "armgba-together", "armgba",             "together", 3, true,  ENG_GATE_NONE, 3, 3 },
+	{ "GBA",    "arqgba-together", "arq_gba",            "together", 3, true,  ENG_GATE_NONE, 3, 3 },
 	{ "GBA",    "mgba-dual",       "mgba",               "paired",   3, true,  ENG_GATE_NONE, 2 },
 	{ "GBA",    "gpsp-plus",       "gpsp_plus",          "link",     1, true,  ENG_GATE_NONE, 4 },
 	{ "GBA",    "gpsp-link",       "gpsp",               "link",     1, true,  ENG_GATE_GPSP_GAMES, 4 },

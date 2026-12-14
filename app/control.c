@@ -56,6 +56,10 @@ const CoreDef CORE_DEFS[] = {
 	{ "GB", "TGB Dual", "tgbdual", CK_SHIM, GROUP_GB },
 #endif
 	{ "GB", "armGBA", "armgba", CK_ARMGBA, GROUP_GB },
+#ifdef NETPLAY_SPRUCE
+	/* armGBA renamed: what spruce ships now (app/engines.c). */
+	{ "GB", "arqGBA", "arq_gba", CK_ARMGBA, GROUP_GB },
+#endif
 	{ "GBA", "gpSP", "gpsp", CK_GBA, GROUP_GBA },
 #ifdef NETPLAY_SPRUCE
 	{ "GBA", "mGBA", "mgba", CK_GBA, GROUP_GBA },
@@ -63,6 +67,9 @@ const CoreDef CORE_DEFS[] = {
 	{ "MGBA", "mGBA Dual", "mgba", CK_MGBA, GROUP_GBA },
 #endif
 	{ "GBA", "armGBA", "armgba", CK_ARMGBA, GROUP_GBA },
+#ifdef NETPLAY_SPRUCE
+	{ "GBA", "arqGBA", "arq_gba", CK_ARMGBA, GROUP_GBA },
+#endif
 	/* Netplay's own Gear-to-Gear build, in Netplay.pak: listed so the Game
 	 * Gear row says what a session plays with, not only the firmware's. */
 	{ "GGLINK", "Gearsystem Link", "gearsystem", CK_GGLINK, GROUP_GG },

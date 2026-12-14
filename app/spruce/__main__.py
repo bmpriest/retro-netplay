@@ -1113,7 +1113,8 @@ ENGINE_LABELS = {
     "fceumm": "FCEUmm", "supafaust": "Supafaust", "snes9x": "Snes9x", "picodrive": "PicoDrive",
     "genesis_plus_gx": "Genesis Plus GX", "gearsystem": "Gearsystem", "gearsystem-link": "Gearsystem Link",
     "gambatte-dual": "Gambatte Dual", "gambatte-link": "Gambatte Link", "armgba-together": "armGBA",
-    "armgba-separate": "armGBA (Separate)", "mgba-dual": "mGBA Dual", "gpsp-plus": "gpSP Plus", "gpsp-link": "gpSP",
+    "armgba-separate": "armGBA (Separate)", "arqgba-together": "arqGBA",
+    "arqgba-separate": "arqGBA (Separate)", "mgba-dual": "mGBA Dual", "gpsp-plus": "gpSP Plus", "gpsp-link": "gpSP",
     "race-dual": "RACE", "wswan-dual": "WonderSwan Dual", "pcsx_rearmed": "PCSX reARMed",
     "superwhizkid": "superwhizkid", "superwhizkid-dual": "superwhizkid Dual",
     "parallel_n64": "ParaLLEl N64",
@@ -1129,7 +1130,7 @@ def gba_link(status: dict[str, str]) -> tuple[bool, bool]:
     """(wireless, changeable): the session's GBA link, and whether its engine
     and every device in it let the host change it."""
     engine = status.get("engine.GBA", "")
-    adapter_core = engine.startswith("armgba") or engine.startswith("gpsp-")
+    adapter_core = engine.startswith(("armgba", "arqgba", "gpsp-"))
     port = status.get("option.gba_link_port")
     if not adapter_core:
         return False, False

@@ -722,6 +722,19 @@ ARMGBA_MODE=$(
 	printf '%s' "$NETPLAY_ARMGBA_LINK_MODE"
 )
 check "armGBA Separate reaches the shim" "$ARMGBA_MODE" "separate"
+# arqGBA (armGBA renamed): its own file and option name, and it wins over an
+# armGBA.opt left from before the rename.
+mkdir -p "$ROOT/RetroArch/.retroarch/config/arqGBA"
+printf 'arq_gba_link_mode = "together"\n' \
+	> "$ROOT/RetroArch/.retroarch/config/arqGBA/arqGBA.opt"
+ARMGBA_MODE=$(
+	NETPLAY_SESSION="$STATE/session"
+	NETPLAY_ARMGBA_LINK_MODE=
+	. "$NP/launcher/core-route.sh"
+	np_route_core "$ROOT/RetroArch/.retroarch/cores64/arq_gba_libretro.so"
+	printf '%s' "$NETPLAY_ARMGBA_LINK_MODE"
+)
+check "arqGBA Together reaches the shim" "$ARMGBA_MODE" "together"
 rm -rf "$ROOT/RetroArch"
 
 echo

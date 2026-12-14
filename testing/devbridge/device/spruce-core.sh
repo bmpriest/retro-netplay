@@ -23,6 +23,12 @@ JQ=/mnt/SDCARD/spruce/bin64/jq
 case $1 in
 set)
 	ROM=$3 CORE=$4
+	# A spruce that ships arqGBA (armGBA renamed) runs it for armGBA's tests.
+	RA=/mnt/SDCARD/RetroArch/.retroarch
+	if [ "$CORE" = armgba ] && ! ls "$RA"/cores*/armgba_libretro.so >/dev/null 2>&1 &&
+	   ls "$RA"/cores*/arq_gba_libretro.so >/dev/null 2>&1; then
+		CORE=arq_gba
+	fi
 	CACHE="/mnt/SDCARD/Saves/spruce/last_core_run/$EMU/$ROM"
 	[ -f "$CFG" ] || { echo "spruce-core: no $CFG" >&2; exit 1; }
 	. /mnt/SDCARD/spruce/scripts/emu/lib/core_mappings.sh 2>/dev/null

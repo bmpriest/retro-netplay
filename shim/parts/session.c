@@ -381,6 +381,7 @@ static struct retro_netpacket_callback core_netpacket;
 static int  have_netpacket = 0;   // core registered an interface
 static int  netpacket_started = 0; // we have called its start()
 static int contains_ci(const char* hay, const char* needle);
+static int core_is_armgba(void);
 
 // The session file is read twice on purpose: netlink takes the transport keys,
 // this takes the option overrides. Keeping them separate beats threading core
@@ -392,7 +393,7 @@ static void load_option_overrides(const char* session_path) {
 	memset(&info, 0, sizeof(info));
 	core.get_system_info(&info);
 	bool gambatte = info.library_name && contains_ci(info.library_name, "gambatte");
-	bool armgba = info.library_name && contains_ci(info.library_name, "armgba");
+	bool armgba = core_is_armgba();   /* arqGBA too */
 
 	char line[256];
 	while (fgets(line, sizeof(line), f) && option_override_count < MAX_OPTION_OVERRIDES) {

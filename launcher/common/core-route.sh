@@ -173,18 +173,22 @@ np_route_core() {
 				export NETPLAY_DUAL_CORE
 			fi
 			;;
-		armgba)
+		armgba|arq_gba)
 			# armGBA's own Link Mode option picks the shim's path:
 			# Separate carries its cable over netpacket, Together
 			# shares inputs. The frontend's option file is settled
 			# before the core loads, so read it here; the shim falls
 			# back to the frontend variable, then to Separate.
+			# arqGBA is armGBA renamed (spruce): the same option,
+			# named arq_gba_link_mode, in arqGBA's own file.
 			if [ -z "$NETPLAY_ARMGBA_LINK_MODE" ]; then
 				for _opt in \
+					"$SDCARD_PATH/RetroArch/.retroarch/config/arqGBA/arqGBA.opt" \
 					"$SDCARD_PATH/RetroArch/.retroarch/config/armGBA/armGBA.opt" \
 					"$SDCARD_PATH/RetroArch/.retroarch/retroarch-core-options.cfg"; do
 					[ -f "$_opt" ] || continue
-					NETPLAY_ARMGBA_LINK_MODE="$(sed -n 's/^armgba_link_mode *= *"\(.*\)".*/\1/p' "$_opt" | head -n 1)"
+					NETPLAY_ARMGBA_LINK_MODE="$(sed -n -e 's/^arq_gba_link_mode *= *"\(.*\)".*/\1/p' \
+						-e 's/^armgba_link_mode *= *"\(.*\)".*/\1/p' "$_opt" | head -n 1)"
 					[ -n "$NETPLAY_ARMGBA_LINK_MODE" ] && break
 				done
 				[ -n "$NETPLAY_ARMGBA_LINK_MODE" ] && export NETPLAY_ARMGBA_LINK_MODE
@@ -255,6 +259,7 @@ np_core_save_folder() {
 		gpsp) echo gpSP ;;
 		mgba) echo mGBA ;;
 		armgba) echo armGBA ;;
+		arq_gba) echo arqGBA ;;
 		gambatte) echo Gambatte ;;
 		tgbdual) echo "TGB Dual" ;;
 		gearsystem) echo Gearsystem ;;

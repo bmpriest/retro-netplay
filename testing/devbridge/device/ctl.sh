@@ -21,6 +21,11 @@
 
 _spruce_dir=Netplay
 _nextui_pak=Netplay.pak
+# A rig testing the Beta install: `touch /tmp/netplay-devbridge/beta` and the
+# tests' own ctl.sh calls reach the Beta too. spruce's Beta shares the
+# release's state folder, so a call to the release there would rework the
+# Beta's session with the release's binary.
+[ -z "${NETPLAY_BETA:-}" ] && [ -f /tmp/netplay-devbridge/beta ] && NETPLAY_BETA=1
 if [ "${NETPLAY_BETA:-0}" = 1 ]; then
 	_spruce_dir=Netplay-Beta
 	_nextui_pak=Netplay-Beta.pak

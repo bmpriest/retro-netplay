@@ -159,7 +159,8 @@ static int input_delay_pinned;
  * versions - spruce's 32-bit and 64-bit cores are separate revisions - may
  * meet. Name, state size, SRAM/RTC sizes and the ROM must still agree, and
  * divergence checking is unchanged: it exists to measure whether such builds
- * really stay in step. Both devices must set it, or the identities differ. */
+ * really stay in step. Both devices must set it, or the identities differ.
+ * It also lets spruce's arqGBA meet armGBA (core_identity_logged). */
 static int relaxed_core_identity = -1;
 
 static bool relaxed_identity(void) {

@@ -86,6 +86,12 @@ Bugs and limits found and not yet fixed. What is planned is in [upcoming.md](upc
   ([nintendo-ds/drastic.md](nintendo-ds/drastic.md)).
 - **DS**: Pokémon (Union Room, trading) untested; DraStic on the A30
   (ARMv7) has no radio hook.
+- **spruce's arqGBA does not play NextUI's armGBA**: arqGBA is armGBA
+  renamed, but arqGBA 2.4 and armGBA 2.1 are different builds. With the
+  identity check relaxed for a test, armGBA crashed loading arqGBA's state
+  at the first resync (spruce Brick against RG35XXH, 2026-12-13). They are
+  separate engines, so such a session plays GBA links on mGBA Dual or gpSP
+  Plus. Closing it: ship the same arqGBA build on NextUI.
 - **armGBA 2.1 Game Boy checks see one console only**: armGBA 2.1 runs GB
   and GBC on its own armGB core, whose state does not save back as the same
   bytes after a load though the game is the same (rbprobe: game memory equal

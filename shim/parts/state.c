@@ -11,6 +11,10 @@ static uint32_t core_identity_logged(bool log) {
 
 	uint32_t h = 2166136261u;
 	const char* parts[2] = { info.library_name, info.library_version };
+	/* Test only, with the relaxed identity: spruce's arqGBA counts as the
+	 * armGBA it was renamed from, to measure whether the two builds keep
+	 * step. A normal session never pairs them (separate engines). */
+	if (relaxed_identity() && core_is_arqgba()) parts[0] = "armGBA";
 	for (int i = 0; i < (relaxed_identity() ? 1 : 2); i++)
 		for (const char* p = parts[i]; p && *p; p++) { h ^= (uint8_t)*p; h *= 16777619u; }
 
