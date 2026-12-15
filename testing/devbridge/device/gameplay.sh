@@ -32,6 +32,13 @@ fi
 # walk the device through NextUI or toggle DevBridge's own settings. On spruce
 # both spruce's menu and DevBridge's are PyUI (mainui.py).
 in_menu() {
+	# Android: its launcher stays up behind the game. Ask which is in front.
+	if [ -x /data/local/tmp/devbridge/bin/protocol ]; then
+		case $(/data/local/tmp/devbridge/bin/protocol status) in
+		*foreground=game*) return 1 ;;
+		*) return 0 ;;
+		esac
+	fi
 	# Brackets keep grep from finding its own command line.
 	grep -qs -e 'nextui[.]elf' -e 'DevBridge[.]pak/launch[.]sh' -e 'mainui[.]py' /proc/[0-9]*/cmdline
 }
@@ -44,7 +51,9 @@ n=$#
 next=0
 while now=$(date +%s); [ "$now" -lt "$end" ]; do
 	if [ "$now" -ge "$next" ]; then in_menu && break; next=$((now + 5)); fi
-	r=$(hexdump -n2 -e '1/2 "%u"' /dev/urandom)
+	r=$(hexdump -n2 -e '1/2 "%u"' /dev/urandom 2>/dev/null)
+	# Android has no hexdump, and its sh has $RANDOM.
+	[ -n "$r" ] || r=$RANDOM
 	i=$(( r % n + 1 )); eval chord=\${$i}
 	for b in $(echo "$chord" | tr + ' '); do "$IN" press "$b" >/dev/null; done
 	sleep 0.$(( (r / n) % 9 + 1 ))

@@ -484,7 +484,7 @@ static long guest_dir_pid(const char* rest) {
  * session; and a guest's save directory is only for its process. Clear what
  * belongs to other sessions or to processes that are gone. */
 static void collect_stale_session_files(void) {
-	DIR* d = opendir("/tmp");
+	DIR* d = opendir(np_tmp_dir());
 	if (!d) return;
 	int removed = 0;
 	struct dirent* e;
@@ -502,18 +502,18 @@ static void collect_stale_session_files(void) {
 				stale = !session_id[0] || n - 6 != strlen(session_id) ||
 				        strncmp(rest, session_id, n - 6);
 			}
-			if (!stale || snprintf(path, sizeof(path), "/tmp/%s", name) >= (int)sizeof(path)) continue;
+			if (!stale || snprintf(path, sizeof(path), "%s/%s", np_tmp_dir(), name) >= (int)sizeof(path)) continue;
 			if (unlink(path) == 0) removed++;
 		} else if (!strncmp(name, "netplay-guest-", 14)) {
 			long pid = guest_dir_pid(name + 14);
 			if (!pid || pid_alive(pid)) continue;
-			if (snprintf(path, sizeof(path), "/tmp/%s", name) >= (int)sizeof(path)) continue;
+			if (snprintf(path, sizeof(path), "%s/%s", np_tmp_dir(), name) >= (int)sizeof(path)) continue;
 			remove_tree(path);
 			removed++;
 		}
 	}
 	closedir(d);
-	if (removed) shim_log("cleared %d stale checkpoint or guest save file(s) from /tmp\n", removed);
+	if (removed) shim_log("cleared %d stale checkpoint or guest save file(s) from %s\n", removed, np_tmp_dir());
 }
 
 static void load_session_id(const char* path) {
@@ -539,7 +539,7 @@ static void load_session_id(const char* path) {
 	fclose(f);
 	if (session_id[0])
 		snprintf(checkpoint_path, sizeof(checkpoint_path),
-		         "/tmp/netplay-host-%s.state", session_id);
+		         "%s/netplay-host-%s.state", np_tmp_dir(), session_id);
 }
 
 // Mode is normally derived from the core (see core_wants_link). An explicit

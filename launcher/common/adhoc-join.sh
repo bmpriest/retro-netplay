@@ -5,8 +5,10 @@
 # The app joins when you pick a peer, but the game is launched later from the
 # NextUI menu, and the platform re-establishes its own WiFi in between - the
 # device is back on the house network by the time the core starts, with the
-# session still pointing at 10.0.0.1. Same shape as WiFi power save: the state
-# does not survive leaving the app, so it has to be re-applied per launch.
+# session still pointing at the host's address there. Same shape as WiFi power
+# save: the state does not survive leaving the app, so it has to be re-applied
+# per launch. Once back, the session's peer is set to the network's gateway,
+# which is the host: an Android host's address can change between sessions.
 #
 # No-op unless a session names an ad hoc network, and no-op if we are already
 # associated to it - the common case once it has worked once.
@@ -37,14 +39,29 @@ PSK=$(sed -n 's/^adhoc_psk=//p' "$SESSION" | head -1)
 [ -n "$SSID" ] || exit 0
 # The app only writes names it generated; refuse anything else before it
 # reaches a supplicant config or a command line.
-case "$SSID" in netplay-*[!A-Za-z0-9]*|netplay-) exit 0 ;; netplay-*) ;; *) exit 0 ;; esac
+# DIRECT-NP- is an Android host's Wi-Fi Direct group (netsetup.h).
+case "$SSID" in
+netplay-*[!A-Za-z0-9]*|netplay-|DIRECT-NP-*[!A-Za-z0-9]*|DIRECT-NP-) exit 0 ;;
+netplay-*|DIRECT-NP-*) ;;
+*) exit 0 ;;
+esac
 case "$PSK" in *[!A-Za-z0-9]*|"") exit 0 ;; esac
 
 say() { echo "[netplay-adhoc] $*" >&2; }
 
+# Point the session at the host: the network's gateway, when it names one.
+repoint_peer() {
+	_gw=$(np_gateway)
+	case "$_gw" in ''|*[!0-9.]*) return 0 ;; esac
+	grep -q "^peer=$_gw\$" "$SESSION" && return 0
+	grep -q '^peer=' "$SESSION" || return 0
+	sed -i "s/^peer=.*/peer=$_gw/" "$SESSION" && say "host is $_gw"
+}
+
 # Already there? Nothing to do.
 if np_assoc "$SSID"; then
 	say "already on $SSID"
+	repoint_peer
 	exit 0
 fi
 
@@ -106,6 +123,10 @@ elif [ ! -f "$RESTORE" ]; then
 	fi
 fi
 
+# spruce's client keeps the house address until it renews, so there an address
+# only counts once it differs from this one.
+OLD_IP=$(np_ip)
+
 if [ $SPRUCE = 0 ]; then
 	killall -q wpa_supplicant 2>/dev/null
 	np_dhcp_stop
@@ -146,7 +167,8 @@ while [ $attempt -le 5 ]; do
 		while [ $w -le 8 ]; do
 			IP=$(np_ip)
 			if [ $SPRUCE = 1 ]; then
-				case "$IP" in 10.0.0.*) break ;; *) IP= ;; esac
+				[ -n "$IP" ] && [ "$IP" != "$OLD_IP" ] && break
+				IP=
 			elif [ -n "$IP" ]; then
 				break
 			fi
@@ -155,6 +177,7 @@ while [ $attempt -le 5 ]; do
 		done
 		if [ -n "$IP" ]; then
 			say "rejoined $SSID as $IP (attempt $attempt)"
+			repoint_peer
 			# Guard the session we just re-entered. Self-terminating and
 			# single-instance, so launching game after game cannot pile these up.
 			if [ -x "$NETPLAY_PAK/launcher/wifi-watchdog.sh" ]; then

@@ -45,8 +45,9 @@ RESTORE="$NETPLAY_STATE/wifi_restore"
 RESTORE_HOOK="$NETPLAY_STATE/wifi_restore_hook"
 LOCK="/tmp/netplay_watchdog.pid"
 RESTORE_LOCK="/tmp/netplay_wifi_restore.lock"
-HOST=10.0.0.1
-PREFIX=netplay
+# The host routes its network, so it is the gateway; 10.0.0.1 is a handheld's.
+HOST=$(np_gateway)
+case "$HOST" in ''|*[!0-9.]*) HOST=10.0.0.1 ;; esac
 
 INTERVAL=${NETPLAY_WATCHDOG_INTERVAL:-20}      # seconds between checks
 FAILS_NEEDED=${NETPLAY_WATCHDOG_FAILS:-3}      # ~60s grace by default
@@ -95,7 +96,7 @@ link_up() {
 
 on_adhoc() {
 	case "$(np_assoc_ssid)" in
-	"$PREFIX"-*) return 0 ;;
+	netplay-*|DIRECT-NP-*) return 0 ;;
 	*)           return 1 ;;
 	esac
 }
@@ -266,7 +267,7 @@ while :; do
 	_cur_ssid="$(np_assoc_ssid)"
 	if [ -n "$_cur_ssid" ]; then
 		case "$_cur_ssid" in
-			${PREFIX}-*) ;;
+			netplay-*|DIRECT-NP-*) ;;
 			*)
 				log "associated to another network - clearing record and exiting"
 				rm -f "$RESTORE"

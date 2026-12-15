@@ -27,7 +27,6 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <gnu/libc-version.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdbool.h>
@@ -513,6 +512,20 @@ static NetLinkRecoveryKind recovery_kind = NETLINK_RECOVERY_SYNC;
 static uint8_t rom_sha256[32];
 static int rom_hash_ready;
 static char session_id[65];
+
+/* Where a session keeps its working files. /tmp on the handhelds; Android has
+ * none, so its front end names a private directory instead. */
+static const char* np_tmp_dir(void) {
+	const char* dir = getenv("NETPLAY_TMPDIR");
+	return dir && dir[0] ? dir : "/tmp";
+}
+
+/* np_tmp_dir()/name, for the diagnosis switches and their dumps. */
+static const char* np_tmp_path(const char* name) {
+	static __thread char path[512];
+	snprintf(path, sizeof(path), "%s/%s", np_tmp_dir(), name);
+	return path;
+}
 static char checkpoint_path[192];
 
 static void* checkpoint_candidate;

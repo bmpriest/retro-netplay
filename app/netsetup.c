@@ -10,7 +10,9 @@
 #include <ctype.h>
 #include <dlfcn.h>
 #include <dirent.h>
+#ifndef NETPLAY_ANDROID
 #include <gnu/libc-version.h>
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
@@ -156,10 +158,28 @@ static bool alnum_run(const char* s, size_t min, size_t max) {
 	return n >= min && n <= max;
 }
 
+static bool valid_with_prefix(const char* ssid, const char* prefix) {
+	size_t n = strlen(prefix);
+	return !strncmp(ssid, prefix, n) && ssid[n] == '-' &&
+	       alnum_run(ssid + n + 1, 1, NS_SSID_LEN - n - 2);
+}
+
 bool NS_validAdhocSsid(const char* ssid) {
-	static const char prefix[] = NS_ADHOC_PREFIX "-";
-	return ssid && !strncmp(ssid, prefix, sizeof(prefix) - 1) &&
-	       alnum_run(ssid + sizeof(prefix) - 1, 1, NS_SSID_LEN - sizeof(prefix));
+	return ssid && (valid_with_prefix(ssid, NS_ADHOC_PREFIX) ||
+	                valid_with_prefix(ssid, NS_DIRECT_PREFIX));
+}
+
+bool NS_isAdhocName(const char* ssid) {
+	return ssid && (!strncmp(ssid, NS_ADHOC_PREFIX "-", sizeof(NS_ADHOC_PREFIX)) ||
+	                !strncmp(ssid, NS_DIRECT_PREFIX "-", sizeof(NS_DIRECT_PREFIX)));
+}
+
+void NS_hotspotHost(const char* ssid, char* out, int len) {
+	struct in_addr a;
+	wifi_plat_out(out, len, "gateway");
+	if (out[0] && inet_pton(AF_INET, out, &a) == 1) return;
+	bool direct = ssid && !strncmp(ssid, NS_DIRECT_PREFIX "-", sizeof(NS_DIRECT_PREFIX));
+	snprintf(out, len, "%s", direct ? NS_DIRECT_HOST_IP : NS_HOTSPOT_HOST_IP);
 }
 
 bool NS_validAdhocPsk(const char* psk) {
@@ -1002,6 +1022,10 @@ static void system_core_path(const char* core, char* out, int len) {
 	     !strcmp(core, "gpsp") || !strcmp(core, "tgbdual")) && !file_exists(out))
 		snprintf(out, len, "%s/cores/override/%s/%s_libretro.so", ns_pak, shared_platform(), core);
 #endif
+#elif defined(NETPLAY_ANDROID)
+	/* The front end links the cores it has at the handhelds' pins here
+	 * (Strudel: NetplayEngine.kt); its other cores are not Netplay's builds. */
+	snprintf(out, len, "%s/cores/android/%s_libretro.so", ns_pak, core);
 #else
 	snprintf(out, len, "%s/.system/%s/cores/%s_libretro.so", ns_sd, ns_platform, core);
 #endif
@@ -1211,10 +1235,14 @@ static const char* MANIFEST_CORES[] = {
 };
 
 uint32_t NS_runtimeGlibc(void) {
+#ifdef NETPLAY_ANDROID
+	return 0;   /* Bionic: no glibc, and Android's cores need none */
+#else
 	const char* v = gnu_get_libc_version();
 	unsigned maj = 0, min = 0;
 	if (v && sscanf(v, "%u.%u", &maj, &min) == 2) return maj * 1000 + min;
 	return 0;
+#endif
 }
 
 /* CRC32, size, ELF machine and glibc floor in one pass - the file is a few MB
@@ -1304,6 +1332,9 @@ static void probe_version(const char* path, char* out, int len) {
 static bool installed_core_path(const char* core, char* out, int len) {
 	system_core_path(core, out, len);
 	if (file_exists(out)) return true;
+#ifdef NETPLAY_ANDROID
+	return false;   /* no Emus paks */
+#endif
 
 	/* EXTRAS paks bundle their own - mgba lives in MGBA.pak, not the cores dir. */
 	char cmd[700];
@@ -1769,9 +1800,9 @@ static void pak_systems_scan(char* list, size_t cap) {
 #endif
 
 bool NS_systemPakInstalled(const char* system) {
-#ifdef NETPLAY_SPRUCE
+#if defined(NETPLAY_SPRUCE) || defined(NETPLAY_ANDROID)
 	(void)system;
-	return true;   /* spruce and Onion have a folder for every system */
+	return true;   /* spruce, Onion and Android front ends play every system */
 #else
 	static char list[1024];
 	static time_t when;
@@ -1815,6 +1846,12 @@ static bool engine_local_core(const NS_Engine* e, char* out, int len, bool* inst
 		snprintf(p, sizeof(p), "%s/cores/override/%s/%s_dual_libretro.so",
 		         ns_pak, shared_platform(), e->core);
 		dual_ok = file_exists(p);
+#ifdef NETPLAY_ANDROID
+		/* Android has the paired build alone, not the single one beside it,
+		 * and loads it directly: engine_core names the paired core. */
+		snprintf(out, len, "%s", p);
+		return dual_ok;
+#endif
 	}
 #ifdef NETPLAY_SPRUCE
 	/* spruce's own RetroArch cores, for every engine. */
@@ -4663,9 +4700,12 @@ static void scan_line(const char* line, void* v) {
 	memset(&c->out[c->n], 0, sizeof(c->out[c->n]));
 	snprintf(c->out[c->n].ssid, sizeof(c->out[c->n].ssid), "%s", line);
 	snprintf(c->out[c->n].psk,  sizeof(c->out[c->n].psk),  "%s", NS_ADHOC_PSK);
-	/* The host's address on its own network is fixed, so this is known before
-	 * we join - which is what makes joining by SSID alone work. */
-	snprintf(c->out[c->n].ip, sizeof(c->out[c->n].ip), "%s", NS_HOTSPOT_HOST_IP);
+	/* A guess until we join: a handheld's address on its own network is fixed,
+	 * and a Wi-Fi Direct group's, but an Android hotspot's is not, so joining
+	 * asks the network (NS_hotspotHost). */
+	bool direct = !strncmp(line, NS_DIRECT_PREFIX "-", sizeof(NS_DIRECT_PREFIX));
+	snprintf(c->out[c->n].ip, sizeof(c->out[c->n].ip), "%s",
+	         direct ? NS_DIRECT_HOST_IP : NS_HOTSPOT_HOST_IP);
 	c->out[c->n].hotspot = true;
 	c->out[c->n].scanned = true;
 	c->n++;
@@ -4696,7 +4736,7 @@ int NS_scanAdhoc(NS_Peer* out, int max) {
 		snprintf(cmd, sizeof(cmd),
 		         "wpa_cli -p %s -i wlan0 scan_results 2>/dev/null "
 		         "| awk -F'\t' 'NR>1 && NF>=5 {print $5}' "
-		         "| grep -i '^%s-' | sort -u", ctrl, NS_ADHOC_PREFIX);
+		         "| grep -E '^(%s|%s)-' | sort -u", ctrl, NS_ADHOC_PREFIX, NS_DIRECT_PREFIX);
 		popen_bounded(cmd, 6000, scan_line, &c);
 	}
 
@@ -4708,7 +4748,7 @@ int NS_scanAdhoc(NS_Peer* out, int max) {
 	if (c.n == 0) {
 		snprintf(cmd, sizeof(cmd),
 		         "iw dev wlan0 scan 2>/dev/null | sed -n 's/^[[:space:]]*SSID: //p' "
-		         "| grep -i '^%s-' | sort -u", NS_ADHOC_PREFIX);
+		         "| grep -E '^(%s|%s)-' | sort -u", NS_ADHOC_PREFIX, NS_DIRECT_PREFIX);
 		popen_bounded(cmd, 6000, scan_line, &c);
 	}
 
@@ -4879,7 +4919,9 @@ void NS_hotspotCredentials(char* ssid, int ssid_len, char* psk, int psk_len) {
 			if (fgets(pinned, sizeof(pinned), f)) pinned[strcspn(pinned, "\r\n ")] = '\0';
 			fclose(f);
 		}
-		if (NS_validAdhocSsid(pinned)) {
+		/* Only a handheld's own name: DIRECT-NP- is for Android hosts. */
+		if (NS_validAdhocSsid(pinned) &&
+		    !strncmp(pinned, NS_ADHOC_PREFIX "-", sizeof(NS_ADHOC_PREFIX))) {
 			snprintf(cached, sizeof(cached), "%s", pinned);
 			ns_log("ad hoc network pinned to %s (adhoc-ssid)\n", cached);
 		}
@@ -5610,7 +5652,7 @@ NS_Recovery NS_wifiRecoverIfStranded(void) {
 
 	char cur_ssid[NS_SSID_LEN + 40] = "";
 	wifi_plat_out(cur_ssid, sizeof(cur_ssid), "assoc-ssid");
-	bool on_adhoc = !strncmp(cur_ssid, NS_ADHOC_PREFIX "-", sizeof(NS_ADHOC_PREFIX));
+	bool on_adhoc = NS_isAdhocName(cur_ssid);
 
 	/* Healthy on some other network: nothing to do, and the record is stale.
 	 *
@@ -5662,7 +5704,7 @@ NS_Recovery NS_wifiRecoverIfStranded(void) {
 static bool on_own_adhoc(void) {
 	char ssid[NS_SSID_LEN + 40] = "";
 	wifi_plat_out(ssid, sizeof(ssid), "assoc-ssid");
-	return !strncmp(ssid, NS_ADHOC_PREFIX "-", sizeof(NS_ADHOC_PREFIX));
+	return NS_isAdhocName(ssid);
 }
 
 static void wifi_client_leave_adhoc(void) {

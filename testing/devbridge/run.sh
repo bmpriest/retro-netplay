@@ -89,6 +89,23 @@ ASKPASS
 	trap 'rm -f "$askpass"' EXIT
 fi
 
+# Android: DevBridge's endpoint under /data/local/tmp, and no /tmp or /mnt/SDCARD.
+# Its terminal command applies the same rewrite to what a test runs.
+ANDROID_ROOT=/data/local/tmp/devbridge
+android_paths() {
+	sed -e "s#/data/local/tmp/#@LOCALTMP@#g" -e "s#/tmp/#$ANDROID_ROOT/tmp/#g" -e "s#@LOCALTMP@#/data/local/tmp/#g" \
+	    -e 's#/mnt/SDCARD/\.userdata/\*/logs/netplay-games#/storage/emulated/0/Strudel/Logs/netplay-games#g' \
+	    -e "s#/mnt/SDCARD/Tools/\*/DevBridge\.pak/bin/input#$ANDROID_ROOT/bin/input#g"
+}
+is_android() {
+	case $1 in adb:*) ;; *) return 1 ;; esac
+	# By its output: an older adbd, as on a Brick, does not return a command's status.
+	case $(adb -s "${1#adb:}" shell "[ -x $ANDROID_ROOT/bin/protocol ] && echo android" 2>/dev/null) in
+	android*) return 0 ;;
+	esac
+	return 1
+}
+
 sshd() {
 	addr=$1; shift
 	u=$user sp=$port
@@ -96,7 +113,11 @@ sshd() {
 	case $addr in adb:*) ;; *:*) sp=${addr##*:}; addr=${addr%:*} ;; esac
 	# adb shell ends its lines with CRLF.
 	case $addr in adb:*)
-		adb -s "${addr#adb:}" shell "$@" | tr -d '\r'
+		if is_android "$addr"; then
+			adb -s "${addr#adb:}" shell "$(printf '%s' "$*" | android_paths)" | tr -d '\r'
+		else
+			adb -s "${addr#adb:}" shell "$@" | tr -d '\r'
+		fi
 		return ;;
 	esac
 	if [ -n "$askpass" ]; then
@@ -118,6 +139,7 @@ sshd() {
 # NextUI: the Tools/<platform> holding Netplay.pak. spruce: spruce-<the
 # platform its App/Netplay build runs as>. Onion: onion-<the same>.
 platform_of() {
+	is_android "$1" && { echo android; return; }
 	# NextUI: the running platform first (see device/ctl.sh: a card moved
 	# from an RG35XXH to a Brick still has Tools/h700).
 	p=$(sshd "$1" '
@@ -247,6 +269,14 @@ pair_refs() {
 push_helpers() {
 	sshd "$1" "mkdir -p $HELPERS"
 	for f in "$HERE"/device/*.sh; do
+		if is_android "$1"; then
+			# The helpers name /tmp and /mnt/SDCARD throughout.
+			t=$(mktemp "${TMPDIR:-/tmp}/netplay-helper.XXXXXX")
+			android_paths < "$f" > "$t"
+			adb -s "${1#adb:}" push "$t" "$ANDROID_ROOT/tmp/netplay-devbridge/$(basename "$f")" >/dev/null
+			rm -f "$t"
+			continue
+		fi
 		case $1 in
 		adb:*) adb -s "${1#adb:}" push "$f" "$HELPERS/" >/dev/null ;;
 		*) sshd "$1" "cat > $HELPERS/$(basename "$f")" < "$f" ;;
@@ -336,7 +366,7 @@ for test in "$@"; do
 					} else print "WAIT " w[3]
 				}
 				print p[1] ":SCREEN rec__" dir "__" ref
-			}'
+			}' | pair_refs
 		else
 			pair_refs
 		fi

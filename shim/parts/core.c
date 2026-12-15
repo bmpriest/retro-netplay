@@ -227,7 +227,7 @@ static void ensure_loaded(void) {
 		if (netplay_mode && !ra_mode) apply_required_options();
 		if (netplay_mode && NetLink_getRole() == NETLINK_ROLE_CLIENT) {
 			snprintf(guest_save_dir, sizeof(guest_save_dir),
-			         "/tmp/netplay-guest-%s-%ld",
+			         "%s/netplay-guest-%s-%ld", np_tmp_dir(),
 			         session_id[0] ? session_id : "process", (long)getpid());
 			if (mkdir(guest_save_dir, 0700) != 0 && errno != EEXIST) {
 				shim_log("WARNING: cannot create volatile guest save directory %s: %s\n",
@@ -327,7 +327,7 @@ static bool shim_environment(unsigned cmd, void* data) {
 		if (msg && *msg) shim_log("core message: %s\n", msg);
 	}
 	static int dump = -1;
-	if (dump < 0) dump = access("/tmp/netplay-dump-checks", F_OK) == 0;
+	if (dump < 0) dump = access(np_tmp_path("netplay-dump-checks"), F_OK) == 0;
 	if (dump && cmd != RETRO_ENVIRONMENT_GET_VARIABLE) {
 		/* Every other query once per command and answer; for the ones that
 		 * return a plain int or bool, the value too. */

@@ -481,6 +481,14 @@ bool NS_internetArming(char* room, int room_len, char* passkey, int passkey_len)
  * client knows the peer address before it switches.
  */
 #define NS_HOTSPOT_HOST_IP "10.0.0.1"
+/* Android hosts too, on networks of their own Netplay did not set up: before
+ * Android 13 that is a Wi-Fi Direct group, whose name Android insists starts
+ * DIRECT-xy (so DIRECT-NP-XXXX) and whose owner is 192.168.49.1; from 13 a
+ * hotspot named netplay-XXXX at an address Android picks at random. Either
+ * way the host routes and leases addresses, so a client finds it at its
+ * gateway once joined (NS_hotspotHost) and falls back to these. */
+#define NS_DIRECT_PREFIX  "DIRECT-NP"
+#define NS_DIRECT_HOST_IP "192.168.49.1"
 
 /* Fixed credentials. Measured 1.7/4.3/21.5ms min/avg/max over this link versus
  * 6.5/26-43/118-300ms through an access point - one hop instead of two. That
@@ -565,10 +573,16 @@ void NS_setProgressCallback(NS_ProgressFn fn);
 void NS_announceStart(NS_Mode mode);
 void NS_announceHotspot(const char* ssid, const char* psk);
 
-/* True for the network names and passphrases Netplay generates ("netplay-" plus
- * letters and digits; an alphanumeric passphrase of 8+ characters). Scan
- * results, announcements and session values that fail are ignored. */
+/* True for the network names and passphrases Netplay generates ("netplay-" or
+ * an Android host's "DIRECT-NP-" plus letters and digits; an alphanumeric
+ * passphrase of 8+ characters). Scan results, announcements and session values
+ * that fail are ignored. */
 bool NS_validAdhocSsid(const char* ssid);
+/* True when a network's name starts like one of Netplay's. */
+bool NS_isAdhocName(const char* ssid);
+/* The host of the ad hoc network ssid, once joined: the network's gateway,
+ * else the fixed address for networks of its kind. */
+void NS_hotspotHost(const char* ssid, char* out, int len);
 bool NS_validAdhocPsk(const char* psk);
 void NS_announceTick(void);
 void NS_announceStop(void);

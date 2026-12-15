@@ -111,6 +111,18 @@ Bugs and limits found and not yet fixed. What is planned is in [upcoming.md](upc
   times itself, which keep their clock and can still drift. Verified on a
   spruce Brick, 13 games. PS is not offered rollback yet (state size and
   save time), so no session reaches this (2026-12-14).
+- **Gambatte Dual takes part of a corrupted state** (found 2026-12-09 on Android,
+  then the same on a Brick). With Super Mario Bros. Deluxe, `dualstate` offered a
+  state whose second half was corrupted: the core refused it, but the pair's state
+  and game memory changed anyway. Rollback relies on a failed load changing nothing.
+  A short state and a corrupted header are refused cleanly. Every hash in the run
+  matches between the two builds.
+- **Android hosting `mariodx.test`** (2026-12-09): stops at `mariodx-vs-select` in
+  all three runs with an RG Rotate hosting and a Brick joining, with the VS GAME
+  press seeming to need a second press; with the Brick hosting it passes. Driven by
+  hand from the same menu, the race plays and `check.sh` passes (236 paired
+  checkpoints). The cause is not known: the test's fixed waits or something about
+  console A on Android.
 - **Gambatte Dual's state round trip** (found 2026-12-04 by
   `cores/tests/dualstate.c` on a Brick): a load followed by a save already
   differs (byte 417 of Tetris's state), and 90 frames replayed from a loaded

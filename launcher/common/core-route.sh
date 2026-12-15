@@ -385,7 +385,17 @@ np_run_frontend() {
 				rc=$?
 				echo "=== process exited status=$rc ==="
 			} > "$FIFO" 2>&1
-			wait "$tee_pid" 2>/dev/null
+			# A daemon the frontend started inherits the FIFO and holds it open
+			# after the game ends (NextUI's fancontrol on the Smart Pro S), so tee
+			# never sees EOF, and waiting for it left the device stuck on a black
+			# screen. Give tee a moment to drain, then go on without it: it ends
+			# with the daemon. Not killed - the daemon would lose its reader.
+			_tee_wait=0
+			while kill -0 "$tee_pid" 2>/dev/null && [ "$_tee_wait" -lt 2 ]; do
+				sleep 1
+				_tee_wait=$((_tee_wait + 1))
+			done
+			kill -0 "$tee_pid" 2>/dev/null || wait "$tee_pid" 2>/dev/null
 			rm -f "$FIFO"
 			return "$rc"
 		fi

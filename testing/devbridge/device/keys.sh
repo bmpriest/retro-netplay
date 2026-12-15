@@ -41,6 +41,13 @@ fi
 # walk the device through NextUI or toggle DevBridge's own settings. On spruce
 # both spruce's menu and DevBridge's are PyUI (mainui.py).
 in_menu() {
+	# Android: its launcher stays up behind the game. Ask which is in front.
+	if [ -x /data/local/tmp/devbridge/bin/protocol ]; then
+		case $(/data/local/tmp/devbridge/bin/protocol status) in
+		*foreground=game*) return 1 ;;
+		*) return 0 ;;
+		esac
+	fi
 	# A game in front means keys go to the game, even where the menu
 	# process stays resident during play: spruce on the A30 keeps PyUI's
 	# MainUI (mainui.py) alive under the game, so its command line alone
@@ -114,7 +121,7 @@ for step in "$@"; do
 	# turn a 0.3 s hold into a menu auto-repeat.
 	case $buttons in *+*) ;; *)
 		"$IN" tap "$buttons" "$(awk -v s="$hold" -v e="$event_ms" \
-			'BEGIN { ms = s * 1000 - e; printf "%d", ms < 20 ? 20 : ms }')" >/dev/null || exit 1
+			'BEGIN { ms = s * 1000 - e; if (ms < 20) ms = 20; printf "%d", ms }')" >/dev/null || exit 1
 		sleep "$gap"
 		continue ;;
 	esac

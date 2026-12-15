@@ -1,4 +1,7 @@
 #!/bin/sh
+# Android has no NextUI prompts or per-card ROM paths to prepare.
+[ -x /data/local/tmp/devbridge/bin/protocol ] && exit 0
+
 #
 # Keep the two test devices in step, run on one device at a time.
 #

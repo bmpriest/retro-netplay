@@ -837,10 +837,12 @@ int NC_ctlMain(int argc, char* argv[]) {
 		join_protocol_override = -1;
 		join_peer_protocol = !strcmp(argv[2], "retroarch") ? NS_PROTO_RETROARCH : NS_PROTO_LINKPLAY;
 		const char* ip = arg;
+		char host[NS_IP_LEN];
 		if (argc >= 5 && argv[3][0]) {
 			const char* psk = argv[4][0] ? argv[4] : NS_ADHOC_PSK;
 			if (!NS_hotspotJoin(argv[3], psk, status, sizeof(status))) return ctl_result(false);
-			ip = NS_HOTSPOT_HOST_IP;
+			NS_hotspotHost(argv[3], host, sizeof(host));
+			ip = host;
 		}
 		NC_arm(NS_ROLE_CLIENT, ip);
 		return ctl_result(NS_isArmed());
@@ -1051,7 +1053,9 @@ int NC_ctlMain(int argc, char* argv[]) {
 			const char* psk  = peer.psk[0]  ? peer.psk  : NS_ADHOC_PSK;
 			if (!NS_hotspotJoin(ssid, psk, status, sizeof(status)))
 				return ctl_result(false);
-			NC_arm(NS_ROLE_CLIENT, NS_HOTSPOT_HOST_IP);
+			char host[NS_IP_LEN];
+			NS_hotspotHost(ssid, host, sizeof(host));
+			NC_arm(NS_ROLE_CLIENT, host);
 		} else {
 			NC_arm(NS_ROLE_CLIENT, peer.ip);
 		}

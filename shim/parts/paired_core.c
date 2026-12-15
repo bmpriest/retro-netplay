@@ -141,7 +141,7 @@ static bool prepare_shadow_core(void) {
 	const char* source = getenv(SHIM_ENV_REAL_CORE);
 	if (!source || !source[0]) return false;
 	snprintf(shadow_core_path, sizeof(shadow_core_path),
-	         "/tmp/netplay-gambatte-shadow-%ld.so", (long)getpid());
+	         "%s/netplay-gambatte-shadow-%ld.so", np_tmp_dir(), (long)getpid());
 	if (!copy_core_file(source, shadow_core_path)) {
 		snprintf(dual_error, sizeof(dual_error), "Could not stage second Gambatte instance.");
 		return false;

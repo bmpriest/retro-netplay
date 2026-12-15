@@ -2428,10 +2428,12 @@ static void join_peer(SDL_Surface* s, int i) {
 			screen = SCREEN_MENU;
 			return;
 		}
-		// The host's address on its own network is fixed, so we
-		// already know the peer even though its old one is gone.
+		// The host routes its own network, so it is the gateway we
+		// were just given - fixed for a handheld, not for an Android host.
+		char host[NS_IP_LEN];
+		NS_hotspotHost(ssid, host, sizeof(host));
 		join_peer_protocol = pr->protocol;
-		do_arm(NS_ROLE_CLIENT, NS_HOTSPOT_HOST_IP);
+		do_arm(NS_ROLE_CLIENT, host);
 	} else {
 		join_peer_protocol = pr->protocol;
 		do_arm(NS_ROLE_CLIENT, pr->ip);

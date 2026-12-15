@@ -9,6 +9,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <time.h>
+#include <sys/mman.h>
 
 #include "libretro.h"
 #ifdef FAKE_DUAL
@@ -479,6 +480,22 @@ void retro_run(void) {
 		printf("core:persistent sram=%u rtc=%u\n", save_ram[0], rtc_ram[0]);
 
 	static const int16_t frame[240 * 160];
+	if (getenv("FAKE_CORE_SECOND_CONSOLE")) {
+		/* As a paired core shows its second console: both side by side in one
+		 * buffer, which ends against an unmapped page, so a frontend or shim
+		 * reading a row past this console's last pixel crashes here too. */
+		static char* consoles;
+		const size_t pitch = 2 * 240 * sizeof(int16_t), size = pitch * 160;
+		const size_t page = (size_t)sysconf(_SC_PAGESIZE);
+		const size_t span = (size + page - 1) / page * page;
+		if (!consoles) {
+			char* map = mmap(NULL, span + page, PROT_READ | PROT_WRITE,
+			                 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+			mprotect(map + span, page, PROT_NONE);
+			consoles = map + span - size;
+		}
+		cb_video_refresh(consoles + 240 * sizeof(int16_t), 240, 160, pitch);
+	} else
 	cb_video_refresh(frame, 240, 160, 240 * sizeof(int16_t));
 
 	static const int16_t audio[64];
