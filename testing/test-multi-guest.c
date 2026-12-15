@@ -239,6 +239,12 @@ int main(void) {
 	CHECK(guest_sync(2, "10.0.0.3") == 1 && host_guest_count == 1,
 	      "a third player is turned away and told why (an older Netplay in the session)");
 
+	printf("== hosting again in the same process (Android runs the broker on a thread)\n");
+	CHECK(NS_compatServeStart(), "the next session's listener opens");
+	CHECK(host_guest_count == 0 && session_players == 2, "it starts with nobody joined (%d guests, %d players)",
+	      host_guest_count, session_players);
+	NS_compatServeStop();
+
 	snprintf(cmd, sizeof(cmd), "rm -rf %s", root);
 	system(cmd);
 	printf(failures ? "FAILED (%d)\n" : "ok\n", failures);

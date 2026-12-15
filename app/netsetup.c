@@ -2922,6 +2922,10 @@ bool NS_compatServeStart(void) {
 		return false;
 	}
 	core_listen_fd = fd;
+	/* A new session has no guests yet. A handheld's broker is a new process
+	 * each time; Android's is a thread, and would keep the last session's. */
+	host_guest_count = 0;
+	session_players = 2;
 	ns_log("core compatibility negotiation listening on %d\n", NS_CORE_PORT);
 	return true;
 }

@@ -38,6 +38,10 @@ static bool write_pid(const char* path) {
 	return ok;
 }
 
+/* What broker.status holds; cleared as each session's broker starts, which on
+ * Android is in the same process as the last one's. */
+static char last_status[1024];
+
 static void publish_status(const char* status_path, const NS_SessionInfo* session) {
 	NS_Client clients[NS_MAX_CLIENTS];
 	/* Only ad-hoc sessions run hostapd; skip pidof/iw subprocesses on LAN/internet/cable. */
@@ -66,7 +70,6 @@ static void publish_status(const char* status_path, const NS_SessionInfo* sessio
 		if (n < 0) break;
 		pos += n;
 	}
-	static char last_status[1024];
 	if (!strcmp(buf, last_status)) return;
 	snprintf(last_status, sizeof(last_status), "%s", buf);
 
@@ -255,6 +258,7 @@ int main(int argc, char* argv[]) {
 	}
 
 	NS_inviteListen();
+	last_status[0] = '\0';
 	int status_tick = 0;
 	while (!stopping) {
 		if (!NS_isArmed()) break;
