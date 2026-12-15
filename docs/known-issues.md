@@ -134,6 +134,17 @@ Bugs and limits found and not yet fixed. What is planned is in [upcoming.md](upc
 - **TGB Dual** loads any state of the right size without checking it, and
   replays differ outside the game's memory. It is ranked below Gambatte.
 
+## muOS and Android (unreleased)
+
+Gaps and bugs found 2026-12-15 are in
+[analysis/fw-parity.md](analysis/fw-parity.md), by number. The ones that make a
+session wrong rather than incomplete:
+
+- **Android plays a system agreed offline** and desyncs (A1).
+- **An Android host's end does not reach its guests** (A2).
+- **An Android host that hosts again can keep a stale broker** (A3).
+- **`make app-muos` fails for tg5040** (M2).
+
 ## Platforms
 
 - tg5050 and my355 build but have never run on hardware.
