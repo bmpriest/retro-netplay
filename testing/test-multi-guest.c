@@ -4,6 +4,7 @@
  * forked process with its own state and pak folders, talking to the host's
  * real NS_compatServeFd over a socket pair, as joining does. */
 #include <assert.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/wait.h>
 #include "../app/netsetup.h"
