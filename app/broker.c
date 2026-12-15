@@ -215,9 +215,13 @@ int main(int argc, char* argv[]) {
 		return 1;
 	}
 
+#ifndef NETPLAY_ANDROID
+	/* On Android this runs on a thread of the front end's process, whose
+	 * signals are not ours: the loop ends when the session file goes. */
 	signal(SIGINT, stop_signal);
 	signal(SIGTERM, stop_signal);
 	signal(SIGHUP, stop_signal);
+#endif
 
 	NS_SessionInfo session;
 	if (!NS_sessionInfo(&session) || session.role != NS_ROLE_HOST) {

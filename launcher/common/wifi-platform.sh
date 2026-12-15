@@ -295,6 +295,14 @@ np_ip() {
 		sed -n 's/.*inet \([0-9.]*\).*/\1/p' | head -1
 }
 
+# The default gateway on the Wi-Fi interface. On an ad hoc network that is the
+# host: it routes and leases addresses there, whether a handheld (10.0.0.1),
+# an Android Wi-Fi Direct group (192.168.49.1) or an Android hotspot (random).
+np_gateway() {
+	ip -4 route show dev "$NP_WIFI_IF" 2>/dev/null |
+		sed -n 's/^default via \([0-9.]*\).*/\1/p' | head -1
+}
+
 ###########################################################################
 # DHCP
 #
@@ -872,6 +880,7 @@ wifi-platform.sh)
 	assoc-ssid)     np_assoc_ssid ;;
 	has-ip)         np_has_ip ;;
 	ip)             np_ip ;;
+	gateway)        np_gateway ;;
 	ctrl-dir)       np_ctrl_dir ;;
 	supplicant-reconfigure) np_supplicant_reconfigure ;;
 	dhcp-kind)      np_dhcp_kind ;;
