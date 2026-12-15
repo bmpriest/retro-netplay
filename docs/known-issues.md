@@ -134,6 +134,16 @@ Bugs and limits found and not yet fixed. What is planned is in [upcoming.md](upc
 - **TGB Dual** loads any state of the right size without checking it, and
   replays differ outside the game's memory. It is ranked below Gambatte.
 
+## Tests
+
+- **`shim/test/romscan.sh` fails by directory order** (4 checks, on v1.3.1 and
+  main alike, 2026-12-15): its fake digest gives every periodic fixture ROM the
+  same value, so a decoy read first passes as the match. A better digest fixes
+  three; "inflates exactly one candidate" also counts the bare decoy's read.
+- **`shim/test/session-link.sh` is flaky** ("guests already in the session
+  sync again as players arrive"): seen on main and fw/expansion with identical
+  sources, 2026-12-15.
+
 ## muOS and Android (unreleased)
 
 Gaps and bugs found 2026-12-15 are in
