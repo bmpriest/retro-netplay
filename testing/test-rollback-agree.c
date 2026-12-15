@@ -42,6 +42,18 @@ static void sent_block(char* out, size_t len) {
 	close(pair[1]);
 }
 
+/* The session's pcsx_exact_clock= value, -1 if absent; fails on a second line. */
+static int session_exact_clock(const char* path) {
+	FILE* f = fopen(path, "r");
+	assert(f);
+	char line[256];
+	int v = -1, n;
+	while (fgets(line, sizeof(line), f))
+		if (sscanf(line, "pcsx_exact_clock=%d", &n) == 1) { assert(v < 0); v = n; }
+	fclose(f);
+	return v;
+}
+
 int main(void) {
 	char dir[] = "/tmp/rollback-agree-XXXXXX";
 	assert(mkdtemp(dir));
@@ -53,12 +65,16 @@ int main(void) {
 	char want_features[40];
 	snprintf(want_features, sizeof(want_features), "netplay_features=%x\n", (unsigned)NPF_LOCAL);
 
-	struct { const char* name; bool host_on; const char* guest; int want; } host_cases[] = {
-		{ "host on, guest knows",        true,  "netplay_features=f\n", 1 },
-		{ "host off, guest knows",       false, "netplay_features=f\n", 0 },
-		{ "host on, guest v1.1.0",       true,  "gpsp_serial_supported=1\n", 0 },
-		{ "host on, guest without NPF_ROLLBACK", true, "netplay_features=1\n", 0 },
-		{ "host on, guest sent no block", true, NULL, 0 },
+	/* exact: PCSX's auto-exact clock, only with rollback and a guest whose
+	 * core knows it (NPF_PCSX_EXACT_CLOCK, 0x100). */
+	struct { const char* name; bool host_on; const char* guest; int want, exact; } host_cases[] = {
+		{ "host on, guest knows",        true,  "netplay_features=f\n", 1, 0 },
+		{ "host on, guest has the exact clock", true, "netplay_features=1ff\n", 1, 1 },
+		{ "host off, guest has the exact clock", false, "netplay_features=1ff\n", 0, 0 },
+		{ "host off, guest knows",       false, "netplay_features=f\n", 0, 0 },
+		{ "host on, guest v1.1.0",       true,  "gpsp_serial_supported=1\n", 0, 0 },
+		{ "host on, guest without NPF_ROLLBACK", true, "netplay_features=1\n", 0, 0 },
+		{ "host on, guest sent no block", true, NULL, 0, 0 },
 	};
 	for (size_t i = 0; i < sizeof(host_cases) / sizeof(host_cases[0]); i++) {
 		NS_settings()->rollback = host_cases[i].host_on;
@@ -67,21 +83,26 @@ int main(void) {
 		FILE* f = fopen(conf, "w"); fputs(armed, f); fclose(f);
 		f = fopen(live, "w"); fputs(armed, f); fclose(f);
 		assert(settle_rollback());
+		assert(settle_rollback());   /* settling again keeps one line of each */
 		assert(session_rollback(conf) == host_cases[i].want);
 		assert(session_rollback(live) == host_cases[i].want);
+		assert(session_exact_clock(conf) == host_cases[i].exact);
+		assert(session_exact_clock(live) == host_cases[i].exact);
 		char block[LINKOPTS_MAX + 1];
 		sent_block(block, sizeof(block));
 		char want[40];
 		snprintf(want, sizeof(want), "rollback_chosen=%d\n", host_cases[i].want);
 		assert(strstr(block, want_features) && strstr(block, want));
-		printf("PASS host: %s -> rollback=%d\n", host_cases[i].name, host_cases[i].want);
+		printf("PASS host: %s -> rollback=%d pcsx_exact_clock=%d\n", host_cases[i].name,
+		       host_cases[i].want, host_cases[i].exact);
 	}
 
 	/* The guest follows the host; its own setting does not count. */
-	struct { const char* name; bool guest_on; const char* host; int want; } guest_cases[] = {
-		{ "host chose on, guest setting off", false, "netplay_features=f\nrollback_chosen=1\n", 1 },
-		{ "host chose off, guest setting on", true,  "netplay_features=f\nrollback_chosen=0\n", 0 },
-		{ "host v1.1.0, guest setting on",    true,  "gpsp_serial_supported=1\n", 0 },
+	struct { const char* name; bool guest_on; const char* host; int want, exact; } guest_cases[] = {
+		{ "host chose on, guest setting off", false, "netplay_features=f\nrollback_chosen=1\n", 1, 0 },
+		{ "host chose on with the exact clock", false, "netplay_features=1ff\nrollback_chosen=1\n", 1, 1 },
+		{ "host chose off, guest setting on", true,  "netplay_features=f\nrollback_chosen=0\n", 0, 0 },
+		{ "host v1.1.0, guest setting on",    true,  "gpsp_serial_supported=1\n", 0, 0 },
 	};
 	for (size_t i = 0; i < sizeof(guest_cases) / sizeof(guest_cases[0]); i++) {
 		NS_settings()->rollback = guest_cases[i].guest_on;
@@ -96,7 +117,9 @@ int main(void) {
 		assert(settle_rollback());
 		assert(session_rollback(conf) == guest_cases[i].want);
 		assert(session_rollback(live) == guest_cases[i].want);
-		printf("PASS guest: %s -> rollback=%d\n", guest_cases[i].name, guest_cases[i].want);
+		assert(session_exact_clock(live) == guest_cases[i].exact);
+		printf("PASS guest: %s -> rollback=%d pcsx_exact_clock=%d\n", guest_cases[i].name,
+		       guest_cases[i].want, guest_cases[i].exact);
 	}
 	remove(conf);
 	remove(live);

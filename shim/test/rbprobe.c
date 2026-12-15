@@ -8,6 +8,7 @@
  * ends up - and it has to be cheap enough to do inside one 16 ms frame.
  *
  *   rbprobe <core.so> <rom> [--frames N] [--warm N] [--window W] [--every K]
+ *           [--save-every S]
  *
  * Headless, stub callbacks, like statecheck. Core options come from
  * $STATECHECK_VARS ("key=value;..."), the system folder from $SYSDIR.
@@ -38,6 +39,14 @@
  * GET_AUDIO_VIDEO_ENABLE), save, load and hash in microseconds (mean/worst), and the
  * whole tick. The tick's worst case here is twice a real one: the probe runs
  * the undone frames wrong and then right inside one tick.
+ *
+ * --save-every S keeps a state only every S frames (canon loads only those).
+ * A rollback then loads the last kept state at or before the first wrong
+ * frame and replays from there: up to S-1 frames more, but S-1 saves fewer
+ * per S frames. The "ticks" line splits a real frame's cost three ways - an
+ * ordinary frame, one that keeps a state, and one that rolls back (the
+ * corrected replay and the shown frame only, as a device would spend it) -
+ * and counts rollback frames longer than a whole 60 Hz frame (late).
  */
 
 #define _GNU_SOURCE
@@ -253,8 +262,14 @@ static uint32_t ram_hashes_now[4096];
 
 #define MAX_CHECKS 4096
 #define MAX_WINDOW 32
-static uint8_t* ring[MAX_WINDOW + 1];
+#define MAX_SAVE_EVERY 8
+#define RING (MAX_WINDOW + MAX_SAVE_EVERY + 1)
+static uint8_t* ring[RING];
+static unsigned ring_n;           /* slots in use: window + save_every + 1 */
+static unsigned save_every = 1;
 static Stat st_run, st_replay, st_save, st_load, st_hash, st_tick;
+static Stat st_tick_plain, st_tick_kept, st_tick_rb;
+static unsigned rb_late, rb_count, rb_replayed;
 
 static void run_frame(unsigned frame, uint32_t p2_xor, bool replay) {
 	pad[0] = input_for(frame, 0);
@@ -267,7 +282,8 @@ static void run_frame(unsigned frame, uint32_t p2_xor, bool replay) {
 }
 
 static bool save_frame(unsigned frame, unsigned window) {
-	uint8_t* slot = ring[frame % (window + 1)];
+	(void)window;
+	uint8_t* slot = ring[frame % ring_n];
 	uint64_t t = now_us();
 	bool ok = core_ser(slot, state_size);
 	stat_add(&st_save, now_us() - t);
@@ -275,8 +291,9 @@ static bool save_frame(unsigned frame, unsigned window) {
 }
 
 static bool load_frame(unsigned frame, unsigned window) {
+	(void)window;
 	uint64_t t = now_us();
-	bool ok = core_unser(ring[frame % (window + 1)], state_size);
+	bool ok = core_unser(ring[frame % ring_n], state_size);
 	stat_add(&st_load, now_us() - t);
 	return ok;
 }
@@ -290,6 +307,10 @@ static bool run_path(const uint8_t* start, unsigned frames, unsigned window,
 	memset(&st_run, 0, sizeof(st_run)); memset(&st_save, 0, sizeof(st_save));
 	memset(&st_load, 0, sizeof(st_load)); memset(&st_hash, 0, sizeof(st_hash));
 	memset(&st_tick, 0, sizeof(st_tick)); memset(&st_replay, 0, sizeof(st_replay));
+	memset(&st_tick_plain, 0, sizeof(Stat)); memset(&st_tick_kept, 0, sizeof(Stat));
+	memset(&st_tick_rb, 0, sizeof(Stat));
+	rb_late = rb_count = rb_replayed = 0;
+	const unsigned K = save_every;
 	if (!core_unser(start, state_size)) return false;
 	*nhashes = 0;
 	unsigned next_rb = every;
@@ -305,38 +326,65 @@ static bool run_path(const uint8_t* start, unsigned frames, unsigned window,
 		 * to model that the wrong run happens now: go back, run them wrong,
 		 * go back again, run them right. Both passes save as they go, as the
 		 * real loop does. */
+		uint64_t rb_start = 0;
 		if (depth && depth <= f) {
 			unsigned from = f - depth;
-			if (!load_frame(from, window)) return false;
-			for (unsigned r = from; r < f; r++) {
-				if (r != from && !save_frame(r, window)) return false;
-				if (canon && r != from && !load_frame(r, window)) return false;
-				run_frame(r, 1u << RETRO_DEVICE_ID_JOYPAD_B | 1u << RETRO_DEVICE_ID_JOYPAD_LEFT, true);
+			/* The last kept state at or before the first wrong frame. */
+			unsigned base = from - from % K;
+			if (!load_frame(base, window)) return false;
+			for (unsigned r = base; r < f; r++) {
+				if (r != base && r % K == 0) {
+					if (!save_frame(r, window)) return false;
+					if (canon && !load_frame(r, window)) return false;
+				}
+				run_frame(r, r >= from ? (1u << RETRO_DEVICE_ID_JOYPAD_B | 1u << RETRO_DEVICE_ID_JOYPAD_LEFT) : 0, true);
 			}
-			if (!load_frame(from, window)) return false;
-			for (unsigned r = from; r < f; r++) {
-				if (r != from && !save_frame(r, window)) return false;
-				if (canon && r != from && !load_frame(r, window)) return false;
+			rb_start = now_us();
+			if (!load_frame(base, window)) return false;
+			for (unsigned r = base; r < f; r++) {
+				if (r != base && r % K == 0) {
+					if (!save_frame(r, window)) return false;
+					if (canon && !load_frame(r, window)) return false;
+				}
 				run_frame(r, 0, true);
 			}
+			rb_count++;
+			rb_replayed += f - base;
 		}
-		if (!save_frame(f, window)) return false;
+		const bool kept = f % K == 0;
+		if (kept && !save_frame(f, window)) return false;
 		if (f % check == 0 && *nhashes < MAX_CHECKS) {
 			uint64_t t = now_us();
-			hashes[*nhashes] = fnv(ring[f % (window + 1)], state_size);
+			hashes[*nhashes] = fnv(ring[f % ring_n], state_size);
 			ram_hashes_now[*nhashes] = ram_hash();
 			stat_add(&st_hash, now_us() - t);
 			if (first_bad && *nhashes == bad_at) {
 				*first_bad = malloc(state_size);
-				if (*first_bad) memcpy(*first_bad, ring[f % (window + 1)], state_size);
+				if (*first_bad) memcpy(*first_bad, ring[f % ring_n], state_size);
 			}
 			(*nhashes)++;
 		}
-		if (canon && !load_frame(f, window)) return false;
+		if (canon && kept && !load_frame(f, window)) return false;
 		run_frame(f, 0, false);
-		stat_add(&st_tick, now_us() - tick);
+		uint64_t end = now_us();
+		stat_add(&st_tick, end - tick);
+		if (rb_start) {
+			stat_add(&st_tick_rb, end - rb_start);
+			if (end - rb_start > 16667) rb_late++;
+		}
+		else stat_add(kept ? &st_tick_kept : &st_tick_plain, end - tick);
 	}
 	return true;
+}
+
+static void print_ticks(const char* name) {
+	printf("%-7s: ticks: ordinary %5u/%-6u keeps a state %5u/%-6u rolls back %5u/%-6u us; "
+	       "%u rollbacks, %.1f frames replayed each, %u late (%.0f%%)\n",
+	       name, stat_mean(&st_tick_plain), (unsigned)st_tick_plain.max,
+	       stat_mean(&st_tick_kept), (unsigned)st_tick_kept.max,
+	       stat_mean(&st_tick_rb), (unsigned)st_tick_rb.max,
+	       rb_count, rb_count ? (double)rb_replayed / rb_count : 0.0,
+	       rb_late, rb_count ? 100.0 * rb_late / rb_count : 0.0);
 }
 
 static void print_timing(const char* name) {
@@ -351,7 +399,7 @@ static void print_timing(const char* name) {
 int main(int argc, char** argv) {
 	if (argc < 3) {
 		fprintf(stderr, "usage: %s <core.so> <rom> [--frames N] [--warm N] [--window W] "
-		                "[--every K] [--check N] [--ra-context] [--avskip] [--dual] [--dump prefix]\n", argv[0]);
+		                "[--every K] [--check N] [--save-every S] [--ra-context|--same-instance] [--avskip] [--dual] [--dump prefix]\n", argv[0]);
 		return 2;
 	}
 	unsigned frames = 1800, warm = 600, window = 8, every = 7, check = 60;
@@ -362,8 +410,10 @@ int main(int argc, char** argv) {
 		else if (!strcmp(argv[i], "--window") && i + 1 < argc) window = (unsigned)atoi(argv[++i]);
 		else if (!strcmp(argv[i], "--every") && i + 1 < argc) every = (unsigned)atoi(argv[++i]);
 		else if (!strcmp(argv[i], "--check") && i + 1 < argc) check = (unsigned)atoi(argv[++i]);
+		else if (!strcmp(argv[i], "--save-every") && i + 1 < argc) save_every = (unsigned)atoi(argv[++i]);
 		else if (!strcmp(argv[i], "--dump") && i + 1 < argc) dump = argv[++i];
 		else if (!strcmp(argv[i], "--ra-context")) savestate_context = RETRO_SAVESTATE_CONTEXT_ROLLBACK_NETPLAY;
+		else if (!strcmp(argv[i], "--same-instance")) savestate_context = RETRO_SAVESTATE_CONTEXT_RUNAHEAD_SAME_INSTANCE;
 		else if (!strcmp(argv[i], "--avskip")) av_skip = 1;
 		else if (!strcmp(argv[i], "--dual")) dual_mode = 1;
 		else if (!strcmp(argv[i], "--no-y")) no_y = 1;
@@ -373,6 +423,11 @@ int main(int argc, char** argv) {
 	if (window > MAX_WINDOW) window = MAX_WINDOW;
 	if (every <= window) every = window + 1;
 	if (!check) check = 60;
+	if (save_every < 1) save_every = 1;
+	if (save_every > MAX_SAVE_EVERY) save_every = MAX_SAVE_EVERY;
+	/* A checked frame has to be a kept one. */
+	if (check % save_every) check += save_every - check % save_every;
+	ring_n = window + save_every + 1;
 	snprintf(sysdir, sizeof(sysdir), "%s", getenv("SYSDIR") ? getenv("SYSDIR") : "/tmp");
 
 	handle = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
@@ -461,11 +516,11 @@ int main(int argc, char** argv) {
 			printf(" %#x=%zu", mids[i], core_mem_size(mids[i]));
 		printf("\n");
 	}
-	printf("state  : %zu bytes; %u frames after %u warm-up, window %u, a rollback every %u, check every %u\n",
-	       state_size, frames, warm, window, every, check);
+	printf("state  : %zu bytes; %u frames after %u warm-up, window %u, a rollback every %u, check every %u, a state kept every %u\n",
+	       state_size, frames, warm, window, every, check, save_every);
 	if (!state_size) return 1;
 
-	for (unsigned i = 0; i <= window; i++) {
+	for (unsigned i = 0; i < ring_n; i++) {
 		if (posix_memalign((void**)&ring[i], 16, state_size)) return 1;
 		memset(ring[i], 0, state_size);
 	}
@@ -484,6 +539,7 @@ int main(int argc, char** argv) {
 			return 1;
 		}
 		print_timing(names[p]);
+		print_ticks(names[p]);
 		memcpy(ram[p], ram_hashes_now, sizeof(ram[p]));
 	}
 

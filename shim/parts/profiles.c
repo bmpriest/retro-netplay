@@ -31,6 +31,13 @@ static int core_is_mgba(void) {
 	return info.library_name && contains_ci(info.library_name, "mgba");
 }
 
+static int core_is_pcsx(void) {
+	struct retro_system_info info;
+	memset(&info, 0, sizeof(info));
+	core.get_system_info(&info);
+	return info.library_name && contains_ci(info.library_name, "pcsx");
+}
+
 static int core_is_fceumm(void) {
 	struct retro_system_info info;
 	memset(&info, 0, sizeof(info));

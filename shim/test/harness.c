@@ -252,7 +252,11 @@ int main(int argc, char** argv) {
 	game.size = fake_rom_id ? strlen(fake_rom_id) : sizeof(fake_rom) - 1;
 	void* rom_buf = NULL;
 	const char* rom_path = getenv("HARNESS_ROM");
-	if (rom_path) {
+	if (rom_path && getenv("HARNESS_ROM_PATH_ONLY")) {
+		/* A disc image too large to hold in memory, for a core that loads
+		 * by path (need_fullpath): PCSX-ReARMed and a CHD. */
+		game.path = rom_path; game.data = NULL; game.size = 0;
+	} else if (rom_path) {
 		FILE* rf = fopen(rom_path, "rb");
 		if (rf) {
 			fseek(rf, 0, SEEK_END); long n = ftell(rf); fseek(rf, 0, SEEK_SET);

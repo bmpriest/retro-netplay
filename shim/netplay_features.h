@@ -69,10 +69,19 @@ enum {
 	 * on the adapter while another player's game cannot use it reopens on
 	 * the Link Cable. A legacy build ignores the message; not sent to it. */
 	NPF_GBA_CART        = 1u << 7,
+	/* next release */
+	/* This build's PCSX-ReARMed knows pcsx_rearmed_psxclock=auto-exact
+	 * (cores/patches/rollback/pcsx-rearmed-002): the CPU at 50% unless the
+	 * game's database entry times it otherwise, so a loaded state runs on
+	 * exactly under the recompiler. A rollback host sets it only for a
+	 * guest with the bit; an older core reads the value as Auto (57%), and
+	 * the two would run apart. */
+	NPF_PCSX_EXACT_CLOCK = 1u << 8,
 };
 
 /* Everything this build has. */
 #define NPF_LOCAL (NPF_DELAY_SWITCH | NPF_UDP_REDUNDANCY8 | NPF_RTT_DATAGRAM | NPF_ROLLBACK | \
-                   NPF_ANALOG | NPF_BIG_PACKETS | NPF_MULTIPEER | NPF_GBA_CART)
+                   NPF_ANALOG | NPF_BIG_PACKETS | NPF_MULTIPEER | NPF_GBA_CART | \
+                   NPF_PCSX_EXACT_CLOCK)
 
 #endif

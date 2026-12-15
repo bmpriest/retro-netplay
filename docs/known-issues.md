@@ -119,6 +119,18 @@ Bugs and limits found and not yet fixed. What is planned is in [upcoming.md](upc
   one desync at frame 300 that the resync fixes; not offered until that is
   understood.
 - **DS on the A30 and Mini family** is untested.
+- **PlayStation loads before the next release were not exact**: PCSX-ReARMed
+  rounded the timers on load, reset the interpreter's part-cycle, the SPU's
+  dead-voice/loop/keyon flags and CD-capture clear count, a GPU register
+  and the CD FIFO size. `cores/patches/rollback/pcsx-rearmed-001` fixes them
+  in Netplay's PCSX build (spruce's 32-bit PCSX keeps them). The recompiler
+  also rounds cycles per compiled block, and a load changes where blocks
+  start (Spider-Man, Tony Hawk drift a cycle); rollback sessions between
+  builds with `NPF_PCSX_EXACT_CLOCK` run `psxclock=auto-exact` (50%, which
+  rounds the same everywhere), except the 14 games the core's database
+  times itself, which keep their clock and can still drift. Verified on a
+  spruce Brick, 13 games. PS is not offered rollback yet (state size and
+  save time), so no session reaches this (2026-12-14).
 - **Gambatte Dual's state round trip** (found 2026-12-04 by
   `cores/tests/dualstate.c` on a Brick): a load followed by a save already
   differs (byte 417 of Tetris's state), and 90 frames replayed from a loaded
@@ -134,6 +146,13 @@ Bugs and limits found and not yet fixed. What is planned is in [upcoming.md](upc
 
 - tg5050 and my355 build but have never run on hardware.
 - H700 is about a dozen devices; only the RG35XXH has been tested.
+- **The shim leaves CPU scaling pinned after a session where every CPU shares
+  one policy** (spruce Bricks: `cpu0..3/cpufreq` are one policy):
+  `cpu_pin_performance` saves each alias's governor and minimum, so cpu1-3
+  record the values it has just written, and `cpu_restore` writes them back
+  after cpu0's. The device stays on `performance` with the minimum at the
+  maximum (spruce Brick, 2026-12-14). Closing it: dedupe aliases by the
+  resolved policy, or restore in reverse order.
 
 ## Test rig
 

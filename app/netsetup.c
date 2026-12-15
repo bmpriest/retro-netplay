@@ -2146,8 +2146,12 @@ static bool write_rollback_file(const char* path) {
 	if (!out) { fclose(in); return false; }
 	char line[700];
 	while (fgets(line, sizeof(line), in))
-		if (strncmp(line, "rollback=", 9)) fputs(line, out);
+		if (strncmp(line, "rollback=", 9) && strncmp(line, "pcsx_exact_clock=", 17)) fputs(line, out);
 	fprintf(out, "rollback=%d\n", rollback_chosen ? 1 : 0);
+	/* PlayStation rollback runs the CPU at a clock whose cycle rounding a
+	 * load cannot change (NPF_PCSX_EXACT_CLOCK); both cores must know it. */
+	fprintf(out, "pcsx_exact_clock=%d\n",
+	        rollback_chosen && (peer_features() & NPF_PCSX_EXACT_CLOCK) ? 1 : 0);
 	fclose(in);
 	if (fclose(out) != 0 || rename(tmp, path) != 0) {
 		remove(tmp);

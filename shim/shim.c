@@ -312,6 +312,9 @@ static void present_paused_frame(unsigned frame_counter, const char* msg);
 static void present_paused_audio(void);
 static int ra_mode;
 static int ra_special_state;
+/* What GET_SAVESTATE_CONTEXT answers while the shim itself saves; -1 leaves it
+ * to the frontend. */
+static int shim_state_context = -1;
 static int ra_suppress_av;
 static int ra_reset_pending;
 static uint32_t ra_content_crc;
@@ -402,6 +405,7 @@ static int delay_held;
 #define RB_RESYNC_CPU   0x20000000u
 #define RB_CPU_LEAVES_FINAL 2     /* leaves for no time to replay before they are final */
 static int rb_requested;      /* session asked for it */
+static int pcsx_exact_clock;  /* session: PCSX at psxclock auto-exact (NPF_PCSX_EXACT_CLOCK) */
 static int rb_offer;          /* this device can do it for this core */
 static int rb_agreed;         /* and so can the peer, the same way */
 static int rb_active;         /* the current timeline is running it */
@@ -410,6 +414,7 @@ static int rb_final;          /* ...and it will not be: a mismatch, a failed sav
 static int rb_peer_reenter;   /* the peer offered RB_MODE_REENTER */
 static int rb_canon;          /* every frame loads the state it just saved */
 static int rb_canon_forced = -1;
+static int rb_limits_off;     /* test: NETPLAY_ROLLBACK_LIMITS=0 lifts the state size and save time gates */
 static int rb_delay = 2;      /* our proposal; both adopt the higher */
 static int rb_delay_floor = 2;  /* the session's rollback_delay */
 static int rb_delay_agreed;

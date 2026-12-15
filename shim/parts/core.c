@@ -176,6 +176,17 @@ static void ensure_loaded(void) {
 				shim_log("fceumm sound quality Low for the session (was %s)\n", q ? q : "not known yet");
 			}
 		}
+		/* PlayStation rollback: PCSX's recompiler rounds cycles per compiled
+		 * block, and a load changes where blocks start, so at the default
+		 * clock (57%) a rolled-back device can drift a cycle from one that
+		 * did not (Spider-Man, Tony Hawk). auto-exact runs 50%, which rounds
+		 * the same everywhere, and keeps a game's own database clock.
+		 * Host-decided, so the guest follows. The app sets the session key
+		 * only when both cores know the value (NPF_PCSX_EXACT_CLOCK). */
+		if (netplay_mode && !ra_mode && rb_requested && pcsx_exact_clock && core_is_pcsx()) {
+			set_option_override("pcsx_rearmed_psxclock", "auto-exact");
+			shim_log("PCSX clock auto-exact for rollback (50%%, or the game's own)\n");
+		}
 		/* NETPLAY_DUAL_DISABLE is set by the launcher when a previous process of
 		 * this game demoted itself: the paired core is not even staged, so this
 		 * is belt and braces against relaunching into the same negotiation. */
@@ -423,6 +434,10 @@ static bool shim_environment_answer(unsigned cmd, void* data) {
 		return true;
 	}
 
+	if (cmd == RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT && shim_state_context >= 0) {
+		if (data) *(int*)data = shim_state_context;
+		return true;
+	}
 	if (ra_special_state) {
 		if (cmd == RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT) {
 			if (data) *(int*)data = RETRO_SAVESTATE_CONTEXT_ROLLBACK_NETPLAY;

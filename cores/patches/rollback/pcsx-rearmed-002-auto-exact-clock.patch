@@ -1,0 +1,95 @@
+diff --git a/frontend/libretro.c b/frontend/libretro.c
+index 407253e..81b291c 100644
+--- a/frontend/libretro.c
++++ b/frontend/libretro.c
+@@ -2376,7 +2376,10 @@ static void update_variables(bool in_flight)
+    if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+    {
+       int psxclock = atoi(var.value);
+-      if (strcmp(var.value, "auto") == 0 || psxclock == 0)
++      Config.cycle_auto_exact = strcmp(var.value, "auto-exact") == 0;
++      if (Config.cycle_auto_exact)
++         Config.cycle_multiplier = CYCLE_MULT_EXACT;
++      else if (strcmp(var.value, "auto") == 0 || psxclock == 0)
+          Config.cycle_multiplier = CYCLE_MULT_DEFAULT;
+       else
+          Config.cycle_multiplier = 10000 / psxclock;
+diff --git a/libpcsxcore/lightrec/plugin.c b/libpcsxcore/lightrec/plugin.c
+index f05012d..a15ea5d 100644
+--- a/libpcsxcore/lightrec/plugin.c
++++ b/libpcsxcore/lightrec/plugin.c
+@@ -715,8 +715,7 @@ static void lightrec_plugin_notify(enum R3000Anote note, void *data)
+ static void lightrec_plugin_apply_config()
+ {
+ 	static u32 cycles_per_op_old;
+-	u32 cycle_mult = Config.cycle_multiplier_override && Config.cycle_multiplier == CYCLE_MULT_DEFAULT
+-		? Config.cycle_multiplier_override : Config.cycle_multiplier;
++	u32 cycle_mult = psxCycleMultiplier();
+ 	u32 cycles_per_op = cycle_mult * 1024 / 100;
+ 	assert(cycles_per_op);
+ 
+diff --git a/libpcsxcore/new_dynarec/new_dynarec.c b/libpcsxcore/new_dynarec/new_dynarec.c
+index 19df23a..de9fc35 100644
+--- a/libpcsxcore/new_dynarec/new_dynarec.c
++++ b/libpcsxcore/new_dynarec/new_dynarec.c
+@@ -6336,8 +6336,7 @@ static noinline void new_dynarec_test(void)
+ 
+ static int get_cycle_multiplier(void)
+ {
+-  return Config.cycle_multiplier_override && Config.cycle_multiplier == CYCLE_MULT_DEFAULT
+-     ? Config.cycle_multiplier_override : Config.cycle_multiplier;
++  return psxCycleMultiplier();
+ }
+ 
+ // clear the state completely, instead of just marking
+diff --git a/libpcsxcore/psxcommon.h b/libpcsxcore/psxcommon.h
+index 53c23f1..56d081b 100644
+--- a/libpcsxcore/psxcommon.h
++++ b/libpcsxcore/psxcommon.h
+@@ -115,6 +115,10 @@ void __Log(char *fmt, ...);
+ // lots of timing depends on this and makes or breaks compatibility,
+ // don't change unless you're going to retest hundreds of games
+ #define CYCLE_MULT_DEFAULT 175
++// 'auto-exact': a whole multiple of 100, which the recompiler's per-block
++// rounding adds up the same wherever a block starts (so a loaded state
++// runs on exactly); games the database times specially keep their value
++#define CYCLE_MULT_EXACT 200
+ 
+ typedef struct {
+ 	char Gpu[MAXPATHLEN];
+@@ -154,10 +158,21 @@ typedef struct {
+ 		boolean fractional_Framerate;
+ 		boolean f1;
+ 	} hacks;
++	boolean cycle_auto_exact; // psxclock 'auto-exact'
+ } PcsxConfig;
+ 
+ extern PcsxConfig Config;
+ 
++// the multiplier the CPU runs at: the game's database value, if any, when the
++// clock is automatic; else the configured one
++static inline int psxCycleMultiplier(void)
++{
++	if (Config.cycle_multiplier_override
++	    && (Config.cycle_multiplier == CYCLE_MULT_DEFAULT || Config.cycle_auto_exact))
++		return Config.cycle_multiplier_override;
++	return Config.cycle_multiplier;
++}
++
+ struct PcsxSaveFuncs {
+ 	void *(*open)(const char *name, const char *mode);
+ 	int   (*read)(void *file, void *buf, u32 len);
+diff --git a/libpcsxcore/psxinterpreter.c b/libpcsxcore/psxinterpreter.c
+index 68d7932..7736cb6 100644
+--- a/libpcsxcore/psxinterpreter.c
++++ b/libpcsxcore/psxinterpreter.c
+@@ -1353,8 +1353,7 @@ void intApplyConfig() {
+ 	else
+ 		fetch = fetchICache;
+ 
+-	cycle_mult = Config.cycle_multiplier_override && Config.cycle_multiplier == CYCLE_MULT_DEFAULT
+-		? Config.cycle_multiplier_override : Config.cycle_multiplier;
++	cycle_mult = psxCycleMultiplier();
+ 	psxRegs.subCycleStep = 0x10000 * cycle_mult / 100;
+ }
+ 

@@ -121,8 +121,15 @@ static void rb_free(void) {
 static size_t rb_core_size(void) {
 	return rb_dual ? (core.dual_serialize_size ? core.dual_serialize_size() : 0) : core.serialize_size();
 }
-static bool rb_core_save(void* p, size_t n) {
-	return rb_dual ? core.dual_serialize(p, n) : core.serialize(p, n);
+/* local: the state never leaves this process (a ring slot that is not a
+ * checkpoint), so a core that asks may save in its own faster layout
+ * (PCSX-ReARMed with Netplay's patch). */
+static bool rb_core_save(void* p, size_t n, int local) {
+	if (rb_dual) return core.dual_serialize(p, n);
+	shim_state_context = local ? RETRO_SAVESTATE_CONTEXT_RUNAHEAD_SAME_INSTANCE : -1;
+	bool ok = core.serialize(p, n);
+	shim_state_context = -1;
+	return ok;
 }
 static bool rb_core_load(const void* p, size_t n) {
 	return rb_dual ? core.dual_unserialize(p, n) : core.unserialize(p, n);
@@ -172,7 +179,7 @@ static void rb_agree(uint32_t peer_mode) {
 static bool rb_alloc(void) {
 	size_t state = rb_core_size();
 	uint32_t sram = 0, rtc = 0;
-	if (!state || state > RB_STATE_LIMIT || (!rb_dual && !persistent_memory_sizes(&sram, &rtc))) return false;
+	if (!state || (state > RB_STATE_LIMIT && !rb_limits_off) || (!rb_dual && !persistent_memory_sizes(&sram, &rtc))) return false;
 	size_t total = state + sram + rtc;
 	if (rb_slot[0] && total == rb_slot_size && state == rb_state_size) return true;
 	rb_free();
@@ -199,7 +206,9 @@ static bool rb_save(uint32_t frame) {
 	uint64_t t = rb_now_us();
 	if (frame % HASH_INTERVAL == 0) memset(slot, 0, rb_state_size);
 	rb_slot_valid[s] = 0;
-	if (!rb_core_save(slot, rb_state_size)) return false;
+	/* A checkpoint frame's slot is hashed and kept for a relaunch: the core's
+	 * standard layout. */
+	if (!rb_core_save(slot, rb_state_size, frame % HASH_INTERVAL != 0)) return false;
 	if (!rb_dual) scrub_core_state(slot, rb_state_size);
 	if (rb_sram_size) {
 		void* sram = core.get_memory_data(RETRO_MEMORY_SAVE_RAM);
@@ -315,11 +324,11 @@ static void rb_consider_offer(void) {
 		uint64_t best = UINT64_MAX;
 		for (int i = 0; i < 3; i++) {
 			uint64_t t = rb_now_us();
-			if (!rb_core_save(rb_slot[0], rb_state_size)) { why = "the core could not save"; break; }
+			if (!rb_core_save(rb_slot[0], rb_state_size, 1)) { why = "the core could not save"; break; }
 			t = rb_now_us() - t;
 			if (t < best) best = t;
 		}
-		if (!why && best > RB_SAVE_LIMIT_US) why = "a save takes too long on this device";
+		if (!why && best > RB_SAVE_LIMIT_US && !rb_limits_off) why = "a save takes too long on this device";
 		if (!why) {
 			rb_canon = rb_canon_forced >= 0 ? rb_canon_forced : rb_core_wants_canon();
 			rb_skip_video = rb_core_skips_video();
