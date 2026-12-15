@@ -4165,6 +4165,15 @@ void NS_nickname(char* out, int len) {
 		snprintf(out, len, "%s", NS_settings()->nickname);
 		return;
 	}
+#ifdef NETPLAY_ANDROID
+	/* The front end knows the model's name; the device tree names the SoC. */
+	const char* name = getenv("NETPLAY_DEVICE_NAME");
+	if (name && name[0]) {
+		snprintf(out, len, "%.31s", name);
+		NS_sanitizeNickname(out);
+		if (out[0]) return;
+	}
+#endif
 	static const struct { const char* device; const char* name; } DEVICES[] = {
 		{ "brick", "TrimUI Brick" }, { "brickpro", "TrimUI Brick Pro" },
 		{ "smartpro", "TrimUI Smart Pro" }, { "smartpros", "TrimUI Smart Pro S" },
