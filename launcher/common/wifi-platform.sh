@@ -312,9 +312,33 @@ np_ip() {
 # The default gateway on the Wi-Fi interface. On an ad hoc network that is the
 # host: it routes and leases addresses there, whether a handheld (10.0.0.1),
 # an Android Wi-Fi Direct group (192.168.49.1) or an Android hotspot (random).
+#
+# Only a gateway inside wlan0's own /24 counts: Netplay's DHCP server offers no
+# router, so a house route left behind by a shared supplicant's client would
+# otherwise be taken for the host.
 np_gateway() {
-	ip -4 route show dev "$NP_WIFI_IF" 2>/dev/null |
-		sed -n 's/^default via \([0-9.]*\).*/\1/p' | head -1
+	_gw=$(ip -4 route show dev "$NP_WIFI_IF" 2>/dev/null |
+		sed -n 's/^default via \([0-9.]*\).*/\1/p' | head -1)
+	[ -n "$_gw" ] || return 0
+	ip -4 addr show "$NP_WIFI_IF" 2>/dev/null | grep -qF "inet ${_gw%.*}." && echo "$_gw"
+	return 0
+}
+
+# Usage: np_adhoc_leased SSID OLD_IP
+# Whether wlan0's address is a lease on that ad hoc network. A firmware that
+# keeps its own supplicant keeps the old address until its client renews, and
+# dhcpcd (muOS) takes a 169.254 one when no lease comes. A host's own subnet
+# counts even when unchanged (a rejoin); an Android hotspot's is random, so
+# there only a changed address does.
+np_adhoc_leased() {
+	_ip=$(np_ip)
+	case "$_ip" in ''|169.254.*) return 1 ;; esac
+	case "$1:$_ip" in
+		DIRECT-NP-*:192.168.49.*) return 0 ;;
+		DIRECT-NP-*:*) return 1 ;;
+		netplay-*:10.0.0.*) return 0 ;;
+	esac
+	[ "$_ip" != "${2:-}" ]
 }
 
 ###########################################################################
@@ -451,7 +475,7 @@ np_spruce_cli() {
 # network, and select_network had disabled its house network, so it stayed
 # off every network (2026-12-04).
 np_spruce_adhoc_ids() {
-	np_spruce_cli list_networks | awk 'BEGIN { FS = "\t" } NR > 1 && $2 ~ /^netplay-/ { print $1 }'
+	np_spruce_cli list_networks | awk 'BEGIN { FS = "\t" } NR > 1 && $2 ~ /^(netplay|DIRECT-NP)-/ { print $1 }'
 }
 
 # np_spruce_join SSID PSK - both already checked to be [A-Za-z0-9].
@@ -948,6 +972,7 @@ wifi-platform.sh)
 	has-ip)         np_has_ip ;;
 	ip)             np_ip ;;
 	gateway)        np_gateway ;;
+	adhoc-leased)   np_adhoc_leased "${2:-}" "${3:-}" ;;
 	ctrl-dir)       np_ctrl_dir ;;
 	supplicant-reconfigure) np_supplicant_reconfigure ;;
 	dhcp-kind)      np_dhcp_kind ;;

@@ -167,7 +167,7 @@ while [ $attempt -le 5 ]; do
 		while [ $w -le 8 ]; do
 			IP=$(np_ip)
 			if [ $SPRUCE = 1 ]; then
-				[ -n "$IP" ] && [ "$IP" != "$OLD_IP" ] && break
+				np_adhoc_leased "$SSID" "$OLD_IP" && break
 				IP=
 			elif [ -n "$IP" ]; then
 				break

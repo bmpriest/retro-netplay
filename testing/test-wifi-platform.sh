@@ -372,6 +372,37 @@ called "wpa_cli -p /var/run/wpa_supplicant -i wlan0 remove_network 1" && ok "lea
 grep -q 'remove_network 0' "$ROOT/calls" && bad "leaving kept muOS's own network" || ok "leaving kept muOS's own network"
 called "wpa_cli -p /var/run/wpa_supplicant -i wlan0 reconfigure" && ok "leaving reloads muOS's network file, through muOS's socket" || bad "leaving reloads muOS's network file, through muOS's socket"
 grep -q 'save_config' "$ROOT/calls" && bad "leaving never saves into muOS's file" || ok "leaving never saves into muOS's file"
+
+echo
+echo "== Android hosts, through a shared supplicant"
+mkstub wpa_cli 'case "$*" in
+	*list_networks*) printf "network id / ssid / bssid / flags\n0\thome\tany\t[DISABLED]\n1\tDIRECT-NP-GJJG\tany\t[CURRENT]\n2\tDIRECT-TV-printer\tany\t\n";;
+	*) echo OK;;
+esac'
+: > "$ROOT/calls"
+run spruce-leave
+called "wpa_cli -p /var/run/wpa_supplicant -i wlan0 remove_network 1" && ok "leaving removes an Android host's network" || bad "leaving removes an Android host's network"
+grep -q 'remove_network 2' "$ROOT/calls" && bad "someone else's Wi-Fi Direct network stays" || ok "someone else's Wi-Fi Direct network stays"
+
+wlan() {  # wlan <address> <default gateway>
+	mkstub ip "case \"\$*\" in
+	\"-4 addr show wlan0\") [ -n \"$1\" ] && echo \"    inet $1/24 brd\";;
+	\"-4 route show dev wlan0\") [ -n \"$2\" ] && echo \"default via $2\";;
+esac"
+}
+wlan 10.0.0.23 192.168.0.1
+check "the house route left behind is not the host" "$(run gateway)" ""
+wlan 192.168.43.20 192.168.43.1
+check "an Android hotspot's gateway is the host" "$(run gateway)" "192.168.43.1"
+joined() { wlan "$1" ""; run adhoc-leased "$2" "$3" && echo yes || echo no; }
+check "no address yet" "$(joined '' netplay-45VJ 192.168.0.44)" no
+check "the house address is not a lease" "$(joined 192.168.0.44 netplay-45VJ 192.168.0.44)" no
+check "dhcpcd's link-local address is not a lease" "$(joined 169.254.7.9 netplay-45VJ 192.168.0.44)" no
+check "a handheld host's lease" "$(joined 10.0.0.20 netplay-45VJ 192.168.0.44)" yes
+check "rejoining with the same lease" "$(joined 10.0.0.20 netplay-45VJ 10.0.0.20)" yes
+check "the last handheld's lease is not a Wi-Fi Direct one" "$(joined 10.0.0.20 DIRECT-NP-GJJG 10.0.0.20)" no
+check "rejoining a Wi-Fi Direct host" "$(joined 192.168.49.20 DIRECT-NP-GJJG 192.168.49.20)" yes
+check "an Android hotspot's lease" "$(joined 192.168.43.20 netplay-45VJ 192.168.0.44)" yes
 unset NETPLAY_FIRMWARE
 
 echo

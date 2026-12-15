@@ -6123,6 +6123,15 @@ bool NS_hotspotJoin(const char* ssid, const char* psk, char* err, int errlen) {
 	wifi_client_stack_down();
 #endif
 	joined_hotspot = true;   /* set before the first failure path can return */
+#ifdef NETPLAY_SPRUCE
+	/* The address to see change; none when we are already on this network. */
+	char old_ip[NS_IP_LEN] = "";
+	struct in_addr parsed;
+	if (!wifi_associated(ssid)) {
+		wifi_plat_out(old_ip, sizeof(old_ip), "ip");
+		if (inet_pton(AF_INET, old_ip, &parsed) != 1) old_ip[0] = '\0';
+	}
+#endif
 
 	for (int attempt = 1; attempt <= NS_JOIN_ATTEMPTS; attempt++) {
 #ifdef NETPLAY_SPRUCE
@@ -6165,7 +6174,13 @@ bool NS_hotspotJoin(const char* ssid, const char* psk, char* err, int errlen) {
 					if (ns_progress)
 						ns_progress("Getting an address", attempt, NS_JOIN_ATTEMPTS);
 					sleep(1);
+#ifdef NETPLAY_SPRUCE
+					/* Not just any address: the house one would name the
+					 * house router as this session's host (NS_hotspotHost). */
+					leased = wifi_plat("adhoc-leased '%s' '%s'", ssid, old_ip) == 0;
+#else
 					leased = wifi_has_ip();
+#endif
 				}
 				if (leased) {
 					snprintf(joined_ssid, sizeof(joined_ssid), "%s", ssid);
