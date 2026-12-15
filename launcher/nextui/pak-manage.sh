@@ -392,11 +392,31 @@ base_install() {
 	mkdir -p "$SDCARD_PATH/Roms/Nintendo DS (NDS)"
 }
 
+# The overlay's launcher is NDS.pak 0.14.1's. NDS.pak 0.12.0 carries the
+# same DraStic binary, so the hash passes, but under the newer launcher it
+# comes up on a white screen: an NDS.pak that names an older version is
+# unsupported too. One without a version cannot be judged and keeps the
+# hash check alone.
+NDS_MIN_VERSION=0.14.1
+pak_version_ok() { # <pak.json>
+	[ -f "$1" ] || return 0
+	_v=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"v\{0,1\}\([0-9.]*\)".*/\1/p' "$1" | head -1)
+	[ -n "$_v" ] || return 0
+	awk -v have="$_v" -v want="$NDS_MIN_VERSION" 'BEGIN {
+		n = split(have, h, "."); m = split(want, w, ".")
+		for (i = 1; i <= (n > m ? n : m); i++) {
+			if (h[i] + 0 > w[i] + 0) exit 0
+			if (h[i] + 0 < w[i] + 0) exit 1
+		}
+		exit 0 }'
+}
+
 overlay_supported() {
 	_bin="$SDCARD_PATH/Emus/$1/$PAK.pak/drastic/drastic"
 	_want="$NETPLAY_PAK/cores/$KIND/$1/drastic.sha256"
 	[ -f "$_bin" ] && [ -f "$_want" ] || return 1
-	grep -qx "$(hash_file "$_bin")" "$_want"
+	grep -qx "$(hash_file "$_bin")" "$_want" || return 1
+	[ "$KIND" != nds ] || pak_version_ok "$SDCARD_PATH/Emus/$1/$PAK.pak/pak.json"
 }
 
 overlay_files() { (cd "$(overlay_src "$1")" && find . -type f | sed 's|^\./||'); }

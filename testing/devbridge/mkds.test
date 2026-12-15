@@ -60,7 +60,10 @@ guest:WAIT_FOR game 30000
 # No check of the empty browser: the host's room may already be listed. A
 # before the room arrives would create a rival group; DraStic's Mario Kart
 # also ignores A for a moment after the row appears.
-guest:VERIFY_WAIT {guest_refs}/{guest_ds}-mk-rooms-guest.png 20000
+# Only the first row's group-type label: an empty list differs from a listed
+# room mostly there (the whole screen scored 2-3 either way, so an empty
+# list passed at once; the label region scores ~20 empty, ~3.5 listed).
+guest:VERIFY_WAIT {guest_refs}/{guest_ds}-mk-rooms-guest.png 20000 region=0.04,0.05,0.20,0.11
 # Press A until the lobby shows (an A in the lobby does nothing for a guest):
 # an H700's DraStic, power save on, let the first A go even after the wait.
 [guest:dsp] guest:VERIFY_UNTIL {guest_refs}/dsp-mk-lobby-guest.png 40000 every=6000 :: sh {helpers}/keys.sh a:0.2:0

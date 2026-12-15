@@ -2009,8 +2009,15 @@ static void handle_tcp_frame(int idx, const NetLinkHeader* hdr, const uint8_t* b
 	}
 
 	if (hdr->cmd == CMD_CHECKPOINT_ACK && size == 12) {
+		uint32_t ack_frame = ntohl(*(const uint32_t*)buf);
 		pthread_mutex_lock(&nl.lock);
-		p->checkpoint_ack_frame = ntohl(*(const uint32_t*)buf);
+		/* Older guests ack each check frame up to 8 times. Keep the
+		 * newest unread ack: the host only promotes the latest checkpoint. */
+		if (p->checkpoint_ack_ready && ack_frame < p->checkpoint_ack_frame) {
+			pthread_mutex_unlock(&nl.lock);
+			return;
+		}
+		p->checkpoint_ack_frame = ack_frame;
 		p->checkpoint_ack_hash = ntohl(*(const uint32_t*)(buf + 4));
 		p->checkpoint_ack_matched = ntohl(*(const uint32_t*)(buf + 8)) != 0;
 		p->checkpoint_ack_ready = true;

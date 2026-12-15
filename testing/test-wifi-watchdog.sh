@@ -99,6 +99,29 @@ PATH="$BIN:$PATH" SDCARD_PATH="$ROOT" NETPLAY_WATCHDOG_INTERVAL=0 NETPLAY_WATCHD
 grep -q 'still armed after' "$STATE/watchdog.log" &&
 	ok "backstop kept watching while the session was armed" || bad "backstop did not keep watching"
 
+# A host that misses its pings while the game link to it is up is still
+# there (a busy ad hoc radio delays pings by seconds): no recovery.
+rm -f "$ROOT/associated" "$ROOT/pings" "$ROOT/host-up" "$ROOT/gameswitcher-idle"
+touch "$ROOT/adhoc"
+printf '%s\n' "$BIN/wpa_supplicant -iwlan0 -c/tmp/original.conf" > "$STATE/wifi_restore"
+printf 'role=client\npeer=10.0.0.1\nadhoc_ssid=netplay-TEST\nadhoc_psk=testpass\n' > "$STATE/session"
+cat > "$ROOT/tcp" <<'TCP'
+  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 1400000A:C350 0100000A:D903 01 00000000:00000000 00:00000000 00000000     0        0 1 1
+TCP
+PATH="$BIN:$PATH" SDCARD_PATH="$ROOT" NETPLAY_WATCHDOG_INTERVAL=0 NETPLAY_WATCHDOG_FAILS=1 \
+	NETPLAY_WATCHDOG_MAX_CHECKS=3 NETPLAY_PROC_TCP="$ROOT/tcp" "$NP/launcher/wifi-watchdog.sh" "$NP" &
+wd=$!
+sleep 2; kill "$wd" 2>/dev/null || true; wait "$wd" 2>/dev/null || true
+[ ! -e "$ROOT/associated" ] && [ -f "$STATE/session" ] &&
+	ok "a live game link keeps a guest whose pings fail" || bad "watchdog ended a session with a live game link"
+# The same link closed: recovery as before.
+sed -i 's/ 01 00000000/ 06 00000000/' "$ROOT/tcp"
+PATH="$BIN:$PATH" SDCARD_PATH="$ROOT" NETPLAY_WATCHDOG_INTERVAL=0 NETPLAY_WATCHDOG_FAILS=1 \
+	NETPLAY_WATCHDOG_MAX_CHECKS=2 NETPLAY_PROC_TCP="$ROOT/tcp" "$NP/launcher/wifi-watchdog.sh" "$NP"
+[ -e "$ROOT/associated" ] && [ ! -e "$STATE/session" ] &&
+	ok "a closed game link no longer counts" || bad "a closed game link kept the guest"
+
 # With no session left, the backstop still ends a watchdog that has nothing
 # to protect.
 rm -f "$ROOT/associated" "$ROOT/pings" "$STATE/session"

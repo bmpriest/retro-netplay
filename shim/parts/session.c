@@ -123,6 +123,24 @@ static void cpu_pin_performance(void) {
 		snprintf(path, sizeof(path), "%s/scaling_governor", dir);
 		if (!read_line_file(path, value, sizeof(value))) continue;
 
+		/* cpuN/cpufreq is a link to the policy that drives it, and CPUs in
+		 * one cluster share one (spruce's Brick: cpu0-3 are policy0). Pin
+		 * and record each policy once: recording an alias after the first
+		 * write saved "performance" as its original, and restoring it
+		 * afterwards left the device pinned. */
+		char real[PATH_MAX];
+		if (realpath(dir, real) && strlen(real) < sizeof(dir)) {
+			bool seen = false;
+			for (int j = 0; j < i && !seen; j++) {
+				char other[128], other_real[PATH_MAX];
+				snprintf(other, sizeof(other), "%s/cpu%d/cpufreq", cpufreq_root(), j);
+				seen = realpath(other, other_real) && !strcmp(real, other_real);
+			}
+			if (seen) continue;
+			snprintf(dir, sizeof(dir), "%s", real);
+			snprintf(path, sizeof(path), "%s/scaling_governor", dir);
+		}
+
 		if (first) {
 			snprintf(cpu_saved[cpu_saved_count].path, sizeof(cpu_saved[0].path), "%s", dir);
 			snprintf(cpu_saved[cpu_saved_count].governor,

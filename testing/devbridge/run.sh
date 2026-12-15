@@ -346,13 +346,15 @@ for test in "$@"; do
 	# A game already running (--play-only) keeps its checkpoint.
 	# The marker lists the game logs already there, so check.sh takes only a
 	# new one, whatever the files' dates and the shell's time zone say.
-	mark="{ echo '# netplay game logs before this test'; find /mnt/SDCARD/.userdata/*/logs/netplay-games /mnt/SDCARD/Saves/netplay/logs/netplay-games -name '*.log' 2>/dev/null; true; } > $HELPERS/started"
+	# The old marker goes first: one that survived a failed write would
+	# let check.sh take the previous test's log for this one's.
+	mark="rm -f $HELPERS/started; { echo '# netplay game logs before this test'; find /mnt/SDCARD/.userdata/*/logs/netplay-games /mnt/SDCARD/Saves/netplay/logs/netplay-games -name '*.log' 2>/dev/null; true; } > $HELPERS/started"
 	if [ $play_only = 1 ]; then
-		sshd "$host" "$mark"
+		sshd "$host" "$mark" || echo "WARN: could not mark the host's game logs"
 	else
-		sshd "$host" "$mark; rm -f /tmp/netplay-host-*.state"
+		sshd "$host" "$mark; rm -f /tmp/netplay-host-*.state" || echo "WARN: could not mark the host's game logs"
 	fi
-	sshd "$guest" "$mark"
+	sshd "$guest" "$mark" || echo "WARN: could not mark the guest's game logs"
 
 	# spruce stops a core-changing launch to ask about transferring the
 	# save; no test can answer it mid-run, so the question is off for the

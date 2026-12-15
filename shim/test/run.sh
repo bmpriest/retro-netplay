@@ -198,6 +198,22 @@ say $? "governor put back the way it was"
 [ "$(cat "$CPUROOT/cpu0/cpufreq/scaling_min_freq")" = "648000" ]
 say $? "frequency floor put back the way it was"
 
+# CPUs sharing one policy (spruce's Brick: cpu0-3 -> policy0) are one entry;
+# recording an alias after the first write once left the device pinned.
+SHROOT="$OUT/cpufreq-shared"
+mkdir -p "$SHROOT/cpufreq/policy0"
+echo conservative > "$SHROOT/cpufreq/policy0/scaling_governor"
+echo 648000       > "$SHROOT/cpufreq/policy0/scaling_min_freq"
+echo 1344000      > "$SHROOT/cpufreq/policy0/scaling_max_freq"
+for n in 0 1 2 3; do mkdir -p "$SHROOT/cpu$n"; ln -s ../cpufreq/policy0 "$SHROOT/cpu$n/cpufreq"; done
+NETPLAY_CPUFREQ_ROOT="$SHROOT" NETPLAY_REAL_CORE="$OUT/fake_libretro.so" \
+	NETPLAY_SESSION="$OUT/cpu.session" "$OUT/harness" "$SHIM" 5 > "$OUT/cpu-shared.log" 2>&1 || true
+grep -q "pinned 1 of 1 CPU policies to performance" "$OUT/cpu-shared.log"
+say $? "shared policy pinned once"
+[ "$(cat "$SHROOT/cpufreq/policy0/scaling_governor")" = "conservative" ] &&
+[ "$(cat "$SHROOT/cpufreq/policy0/scaling_min_freq")" = "648000" ]
+say $? "shared policy put back the way it was"
+
 # A launch with no session must not touch the governor at all.
 for n in 0 1; do echo conservative > "$CPUROOT/cpu$n/cpufreq/scaling_governor"; done
 NETPLAY_CPUFREQ_ROOT="$CPUROOT" NETPLAY_REAL_CORE="$OUT/fake_libretro.so" \

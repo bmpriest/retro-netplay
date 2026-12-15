@@ -216,6 +216,20 @@ restore_wifi() {
 	rm -f "$RESTORE_LOCK/pid"; rmdir "$RESTORE_LOCK" 2>/dev/null
 }
 
+# A game link to the host counts as the host answering. Pings carry no
+# priority over a busy radio: with a Mini Flip hosting while its house link
+# moved screenshots, ad hoc pings took 0.6-2.5 s, and an A30 guest gave up
+# mid-race 4 s after its game link had reconnected (2026-12-05). The shim
+# drops that TCP link itself after a silence timeout, so an established one
+# means the host is still there. /proc/net/tcp shows addresses as
+# little-endian hex: 10.0.0.1 is 0100000A.
+PROC_TCP=${NETPLAY_PROC_TCP:-/proc/net/tcp}
+HOST_HEX=$(echo "$HOST" | awk 'BEGIN { FS = "." } { printf "%02X%02X%02X%02X", $4, $3, $2, $1 }')
+host_link_up() {
+	awk -v h="$HOST_HEX" '$4 == "01" && substr($3, 1, 8) == h { found = 1 } END { exit !found }' \
+		"$PROC_TCP" 2>/dev/null
+}
+
 log "watching (host $HOST, every ${INTERVAL}s, act after $FAILS_NEEDED failures)"
 
 fails=0
@@ -255,7 +269,7 @@ while :; do
 				exit 0
 				;;
 		esac
-		if ping -c2 -W2 "$HOST" >/dev/null 2>&1; then
+		if ping -c2 -W2 "$HOST" >/dev/null 2>&1 || host_link_up; then
 			[ $fails -gt 0 ] && log "host answered again after $fails failure(s)"
 			fails=0
 			continue

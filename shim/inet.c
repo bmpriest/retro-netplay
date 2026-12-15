@@ -159,6 +159,24 @@ static void attempts_note(char what) {
 	close(fd);
 }
 
+static bool same_addr(const struct sockaddr_in* a, const struct sockaddr_in* b);
+
+/* A CONFIRM settles the attempt the host answered, so it counts only from
+ * the address that HELLO came from (in.peer_addr, set when the REPLY went
+ * out). A wrong CONFIRM ends that attempt, and fuzzing found that anyone who
+ * knew the host's address could end a real guest's pairing that way
+ * (2026-11-28). Dropped like any stray datagram; the guest's own CONFIRM, or
+ * its first DATA, still completes the pairing. */
+static bool confirm_from_stranger(const uint8_t* buf, size_t n, const struct sockaddr_in* from) {
+	if (n < 1 || buf[0] != 0x03 /* T_CONFIRM */) return false;
+	pthread_mutex_lock(&in.pipe_lock);
+	bool waiting = in.pipe.role == NP_HOST && in.pipe.state == NP_REPLIED;
+	pthread_mutex_unlock(&in.pipe_lock);
+	if (!waiting || same_addr(from, &in.peer_addr)) return false;
+	inet_log("dropped a CONFIRM from a stranger\n");
+	return true;
+}
+
 /* np_recv under the pipe lock, counting what the host answered. */
 static int pipe_recv(const uint8_t* buf, size_t n, uint8_t* plain, size_t cap, uint8_t* reply, size_t* reply_len) {
 	pthread_mutex_lock(&in.pipe_lock);
@@ -343,6 +361,7 @@ int enet_socket_receive(ENetSocket s, ENetAddress* a, ENetBuffer* b, size_t coun
 		a->host = src.sin_addr.s_addr;
 		a->port = ntohs(src.sin_port);
 		size_t rn = 0;
+		if (confirm_from_stranger(raw, (size_t)r, &src)) { in.dropped++; continue; }
 		int m = pipe_recv(raw, (size_t)r, plain, sizeof(plain), reply, &rn);
 		if (rn) send_to(s, reply, rn, &src, relayed);   /* a late handshake retransmit: answer it */
 		if (m <= 0) { if (m < 0) in.dropped++; continue; }
@@ -1067,6 +1086,7 @@ static bool pair(bool host, volatile bool* running) {
 		bool relayed;
 		if (!turn_unwrap(buf, &rl, &from, &relayed)) continue;
 		size_t rn = 0;
+		if (confirm_from_stranger(buf, rl, &from)) continue;
 		NP_State before = in.pipe.state;
 		int m = pipe_recv(buf, rl, plain, sizeof(plain), msg, &rn);
 		/* The peer is wherever its handshake came from - for the guest, the

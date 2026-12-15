@@ -34,6 +34,7 @@ fail() { echo "FAIL: $*"; exit 1; }
 # by comparing names with the marker's time, as DevBridge's SSH shell on the
 # Mini Flip has no TZ and reads that time as UTC.
 find_log() {
+	[ -f "$MARK" ] || fail "no test marker ($MARK): cannot tell this test's log from an older one"
 	if head -1 "$MARK" 2>/dev/null | grep -q '^# netplay game logs'; then
 		log=$(find /mnt/SDCARD/.userdata/*/logs/netplay-games /mnt/SDCARD/Saves/netplay/logs/netplay-games \
 			-name '*.log' 2>/dev/null | grep -F "$1" | grep -vxF -f "$MARK" |
@@ -125,7 +126,9 @@ fi
 case $MODE in
 shared)
 	grep -q 'ROM and core identity match peer' "$log" || fail "peers never agreed on ROM and core"
-	echo "checkpoints agreed: $(grep -c 'consoles agree\|checkpoint promoted\|in sync at frame' "$log")"
+	# Distinct frames: a guest before 2026-12-15 compared and acked each check
+	# frame up to 8 times (once per redundant copy of the host's hash).
+	echo "checkpoints agreed: $(grep 'consoles agree\|checkpoint promoted\|in sync at frame' "$log" | grep -o 'frame [0-9]*' | sort -u | wc -l)"
 	pat='netplay-shim\] pacing:' ;;
 instanced)
 	grep -q 'instanced link agreed by both devices' "$log" || fail "instanced link never agreed"

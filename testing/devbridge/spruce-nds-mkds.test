@@ -58,7 +58,10 @@ host:VERIFY_WAIT {host_refs}/nds-mk-seeking-host.png 10000
 # Mario Kart ignores A for a moment after the row appears, and the H700's
 # DraStic drops a 0.15 s press here: press too soon or too briefly and the
 # guest stays in the browser.
-guest:VERIFY_WAIT {guest_refs}/nds-mk-rooms-guest.png 20000
+# Only the first row's group-type label: an empty list differs from a listed
+# room mostly there (the whole screen scored 2-3 either way, so an empty
+# list passed at once; the label region scores ~20 empty, ~3.5 listed).
+guest:VERIFY_WAIT {guest_refs}/nds-mk-rooms-guest.png 20000 region=0.04,0.05,0.20,0.11
 guest:TRM sh {helpers}/keys.sh sleep:1.5 a:0.3:0
 WAIT 6000
 host:VERIFY_WAIT {host_refs}/nds-mk-lobby-host.png 10000

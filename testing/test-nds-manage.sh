@@ -73,6 +73,20 @@ echo "$OUT" | grep -q '^unsupported=1$'
 grep -q '^# upstream$' "$SD/Emus/tg5040/NDS.pak/launch.sh"
 echo '  ok   another DraStic build is reported unsupported and left untouched'
 
+# NDS.pak 0.12.0 carries the supported DraStic binary, but not the launcher
+# the overlay's is built on: it came up on a white screen.
+printf 'supported-drastic\n' > "$SD/Emus/tg5040/NDS.pak/drastic/drastic"
+printf '{\n  "name": "NDS",\n  "version": "0.12.0"\n}\n' > "$SD/Emus/tg5040/NDS.pak/pak.json"
+OUT=$(run status); echo "$OUT" | grep -q '^platform.tg5040=unsupported$'
+! run install >/dev/null 2>&1
+grep -q '^# upstream$' "$SD/Emus/tg5040/NDS.pak/launch.sh"
+for v in 0.14.1 0.15.1 v1.0; do
+	printf '{\n  "name": "NDS",\n  "version": "%s"\n}\n' "$v" > "$SD/Emus/tg5040/NDS.pak/pak.json"
+	run status | grep -q '^platform.tg5040=missing$'
+done
+rm -f "$SD/Emus/tg5040/NDS.pak/pak.json"
+echo '  ok   an NDS.pak older than 0.14.1 is unsupported even with the supported DraStic'
+
 # A card without NDS.pak: Netplay installs the bundled release, then the overlay.
 printf 'supported-drastic\n' > "$SD/Emus/tg5040/NDS.pak/drastic/drastic"
 mkdir -p "$NP/cores/nds/base/NDS.pak/drastic"

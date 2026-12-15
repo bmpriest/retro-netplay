@@ -1264,6 +1264,12 @@ static bool divergence_client_compare(void) {
 	uint32_t f, h;
 	while (NetLink_takeHash(&f, &h)) {
 		unsigned p = (f / HASH_INTERVAL) % HASH_HISTORY;
+		/* The host sends each hash up to 8 times (UDP redundancy). A frame
+		 * already compared stays marked in own_hashes (valid == 2), so its
+		 * repeats are dropped here rather than compared and acked again: the
+		 * host keeps one ack per guest, and a late repeat for an older frame
+		 * used to overwrite the ack for the checkpoint it was waiting on. */
+		if (own_hashes[p].valid == 2 && own_hashes[p].frame == f) continue;
 		pending_peer_hashes[p] = (StateHash){ f, h, 1 };
 	}
 
@@ -1274,6 +1280,8 @@ static bool divergence_client_compare(void) {
 		unsigned s = (f / HASH_INTERVAL) % HASH_HISTORY;
 		if (!own_hashes[s].valid || own_hashes[s].frame != f) continue;
 		pending_peer_hashes[p].valid = 0;
+		if (own_hashes[s].valid == 2) continue;
+		own_hashes[s].valid = 2;
 		if (f == 0)
 			shim_log("state at frame 0: ours %08x, host %08x - handshake %s\n",
 			         own_hashes[s].hash, h,
