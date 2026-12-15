@@ -1029,7 +1029,6 @@ dist-muos: $(foreach p,$(MUOS_PLATFORMS),check-shim-$(p)) check-muos-app
 	mv "$$D/launcher/session.conf.example" "$$D/launcher/pak_hints.json" \
 	   "$$D/launcher/pak_onboarding.json" "$$D/" && \
 	cp README.md "$$D/" && \
-	git rev-parse HEAD > "$$D/SOURCE_COMMIT" && \
 	mkdir -p "$$D/res/nextui" && cp bin/muos/res/* "$$D/res/nextui/" && \
 	if [ -d res/onboarding ]; then cp -R res/onboarding "$$D/res/"; fi && \
 	mkdir -p "$$D/cores/retroarch-options" && \
