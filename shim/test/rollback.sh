@@ -149,11 +149,16 @@ RUN_FRAMES=$((FRAMES * 2)) run stretch-rare 1 "$LOCKSTEP_DELAY" "$RB" "$RB" "$SL
 RUN_FRAMES=$((FRAMES * 2)) run stretch-busy 1 "$LOCKSTEP_DELAY" "$RB" "$RB" "$SLOW"
 RUN_FRAMES=$((FRAMES * 2)) run stretch-none 1 "$LOCKSTEP_DELAY" "$RB" "$RB" "$SLOW HARNESS_VARY_EVERY=300 NETPLAY_ROLLBACK_STRETCH=0"
 RUN_FRAMES=
-run too-large 0 3 "$RB" "$RB" "FAKE_STATE_PAD=3000000"
+run too-large 0 3 "$RB" "$RB" "FAKE_STATE_PAD=9000000"
 # A save that fails mid-game: the device must stop at once and hold for the
-# resync, not run on unsaved (2026-11-21).
+# resync, not run on unsaved (2026-11-21). Saving before every frame, so the
+# 600th save comes at the same point whatever either side guessed (a device
+# saves only before frames it guesses otherwise, and the one behind rarely
+# guesses).
+SAVE_ALL_RB="${RB}rollback_save_all=1
+"
 for side in host client; do
-	run save-fails-$side 1 "$LOCKSTEP_DELAY" "$RB" "$RB" "FAKE_SAVE_FAILS_AT=600 FAKE_SAVE_FAILS_IN=-$side. $REENTER_SOON"
+	run save-fails-$side 1 "$LOCKSTEP_DELAY" "$SAVE_ALL_RB" "$SAVE_ALL_RB" "FAKE_SAVE_FAILS_AT=600 FAKE_SAVE_FAILS_IN=-$side. $REENTER_SOON"
 done
 # Leaves at frame 400 as pacing would, then rollback comes back.
 RUN_FRAMES=$((FRAMES * 2)) run reenter 1 "$LOCKSTEP_DELAY" "$RB" "$RB" "NETPLAY_TEST_LEAVE_AT=400 $REENTER_SOON"

@@ -321,6 +321,7 @@ static void adopt_measured_delay(int proposed) {
  *   rollback_stretch=P  percent it may use while late frames are rare (0: off)
  *   rollback_canon=0|1  override the per-core save discipline
  *   pcsx_exact_clock=0|1 PCSX runs psxclock auto-exact (both cores know it)
+ *   rollback_save_all=0|1 save before every frame, not only guessed ones
  * Environment variables of the same names in capitals, prefixed NETPLAY_,
  * override the file: the host test suites use them. */
 static void rb_read_session(const char* path) {
@@ -337,6 +338,7 @@ static void rb_read_session(const char* path) {
 			else if (sscanf(line, "rollback_stretch=%d", &n) == 1) stretch = n;
 			else if (sscanf(line, "rollback_canon=%d", &n) == 1) rb_canon_forced = n != 0;
 			else if (sscanf(line, "pcsx_exact_clock=%d", &n) == 1) pcsx_exact_clock = n != 0;
+			else if (sscanf(line, "rollback_save_all=%d", &n) == 1) rb_save_all = n != 0;
 		}
 		fclose(f);
 	}
@@ -348,6 +350,7 @@ static void rb_read_session(const char* path) {
 	if ((e = getenv("NETPLAY_ROLLBACK_STRETCH")) && *e) stretch = atoi(e);
 	if ((e = getenv("NETPLAY_ROLLBACK_CANON")) && *e) rb_canon_forced = atoi(e) != 0;
 	if ((e = getenv("NETPLAY_ROLLBACK_LIMITS")) && *e) rb_limits_off = atoi(e) == 0;
+	if ((e = getenv("NETPLAY_ROLLBACK_SAVE_ALL")) && *e) rb_save_all = atoi(e) != 0;
 	rb_delay = delay >= 1 && delay <= 8 ? delay : (input_delay <= 3 ? 1 : 2);
 	rb_delay_floor = rb_delay;
 	if (window >= 1 && window <= RB_MAX_WINDOW) rb_window_max = window;

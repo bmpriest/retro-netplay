@@ -414,7 +414,8 @@ static int rb_final;          /* ...and it will not be: a mismatch, a failed sav
 static int rb_peer_reenter;   /* the peer offered RB_MODE_REENTER */
 static int rb_canon;          /* every frame loads the state it just saved */
 static int rb_canon_forced = -1;
-static int rb_limits_off;     /* test: NETPLAY_ROLLBACK_LIMITS=0 lifts the state size and save time gates */
+static int rb_limits_off;
+static int rb_save_all;       /* save before every frame, not only guessed ones (A/B) */     /* test: NETPLAY_ROLLBACK_LIMITS=0 lifts the state size and save time gates */
 static int rb_delay = 2;      /* our proposal; both adopt the higher */
 static int rb_delay_floor = 2;  /* the session's rollback_delay */
 static int rb_delay_agreed;

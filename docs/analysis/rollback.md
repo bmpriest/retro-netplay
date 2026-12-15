@@ -184,8 +184,16 @@ else measured: 2.4 ms at Low, 5.2 at High (NextUI's FC.pak default), 7.5 at
 Very High. A session with rollback runs Low (decided 2026-11-18; see
 [core-options.md](core-options.md)).
 
-A device offers rollback only if one save takes under 2.5 ms and the state is
-under 2 MB, measured once at the handshake.
+A state is saved only before a frame run on a guess (the peer's input for it
+not in yet), and before each checkpoint frame: a rollback goes back to the
+first wrong guess, so a frame run on the peer's real input is never loaded
+again. With an input delay that covers the link, most frames save nothing.
+Canon cores still save (and load) before every frame, since both devices
+have to load at the same frames. `rollback_save_all=1` restores a save
+before every frame, for comparison (2026-12-14).
+
+A device offers rollback only if one save takes under 6 ms (2.5 ms for a
+canon core) and the state is under 8 MB, measured once at the handshake.
 
 ## How it works
 
@@ -360,6 +368,28 @@ rather than the probe's.
 
 Supafaust was not run this way: the core aborts under the bare harness, in
 lockstep too.
+
+### PlayStation, two spruce Bricks over ad hoc (2026-12-14)
+
+Crash Team Racing, headless (harness + shim) on both Bricks, Netplay's PCSX
+with `cores/patches/rollback/pcsx-rearmed-00[1-3]` (exact loads, psxclock
+auto-exact, the compact same-instance layout), delay 2, 3600 frames a run.
+In a session a save costs 3.8-4.4 ms, a load 4.7-5.7 ms and a frame
+1.4-3 ms (the bare probe: 3.65 and 3.9-4.4 ms).
+
+| Run | Saves | Outcome |
+|---|---|---|
+| sparse, old window | host 37% of frames, guest 3% | window 2 at the 150% stretch, 0 at 80%; left for lockstep after 32 s |
+| save before every frame, old window | 100% | the same, left after 32 s |
+| sparse, window charging N-1 saves (x2) | host 20-45%, guest 4-5% | one run stayed in rollback all 60 s (window 2-3, 108 rollbacks, deepest 3, 11 late frames); the other dropped to 80% after 7 late frames, window 1 then 0, left after 33 s |
+
+No desyncs in any run; lockstep at the end of each runs at 60 fps. The device
+ahead (the host here) does nearly all the guessing and the rollbacks. A
+rollback of depth 2-3 takes 26-50 ms (a load, the replays and their saves),
+two or three frames, so PlayStation holds rollback only while the stretch
+lasts. What is left to win is the load (about 5 ms) and the save (about 4):
+saving every Kth frame no longer helps, since frames run on real input no
+longer save at all.
 
 ## Paired consoles (Gambatte Dual)
 

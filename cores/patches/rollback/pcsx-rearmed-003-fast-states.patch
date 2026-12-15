@@ -1,0 +1,563 @@
+diff --git a/frontend/libretro.c b/frontend/libretro.c
+index 81b291c..09b0e38 100644
+--- a/frontend/libretro.c
++++ b/frontend/libretro.c
+@@ -1233,6 +1233,14 @@ static long save_seek(void *file, long offs, int whence)
+    }
+ }
+ 
++static void *save_direct(void *file, u32 len)
++{
++   struct save_fp *fp = file;
++   if (fp == NULL || fp->pos + len > retro_serialize_size())
++      return NULL;
++   return fp->buf + fp->pos;
++}
++
+ static void save_close(void *file)
+ {
+    struct save_fp *fp = file;
+@@ -1251,8 +1259,14 @@ static void save_close(void *file)
+ bool retro_serialize(void *data, size_t size)
+ {
+    int ret;
++   int context = RETRO_SAVESTATE_CONTEXT_NORMAL;
+    CdromFrontendId = disk_current_index;
++   if (!environ_cb(RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT, &context))
++      context = RETRO_SAVESTATE_CONTEXT_NORMAL;
++   SaveStateCompact = context == RETRO_SAVESTATE_CONTEXT_RUNAHEAD_SAME_INSTANCE;
++   SaveStateStable = context != RETRO_SAVESTATE_CONTEXT_NORMAL;
+    ret = SaveState(data);
++   SaveStateCompact = SaveStateStable = 0;
+    return ret == 0 ? true : false;
+ }
+ 
+@@ -3697,6 +3711,7 @@ void retro_init(void)
+    SaveFuncs.write = save_write;
+    SaveFuncs.seek = save_seek;
+    SaveFuncs.close = save_close;
++   SaveFuncs.direct = save_direct;
+ 
+    if (environ_cb(RETRO_ENVIRONMENT_GET_INPUT_BITMASKS, NULL))
+       libretro_supports_bitmasks = true;
+diff --git a/libpcsxcore/misc.c b/libpcsxcore/misc.c
+index 15cb90d..15c2918 100644
+--- a/libpcsxcore/misc.c
++++ b/libpcsxcore/misc.c
+@@ -673,6 +673,75 @@ static const char PcsxHeader[32] = "STv4 PCSXra " REV;
+ // Savestate Versioning!
+ // If you make changes to the savestate version, please increment the value below.
+ static const u32 SaveVersion = 0x8b410006;
++/* Netplay's compact layout (SaveStateCompact): no ex-ScreenPic space, the HLE
++ * BIOS ROM only where psxBiosFreeze keeps its files, 8-aligned GPU and SPU
++ * blocks written in place. Only for states that stay in this process
++ * (rollback); a stock build of this version cannot load it. */
++static const u32 SaveVersionCompact = 0x8b418006;
++int SaveStateCompact;
++/* SaveStateStable: the state is compared or sent to another device - leave out
++ * what differs between two devices playing the same game (the save counter,
++ * the recompiler's block list). Still the standard layout. */
++int SaveStateStable;
++
++/* A block of the state filled (save) or read (load) in place in the
++ * frontend's buffer when it offers one at an 8-aligned address, else in a
++ * buffer kept between calls - not a malloc per save. */
++struct state_blk { void *buf; u32 cap; int direct; };
++static struct state_blk gpu_blk, spu_blk;
++
++static void *blk_begin(void *f, u32 len, int save, struct state_blk *b)
++{
++	void *p = SaveFuncs.direct ? SaveFuncs.direct(f, len) : NULL;
++	if (p && !((uintptr_t)p & 7)) {
++		b->direct = 1;
++		return p;
++	}
++	b->direct = 0;
++	if (b->cap < len) {
++		free(b->buf);
++		b->buf = malloc(len);
++		b->cap = b->buf ? len : 0;
++		if (!b->buf) return NULL;
++	}
++	if (!save) SaveFuncs.read(f, b->buf, len);
++	return b->buf;
++}
++
++static void blk_end(void *f, u32 len, int save, struct state_blk *b)
++{
++	if (b->direct) SaveFuncs.seek(f, len, SEEK_CUR);
++	else if (save) SaveFuncs.write(f, b->buf, len);
++}
++
++static void pad8(void *f, u32 *pos, int save)
++{
++	static const char zero[8];
++	u32 n = (8 - (*pos & 7)) & 7;
++	if (save) SaveFuncs.write(f, zero, n);
++	else SaveFuncs.seek(f, n, SEEK_CUR);
++	*pos += n;
++}
++
++/* Loading a compact state: clear from the recompiler only the 4 KB RAM pages
++ * that hold compiled code and differ (as a DMA write would) instead of
++ * invalidating every block. Returns 0 if it could not (caller reads all). */
++static int load_ram_pages(void *f)
++{
++	const u8 *src = SaveFuncs.direct ? SaveFuncs.direct(f, 0x00200000) : NULL;
++	u32 a;
++	if (!src) return 0;
++	for (a = 0; a < 0x00200000; a += 0x1000) {
++		if (!ndrc_range_has_code(a, a + 0x1000))
++			memcpy(psxM + a, src + a, 0x1000);
++		else if (memcmp(psxM + a, src + a, 0x1000)) {
++			memcpy(psxM + a, src + a, 0x1000);
++			psxCpu->Clear(a, 0x1000 / 4);
++		}
++	}
++	SaveFuncs.seek(f, 0x00200000, SEEK_CUR);
++	return 1;
++}
+ 
+ struct origin_info {
+ 	boolean icache_emulation;
+@@ -710,8 +779,11 @@ int SaveState(const char *file) {
+ 	SPUFreezeHdr_t spufH;
+ 	SPUFreeze_t *spufP = NULL;
+ 	u8 buf[EX_SCREENPIC_SIZE];
++	int compact = SaveStateCompact;
++	int stable = SaveStateStable || compact;
+ 	int result = -1;
+ 	int Size;
++	u32 pos;
+ 	void *f;
+ 
+ 	assert(!psxRegs.branching);
+@@ -730,14 +802,18 @@ int SaveState(const char *file) {
+ 	misc->gpuSr = HW_GPU_STATUS;
+ 	misc->frame_counter = frame_counter;
+ 	misc->CdromFrontendId = CdromFrontendId;
+-	misc->save_counter = ++save_counter;
++	// two devices that saved a different number of times play the same game
++	misc->save_counter = stable ? 0 : ++save_counter;
+ 	misc->subCycle = psxRegs.subCycle;
+ 
+ 	psxCpu->Notify(R3000ACPU_NOTIFY_BEFORE_SAVE, NULL);
+ 
+ 	SaveFuncs.write(f, (void *)PcsxHeader, 32);
+-	SaveFuncs.write(f, (void *)&SaveVersion, sizeof(u32));
++	SaveFuncs.write(f, (void *)(compact ? &SaveVersionCompact : &SaveVersion), sizeof(u32));
+ 	SaveFuncs.write(f, (void *)&Config.HLE, sizeof(boolean));
++	pos = 32 + sizeof(u32) + sizeof(boolean);
++	if (compact)
++		goto skip_screenpic;
+ 
+ 	oi.icache_emulation = Config.icache_emulation;
+ 	oi.DisableStalls = Config.DisableStalls;
+@@ -755,40 +831,62 @@ int SaveState(const char *file) {
+ 	memset(buf, 0, sizeof(buf));
+ 	memcpy(buf + 3, &oi, sizeof(oi));
+ 	SaveFuncs.write(f, buf, EX_SCREENPIC_SIZE);
++	pos += EX_SCREENPIC_SIZE;
++skip_screenpic:
+ 
+ 	if (Config.HLE)
+ 		psxBiosFreeze(1);
+ 
++	if (compact)
++		pad8(f, &pos, 1);
+ 	SaveFuncs.write(f, psxM, 0x00200000);
+-	SaveFuncs.write(f, psxR, 0x00080000);
++	if (compact && Config.HLE) {
++		// the rest of the HLE ROM is rebuilt by psxBiosInit
++		u32 end = psxBiosFreezeEnd();
++		SaveFuncs.write(f, psxR + 0x40000, end - 0x40000);
++		pos += end - 0x40000;
++	}
++	else {
++		SaveFuncs.write(f, psxR, 0x00080000);
++		pos += 0x00080000;
++	}
+ 	SaveFuncs.write(f, psxH, 0x00010000);
+ 	// only partial save of psxRegisters to maintain savestate compat
+ 	SaveFuncs.write(f, &psxRegs, offsetof(psxRegisters, gteBusyCycle));
++	pos += 0x00200000 + 0x00010000 + offsetof(psxRegisters, gteBusyCycle);
+ 
+ 	// gpu
+-	gpufP = (GPUFreeze_t *)malloc(sizeof(GPUFreeze_t));
++	if (compact)
++		pad8(f, &pos, 1);
++	gpufP = blk_begin(f, sizeof(GPUFreeze_t), 1, &gpu_blk);
+ 	if (gpufP == NULL) goto cleanup;
+ 	gpufP->ulFreezeVersion = 1;
+ 	memset(gpufP->ulControl, 0, sizeof(gpufP->ulControl));
+ 	GPU_freeze(1, gpufP);
+-	SaveFuncs.write(f, gpufP, sizeof(GPUFreeze_t));
+-	free(gpufP); gpufP = NULL;
++	blk_end(f, sizeof(GPUFreeze_t), 1, &gpu_blk);
++	gpufP = NULL;
++	pos += sizeof(GPUFreeze_t);
+ 
+ 	// spu
+ 	SPU_freeze(2, (SPUFreeze_t *)&spufH, psxRegs.cycle);
+ 	Size = spufH.Size; SaveFuncs.write(f, &Size, 4);
+-	spufP = (SPUFreeze_t *) malloc(Size);
++	pos += 4;
++	if (compact)
++		pad8(f, &pos, 1);
++	spufP = blk_begin(f, Size, 1, &spu_blk);
+ 	if (spufP == NULL) goto cleanup;
+ 	SPU_freeze(1, spufP, psxRegs.cycle);
+-	SaveFuncs.write(f, spufP, Size);
+-	free(spufP); spufP = NULL;
++	blk_end(f, Size, 1, &spu_blk);
++	spufP = NULL;
+ 
+ 	sioFreeze(f, 1);
+ 	cdrFreeze(f, 1);
+ 	psxHwFreeze(f, 1);
+ 	psxRcntFreeze(f, 1);
+ 	mdecFreeze(f, 1);
+-	ndrc_freeze(f, 1);
++	// which blocks this device compiled is not part of the game
++	if (!stable)
++		ndrc_freeze(f, 1);
+ 	padFreeze(f, 1);
+ 
+ 	result = 0;
+@@ -805,10 +903,10 @@ int LoadState(const char *file) {
+ 	GPUFreeze_t *gpufP = NULL;
+ 	SPUFreeze_t *spufP = NULL;
+ 	boolean hle, oldhle;
+-	int Size;
++	int Size, compact, partial = 0;
+ 	u32 subCycle = 0;
+ 	char header[32];
+-	u32 version;
++	u32 version, pos;
+ 	int result = -1;
+ 
+ 	f = SaveFuncs.open(file, "rb");
+@@ -831,22 +929,52 @@ int LoadState(const char *file) {
+ 		SysPrintf("%s: is not a savestate?\n", file);
+ 		goto cleanup;
+ 	}
+-	if (version != SaveVersion) {
++	compact = version == SaveVersionCompact;
++	if (version != SaveVersion && !compact) {
+ 		SysPrintf("%s: incompatible savestate version %x\n", file, version);
+ 		goto cleanup;
+ 	}
+ 	oldhle = Config.HLE;
+ 	Config.HLE = hle;
+ 
++	// a full state brings its own ROM; a compact one keeps the fonts in place
++	psxBiosInitKeepFonts = compact ? 1 : 2;
+ 	if (Config.HLE)
+ 		psxBiosInit();
++	psxBiosInitKeepFonts = 0;
+ 
+-	// ex-ScreenPic space
+-	SaveFuncs.seek(f, EX_SCREENPIC_SIZE, SEEK_CUR);
++	pos = 32 + sizeof(u32) + sizeof(boolean);
++	if (!compact) {
++		// ex-ScreenPic space
++		SaveFuncs.seek(f, EX_SCREENPIC_SIZE, SEEK_CUR);
++		pos += EX_SCREENPIC_SIZE;
++	}
++	else
++		pad8(f, &pos, 0);
+ 
+-	SaveFuncs.read(f, psxM, 0x00200000);
+-	SaveFuncs.read(f, psxR, 0x00080000);
++	if (compact && Config.HLE == oldhle && psxCpu->Clear && load_ram_pages(f))
++		partial = 1;
++	else
++		SaveFuncs.read(f, psxM, 0x00200000);
++	if (compact && Config.HLE) {
++		u32 end = psxBiosFreezeEnd();
++		SaveFuncs.read(f, psxR + 0x40000, end - 0x40000);
++		pos += end - 0x40000;
++	}
++	else {
++		SaveFuncs.read(f, psxR, 0x00080000);
++		pos += 0x00080000;
++		// may be any ROM now
++		psxBiosHleFontsValid = 0;
++	}
++	if (partial) {
++		// code can run from the scratchpad
++		u8 *src = SaveFuncs.direct(f, 0x00010000);
++		if (src && memcmp(psxH, src, 0x400))
++			psxCpu->Clear(0x1f800000, 0x400 / 4);
++	}
+ 	SaveFuncs.read(f, psxH, 0x00010000);
++	pos += 0x00200000 + 0x00010000 + offsetof(psxRegisters, gteBusyCycle);
+ 	SaveFuncs.read(f, &psxRegs, offsetof(psxRegisters, gteBusyCycle));
+ 	psxRegs.gteBusyCycle = psxRegs.cycle;
+ 	psxRegs.branching = 0;
+@@ -872,20 +1000,24 @@ int LoadState(const char *file) {
+ 		psxBiosFreeze(0);
+ 
+ 	// gpu
+-	gpufP = (GPUFreeze_t *)malloc(sizeof(GPUFreeze_t));
++	if (compact)
++		pad8(f, &pos, 0);
++	gpufP = blk_begin(f, sizeof(GPUFreeze_t), 0, &gpu_blk);
+ 	if (gpufP == NULL) goto cleanup;
+-	SaveFuncs.read(f, gpufP, sizeof(GPUFreeze_t));
+ 	GPU_freeze(0, gpufP);
+-	free(gpufP);
++	blk_end(f, sizeof(GPUFreeze_t), 0, &gpu_blk);
++	pos += sizeof(GPUFreeze_t);
+ 	gpuSyncPluginSR();
+ 
+ 	// spu
+ 	SaveFuncs.read(f, &Size, 4);
+-	spufP = (SPUFreeze_t *)malloc(Size);
++	pos += 4;
++	if (compact)
++		pad8(f, &pos, 0);
++	spufP = blk_begin(f, Size, 0, &spu_blk);
+ 	if (spufP == NULL) goto cleanup;
+-	SaveFuncs.read(f, spufP, Size);
+ 	SPU_freeze(0, spufP, psxRegs.cycle);
+-	free(spufP);
++	blk_end(f, Size, 0, &spu_blk);
+ 
+ 	sioFreeze(f, 0);
+ 	cdrFreeze(f, 0);
+@@ -897,6 +1029,7 @@ int LoadState(const char *file) {
+ 		// at least ari64 drc compiles differently so hard reset
+ 		psxCpu->Shutdown();
+ 		psxCpu->Init();
++		partial = 0;
+ 	}
+ 	ndrc_freeze(f, 0);
+ 	padFreeze(f, 0);
+@@ -905,7 +1038,9 @@ int LoadState(const char *file) {
+ 	if (Config.HLE)
+ 		psxBiosCheckExe(biosBranchCheckOld, 0x60, 1);
+ 
+-	psxCpu->Notify(R3000ACPU_NOTIFY_AFTER_LOAD, NULL);
++	// 2: RAM changed only where load_ram_pages cleared it
++	psxCpu->Notify(R3000ACPU_NOTIFY_AFTER_LOAD,
++		partial ? (void *)(size_t)2 : NULL);
+ 	// the interpreter's part-cycle (0 in a state from a build without it)
+ 	psxRegs.subCycle = subCycle;
+ 
+diff --git a/libpcsxcore/misc.h b/libpcsxcore/misc.h
+index 3e01664..4f7c607 100644
+--- a/libpcsxcore/misc.h
++++ b/libpcsxcore/misc.h
+@@ -73,6 +73,11 @@ u16 calcCrc(const u8 *d, int len);
+ 
+ const char *get_build_info(void);
+ 
++/* Set by the frontend around SaveState from the libretro savestate context:
++ * Compact for RUNAHEAD_SAME_INSTANCE, Stable for any context but NORMAL.
++ * LoadState tells the layouts apart by version, so loading needs no flag. */
++extern int SaveStateCompact, SaveStateStable;
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/libpcsxcore/new_dynarec/emu_if.c b/libpcsxcore/new_dynarec/emu_if.c
+index cefadd2..7b8391b 100644
+--- a/libpcsxcore/new_dynarec/emu_if.c
++++ b/libpcsxcore/new_dynarec/emu_if.c
+@@ -269,6 +269,15 @@ static void ari64_clear(u32 addr, u32 size)
+ 	new_dynarec_invalidate_range(addr, end);
+ }
+ 
++// may [start, end) hold compiled code? (0 also when not recompiling)
++int ndrc_range_has_code(u32 start, u32 end)
++{
++	if (psxCpu == &psxInt)
++		return 0;
++	return new_dynarec_quick_check_range(start, end) ||
++		ari64_thread_check_range(start, end);
++}
++
+ static void ari64_on_ext_change(int ram_replaced, int other_cpu_emu_exec)
+ {
+ 	if (ram_replaced)
+@@ -287,7 +296,14 @@ static void ari64_notify(enum R3000Anote note, void *data) {
+ 	case R3000ACPU_NOTIFY_BEFORE_SAVE:
+ 		break;
+ 	case R3000ACPU_NOTIFY_AFTER_LOAD:
+-		ari64_on_ext_change(data == NULL, 0);
++		if (data == (void *)(size_t)2) {
++			// LoadState already cleared each RAM range it changed
++			ari64_thread_sync();
++			new_dynarec_after_partial_load();
++			new_dyna_pcsx_mem_load_state();
++		}
++		else
++			ari64_on_ext_change(data == NULL, 0);
+ 		psxInt.Notify(note, data);
+ 		break;
+ 	}
+@@ -652,6 +668,8 @@ void new_dyna_start(void *context) {}
+ void new_dynarec_cleanup() {}
+ void new_dynarec_clear_full() {}
+ void new_dynarec_invalidate_all_pages() {}
++void new_dynarec_after_partial_load(void) {}
++int ndrc_range_has_code(u32 start, u32 end) { return 0; }
+ void new_dynarec_invalidate_range(unsigned int start, unsigned int end) {}
+ void new_dyna_pcsx_mem_init(void) {}
+ void new_dyna_pcsx_mem_reset(void) {}
+diff --git a/libpcsxcore/new_dynarec/new_dynarec.c b/libpcsxcore/new_dynarec/new_dynarec.c
+index de9fc35..e4da79f 100644
+--- a/libpcsxcore/new_dynarec/new_dynarec.c
++++ b/libpcsxcore/new_dynarec/new_dynarec.c
+@@ -1703,6 +1703,13 @@ void ndrc_write_invalidate_one(u_int addr)
+ 
+ // This is called when loading a save state.
+ // Anything could have changed, so invalidate everything.
++// a state load that cleared only the RAM ranges it changed
++void new_dynarec_after_partial_load(void)
++{
++  do_clear_cache();
++  mini_ht_clear();
++}
++
+ void new_dynarec_invalidate_all_pages(void)
+ {
+   struct block_info *block;
+diff --git a/libpcsxcore/new_dynarec/new_dynarec.h b/libpcsxcore/new_dynarec/new_dynarec.h
+index 0d3a686..b5f161d 100644
+--- a/libpcsxcore/new_dynarec/new_dynarec.h
++++ b/libpcsxcore/new_dynarec/new_dynarec.h
+@@ -40,6 +40,7 @@ void new_dynarec_print_stats(void);
+ int  new_dynarec_quick_check_range(unsigned int start, unsigned int end);
+ void new_dynarec_invalidate_range(unsigned int start, unsigned int end);
+ void new_dynarec_invalidate_all_pages(void);
++void new_dynarec_after_partial_load(void);
+ void new_dyna_clear_cache(void *start, void *end);
+ 
+ void new_dyna_start(void *context);
+diff --git a/libpcsxcore/psxbios.c b/libpcsxcore/psxbios.c
+index fc04e11..c9f8062 100644
+--- a/libpcsxcore/psxbios.c
++++ b/libpcsxcore/psxbios.c
+@@ -3613,6 +3613,9 @@ static void hleExc0_1_2();
+ 
+ #include "sjisfont.h"
+ 
++int psxBiosInitKeepFonts;
++int psxBiosHleFontsValid;
++
+ void psxBiosInit() {
+ 	u32 *ptr, *ram32, *rom32;
+ 	char *romc;
+@@ -3974,10 +3977,14 @@ void psxBiosInit() {
+ 	strcpy(romc + 0x7ff54, "GPL-2.0-or-later");
+ 
+ 	// fonts
+-	len = 0x80000 - 0x66000;
+-	uncompress((Bytef *)(psxR + 0x66000), &len, font_8140, sizeof(font_8140));
+-	len = 0x80000 - 0x69d68;
+-	uncompress((Bytef *)(psxR + 0x69d68), &len, font_889f, sizeof(font_889f));
++	// 2: the caller restores the whole ROM; 1: keep fonts already in place
++	if (psxBiosInitKeepFonts != 2 && !(psxBiosInitKeepFonts && psxBiosHleFontsValid)) {
++		len = 0x80000 - 0x66000;
++		uncompress((Bytef *)(psxR + 0x66000), &len, font_8140, sizeof(font_8140));
++		len = 0x80000 - 0x69d68;
++		uncompress((Bytef *)(psxR + 0x69d68), &len, font_889f, sizeof(font_889f));
++		psxBiosHleFontsValid = 1;
++	}
+ 
+ 	// trap attempts to call bios directly
+ 	rom32[0x00000/4] = HLEOP(hleop_dummy);
+@@ -4598,6 +4605,11 @@ void psxBiosCheckBranch(void)
+ #define bfreezes(ptr) bfreeze(ptr, sizeof(ptr))
+ #define bfreezel(ptr) bfreeze(ptr, sizeof(*(ptr)))
+ 
++u32 psxBiosFreezeEnd(void) {
++	return 0x40000 + sizeof(FDesc) + sizeof(ffile) + sizeof(nfile) +
++		sizeof(cdir) + sizeof(card_io_delay);
++}
++
+ void psxBiosFreeze(int Mode) {
+ 	u32 base = 0x40000;
+ 
+diff --git a/libpcsxcore/psxbios.h b/libpcsxcore/psxbios.h
+index 1f26693..cdb8a16 100644
+--- a/libpcsxcore/psxbios.h
++++ b/libpcsxcore/psxbios.h
+@@ -35,6 +35,11 @@ extern char *biosB0n[256];
+ extern char *biosC0n[256];
+ 
+ void psxBiosInit();
++/* Netplay: psxBiosInit leaves the BIOS ROM's fonts alone while this is 2
++ * (LoadState reads the whole ROM next), or 1 and they are already there. */
++extern int psxBiosInitKeepFonts;
++extern int psxBiosHleFontsValid;
++u32 psxBiosFreezeEnd(void);
+ void psxBiosShutdown();
+ void psxBiosException();
+ void psxBiosFreeze(int Mode);
+diff --git a/libpcsxcore/psxcommon.h b/libpcsxcore/psxcommon.h
+index 56d081b..4130077 100644
+--- a/libpcsxcore/psxcommon.h
++++ b/libpcsxcore/psxcommon.h
+@@ -179,6 +179,9 @@ struct PcsxSaveFuncs {
+ 	int   (*write)(void *file, const void *buf, u32 len);
+ 	long  (*seek)(void *file, long offs, int whence);
+ 	void  (*close)(void *file);
++	/* Optional: the next len bytes of a memory state, in place (NULL if the
++	 * frontend's state is not one buffer). Does not advance. */
++	void *(*direct)(void *file, u32 len);
+ };
+ extern struct PcsxSaveFuncs SaveFuncs;
+ 
+diff --git a/libpcsxcore/psxmem.c b/libpcsxcore/psxmem.c
+index 1330199..e875f22 100644
+--- a/libpcsxcore/psxmem.c
++++ b/libpcsxcore/psxmem.c
+@@ -27,6 +27,7 @@
+ #include "psxmem_map.h"
+ #include "r3000a.h"
+ #include "psxhw.h"
++#include "psxbios.h"
+ //#include "debug.h"
+ #define DebugCheckBP(...)
+ 
+@@ -271,6 +272,7 @@ void psxMemReset() {
+ 		if (f == NULL) {
+ 			SysMessage(_("Could not open BIOS:\"%s\". Enabling HLE Bios!\n"), bios);
+ 		} else {
++			psxBiosHleFontsValid = 0;
+ 			if (fread(psxR, 1, 0x80000, f) == 0x80000) {
+ 				Config.HLE = FALSE;
+ 			} else {
+diff --git a/libpcsxcore/r3000a.h b/libpcsxcore/r3000a.h
+index df7882c..a99d855 100644
+--- a/libpcsxcore/r3000a.h
++++ b/libpcsxcore/r3000a.h
+@@ -227,6 +227,7 @@ extern psxRegisters psxRegs;
+ /* new_dynarec stuff */
+ void ndrc_freeze(void *f, int mode);
+ void ndrc_clear_full(void);
++int ndrc_range_has_code(u32 start, u32 end);
+ 
+ int  psxInit();
+ void psxReset();
+diff --git a/plugins/dfsound/freeze.c b/plugins/dfsound/freeze.c
+index 623f8ee..2126baa 100644
+--- a/plugins/dfsound/freeze.c
++++ b/plugins/dfsound/freeze.c
+@@ -262,8 +262,11 @@ long DoFreeze(unsigned int ulFreezeMode, SPUFreeze_t * pF,
+    int xa_left = 0, cdda_left = 0;
+    do_samples(cycles, 1);
+ 
+-   if(ulFreezeMode==1)                                 
+-    memset(pF,0,sizeof(SPUFreeze_t)+sizeof(SPUOSSFreeze_t));
++   if(ulFreezeMode==1) {                               // all but cSPURam, copied below
++    memset(pF,0,offsetof(SPUFreeze_t,cSPURam));
++    memset((char *)pF+offsetof(SPUFreeze_t,cSPURam)+sizeof(pF->cSPURam),0,
++      sizeof(SPUFreeze_t)+sizeof(SPUOSSFreeze_t)-offsetof(SPUFreeze_t,cSPURam)-sizeof(pF->cSPURam));
++   }
+ 
+    strcpy(pF->szSPUName,"PBOSS");
+    pF->ulFreezeVersion=5;

@@ -36,10 +36,15 @@
 //    (rb_consider_reentry).
 //////////////////////////////////////////////////////////////////////////////
 
-/* A save every frame has to be small beside the frame: PlayStation's 4.4 MB
- * takes 4.4 ms on a Brick, and is not offered. */
-#define RB_SAVE_LIMIT_US 2500
-#define RB_STATE_LIMIT   (2u * 1024u * 1024u)
+/* A state is saved before each frame run on a guess (rb_needs_state), and a
+ * canon core saves and loads before every frame, so its save has to be small
+ * beside a frame. Other cores pay a save only while they guess, and the
+ * window (rb_window) then decides how far they may: PlayStation's 4.4 MB
+ * saves in about 3.6 ms on a Brick with Netplay's PCSX. The state limit is
+ * memory: RB_RING slots of it. */
+#define RB_SAVE_LIMIT_CANON_US 2500
+#define RB_SAVE_LIMIT_US       6000
+#define RB_STATE_LIMIT   (8u * 1024u * 1024u)
 /* Mismatches on confirmed frames before rollback is given up. One happens in
  * lockstep too; a second says this game's loads are not exact. */
 #define RB_DESYNC_LIMIT 2
@@ -85,6 +90,7 @@ static unsigned rb_poor_reports;
 static int      rb_probed;
 static uint32_t rb_stat_rollbacks, rb_stat_replayed, rb_stat_deepest, rb_stat_predicted;
 static uint32_t rb_stat_holds, rb_stat_tick_max;
+static uint32_t rb_stat_saves, rb_stat_ran;  /* states saved, frames run (replays included) */
 static uint32_t rb_stat_late;           /* frames a rollback made longer than a frame */
 static uint32_t rb_total_late;
 static unsigned rb_stretch_quiet;
@@ -328,9 +334,11 @@ static void rb_consider_offer(void) {
 			t = rb_now_us() - t;
 			if (t < best) best = t;
 		}
-		if (!why && best > RB_SAVE_LIMIT_US && !rb_limits_off) why = "a save takes too long on this device";
+		bool canon = rb_canon_forced >= 0 ? rb_canon_forced : rb_core_wants_canon();
+		if (!why && best > (canon ? RB_SAVE_LIMIT_CANON_US : RB_SAVE_LIMIT_US) && !rb_limits_off)
+			why = "a save takes too long on this device";
 		if (!why) {
-			rb_canon = rb_canon_forced >= 0 ? rb_canon_forced : rb_core_wants_canon();
+			rb_canon = canon;
 			rb_skip_video = rb_core_skips_video();
 			rb_offer = 1;
 			rb_hash_memory = rb_dual || (core.get_memory_size(RETRO_MEMORY_SYSTEM_RAM) > 0 &&
@@ -571,7 +579,10 @@ static void rb_break(const char* why) {
 
 /* How many frames this device may run ahead of the peer's confirmed input:
  * as many as it could replay, with this frame, inside the budgeted share of
- * one frame's time. */
+ * one frame's time. A replay of N frames loads once and saves N - 1 times:
+ * its first frame is the state just loaded. Every replayed and shown frame
+ * is charged a save, though only frames run on a guess save (rb_needs_state):
+ * at the edge of the window they all are. */
 static long rb_interval_us(void) {
 	double fps = av_fps > 1.0 ? av_fps : 60.0;
 	return (long)(1e6 / fps);
@@ -587,7 +598,8 @@ static int rb_window_at(int budget_pct) {
 	long canon = rb_canon ? (long)rb_us_load : 0;
 	long frame_cost = (long)rb_us_run + (long)rb_us_save + canon;
 	long replay_cost = (long)(rb_us_replay ? rb_us_replay : rb_us_run) + (long)rb_us_save + canon;
-	long left = interval * budget_pct / 100 - frame_cost - (long)rb_us_load;
+	long left = interval * budget_pct / 100 - frame_cost - (long)rb_us_load
+	          + (long)rb_us_save + canon;
 	if (left <= 0 || replay_cost <= 0) return 0;
 	long w = left / replay_cost;
 	return w > rb_window_max ? rb_window_max : (int)w;
@@ -669,18 +681,36 @@ static void rb_run(uint32_t frame, uint32_t theirs, bool replay) {
 	rb_average(replay ? &rb_us_replay : &rb_us_run, t > rb_frontend_us ? t - rb_frontend_us : 0);
 }
 
+/* Does the state before `frame` have to be kept? A rollback goes back to the
+ * first frame that ran on a wrong guess, so only a frame run on a guess can
+ * be loaded again; one run on the peer's real input never is. Checkpoint
+ * frames are kept for their hash and a relaunch. Canon cores load every
+ * state they save, and both devices must do that at the same frames, so
+ * they save every one; so does rollback_save_all. On a link whose input
+ * delay covers the transit, most frames are run on real input and cost no
+ * save at all. */
+static bool rb_needs_state(uint32_t frame, bool known) {
+	return !known || rb_canon || rb_save_all || frame % HASH_INTERVAL == 0;
+}
+
 /* The peer's real input for `from` differs from what that frame ran on. */
 static bool rb_replay(uint32_t from) {
 	uint32_t depth = RB_NOW - from;
 	if (!rb_load(from)) return false;
 	for (uint32_t r = from; r != RB_NOW; r++) {
-		if (r != from) {
-			if (!rb_save(r)) return false;
-			if (rb_canon && !rb_load(r)) return false;
-		}
 		uint32_t theirs;
-		if (!rb_remote_input(r, &theirs)) theirs = rb_predicted_valid ? rb_predicted : 0;
+		bool known = rb_remote_input(r, &theirs);
+		if (r != from && rb_needs_state(r, known)) {
+			if (!rb_save(r)) return false;
+			rb_stat_saves++;
+			if (rb_canon && !rb_load(r)) return false;
+		} else if (r != from && rb_slot_frame[r % RB_RING] == r) {
+			/* What it ran on the first time is gone now. */
+			rb_slot_valid[r % RB_RING] = 0;
+		}
+		if (!known) theirs = rb_predicted_valid ? rb_predicted : 0;
 		rb_run(r, theirs, true);
+		rb_stat_ran++;
 	}
 	rb_stat_rollbacks++;
 	rb_total_rollbacks++;
@@ -777,10 +807,11 @@ static void rb_report(void) {
 	int window = rb_window();
 	shim_log("rollback: %u rollbacks, %u frames replayed (deepest %u), %u predicted, "
 	         "%u held, window %d, run %u replay %u save %u load %u us, worst tick %u us, "
-	         "budget %d%%, %u late\n",
+	         "budget %d%%, %u late, saved %u of %u frames run\n",
 	         rb_stat_rollbacks, rb_stat_replayed, rb_stat_deepest, rb_stat_predicted,
 	         rb_stat_holds, window, rb_us_run, rb_us_replay, rb_us_save, rb_us_load,
-	         rb_stat_tick_max, rb_stretching() ? rb_stretch_pct : rb_budget_pct, rb_stat_late);
+	         rb_stat_tick_max, rb_stretching() ? rb_stretch_pct : rb_budget_pct, rb_stat_late,
+	         rb_stat_saves, rb_stat_ran);
 	/* Off: rollbacks this report at the base budget stand for the late frames
 	 * the stretch would have made. Quiet long enough and it comes back. */
 	if (!rb_stretch_on && rb_stretch_pct > rb_budget_pct) {
@@ -804,6 +835,7 @@ static void rb_report(void) {
 	}
 	rb_stat_rollbacks = rb_stat_replayed = rb_stat_deepest = rb_stat_predicted = 0;
 	rb_stat_holds = rb_stat_tick_max = rb_stat_late = 0;
+	rb_stat_saves = rb_stat_ran = 0;
 }
 
 /* One frontend frame of a rollback session, from input sampling to the core
@@ -1007,7 +1039,10 @@ static void rb_frame(void) {
 		return;
 	}
 
-	if (!rb_save(RB_NOW) || (rb_canon && !rb_load(RB_NOW))) {
+	bool keep = rb_needs_state(RB_NOW, known);
+	if (keep) rb_stat_saves++;
+	else if (rb_slot_frame[RB_NOW % RB_RING] == RB_NOW) rb_slot_valid[RB_NOW % RB_RING] = 0;
+	if (keep && (!rb_save(RB_NOW) || (rb_canon && !rb_load(RB_NOW)))) {
 		shim_log("rollback: could not save frame %u\n", RB_NOW);
 		rb_break(rb_canon ? "a save or its load failed" : "the core would not save");
 		if (rb_dual) return;
@@ -1021,6 +1056,7 @@ static void rb_frame(void) {
 		rb_total_predicted++;
 	}
 	rb_run(RB_NOW, theirs, false);
+	rb_stat_ran++;
 	frontend_us = rb_frontend_us;
 	if (known && rb_confirmed == RB_NOW) rb_confirmed++;
 

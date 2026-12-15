@@ -205,10 +205,12 @@ $(eval $(call compat_source,$(SNES9X_SRC),https://github.com/libretro/snes9x.git
 $(eval $(call compat_source,$(SUPAFAUST_SRC),$(SUPAFAUST_REPO),$(SUPAFAUST_REV)))
 $(eval $(call compat_source,$(PICODRIVE_SRC),https://github.com/irixxxx/picodrive.git,$(PICODRIVE_REV),$(PICODRIVE_PATCH),--recursive))
 # Netplay's own PCSX build only (spruce's 32-bit one stays as spruce ships it):
-# exact state loads, and the psxclock 'auto-exact' that NPF_PCSX_EXACT_CLOCK
-# announces.
+# exact state loads, the psxclock 'auto-exact' that NPF_PCSX_EXACT_CLOCK
+# announces, and faster saves/loads for the rollback ring (a compact layout
+# for the same-instance savestate context, which never leaves the process).
 PCSX_NETPLAY_PATCH := $(PCSX_PATCH) cores/patches/rollback/pcsx-rearmed-001-exact-loads.patch \
-                      cores/patches/rollback/pcsx-rearmed-002-auto-exact-clock.patch
+                      cores/patches/rollback/pcsx-rearmed-002-auto-exact-clock.patch \
+                      cores/patches/rollback/pcsx-rearmed-003-fast-states.patch
 $(eval $(call compat_source,$(PCSX_SRC),$(PCSX_REPO),$(PCSX_REV),$(PCSX_NETPLAY_PATCH),frontend/libpicofe))
 # 975cdaf is a merge of irixxxx's tree into libretro's fork, so it exists only there.
 $(eval $(call compat_source,$(SPRUCE32_SRC)/fceumm,$(FCEUMM_REPO),$(FCEUMM_REV_SPRUCE32)))
