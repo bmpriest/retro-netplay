@@ -38,10 +38,11 @@ find_log() {
 	[ -f "$MARK" ] || fail "no test marker ($MARK): cannot tell this test's log from an older one"
 	if head -1 "$MARK" 2>/dev/null | grep -q '^# netplay game logs'; then
 		log=$(find /mnt/SDCARD/.userdata/*/logs/netplay-games /mnt/SDCARD/Saves/netplay/logs/netplay-games \
+			/mnt/mmc/MUOS/netplay/logs/netplay-games /mnt/sdcard/MUOS/netplay/logs/netplay-games \
 			-name '*.log' 2>/dev/null | grep -F "$1" | grep -vxF -f "$MARK" |
 			awk -F/ '{ print substr($NF, 1, 15) " " $0 }' | sort -r | head -1 | cut -d' ' -f2-)
 	else
-		log=$(ls -t $(find /mnt/SDCARD/.userdata/*/logs/netplay-games /mnt/SDCARD/Saves/netplay/logs/netplay-games -name '*.log' -newer "$MARK" 2>/dev/null) 2>/dev/null |
+		log=$(ls -t $(find /mnt/SDCARD/.userdata/*/logs/netplay-games /mnt/SDCARD/Saves/netplay/logs/netplay-games /mnt/mmc/MUOS/netplay/logs/netplay-games /mnt/sdcard/MUOS/netplay/logs/netplay-games -name '*.log' -newer "$MARK" 2>/dev/null) 2>/dev/null |
 			grep -F "$1" | head -1)
 	fi
 	[ -n "$log" ] || fail "no netplay log for $1 since this test started (per-game logs need: ctl.sh set verbose_logs 1)"

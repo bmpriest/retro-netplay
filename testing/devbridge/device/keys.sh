@@ -41,6 +41,11 @@ fi
 # walk the device through NextUI or toggle DevBridge's own settings. On spruce
 # both spruce's menu and DevBridge's are PyUI (mainui.py).
 in_menu() {
+	# muOS: its menus exit for a game, which Pickles (muxretro) or RetroArch runs.
+	if [ -d /opt/muos/script ]; then
+		pidof muxretro retroarch >/dev/null 2>&1 && return 1
+		return 0
+	fi
 	# Android: its launcher stays up behind the game. Ask which is in front.
 	if [ -x /data/local/tmp/devbridge/bin/protocol ]; then
 		case $(/data/local/tmp/devbridge/bin/protocol status) in
@@ -62,7 +67,7 @@ in_menu() {
 		${KEYS_PROC_ROOT:-/proc}/[0-9]*/cmdline
 }
 
-IN=${KEYS_IN:-$(ls /mnt/SDCARD/Tools/*/DevBridge.pak/bin/input /mnt/SDCARD/App/DevBridge/bin/input 2>/dev/null | head -1)}
+IN=${KEYS_IN:-$(ls /mnt/SDCARD/Tools/*/DevBridge.pak/bin/input /mnt/SDCARD/App/DevBridge/bin/input /mnt/mmc/MUOS/application/DevBridge/bin/muos-input /mnt/sdcard/MUOS/application/DevBridge/bin/muos-input 2>/dev/null | head -1)}
 [ -x "$IN" ] || { echo "keys.sh: DevBridge input helper not found" >&2; exit 1; }
 
 # On spruce every event is its own sendevent process, about 60 ms on an

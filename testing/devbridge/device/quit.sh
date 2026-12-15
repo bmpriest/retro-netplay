@@ -31,6 +31,23 @@ fi
 # launcher goes on to archive the log. Prints "quit: menu|term|kill"; exits
 # non-zero only if the emulator would not die at all.
 
+# muOS: DevBridge asks Pickles or RetroArch to quit. Never killed from here.
+if [ -d /opt/muos/script ]; then
+	pidof muxretro retroarch >/dev/null 2>&1 || { echo "quit: nothing running"; exit 0; }
+	for db in /mnt/mmc/MUOS/application/DevBridge /mnt/sdcard/MUOS/application/DevBridge; do
+		[ -f "$db/bin/protocol" ] && break
+	done
+	sh "$db/bin/protocol" quit-game >/dev/null || exit 1
+	i=0
+	while pidof muxretro retroarch >/dev/null 2>&1; do
+		i=$((i + 1))
+		[ "$i" -le 25 ] || { echo "quit: the game is still running 25 s after quit-game; not killing it" >&2; exit 1; }
+		sleep 1
+	done
+	echo "quit: menu"
+	exit 0
+fi
+
 HERE=$(dirname "$0")
 mode=$1
 # RetroArch by name (ra64.universal, ra64.h700): Netplay's hook runs the real

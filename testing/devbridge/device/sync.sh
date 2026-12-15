@@ -35,7 +35,7 @@ game)
 		case $args in
 		# The DS emulators run standalone: DSperate (spruce's NDS default,
 		# NextUI's DSP.pak) and DraStic.
-		*RetroArch*|*minarch*|*retroarch*|*dsperate*|*drastic*)
+		*RetroArch*|*minarch*|*retroarch*|*muxretro*|*dsperate*|*drastic*)
 			case $args in
 			*"$ROM"*) echo "sync: running $ROM"; exit 0 ;;
 			esac

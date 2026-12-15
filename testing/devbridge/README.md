@@ -210,6 +210,13 @@ testing/devbridge/run.sh adb:HANDHELD_SERIAL adb:SERIAL testing/devbridge/rcr.te
   `run.sh`, and again in the endpoint's `terminal`). Android's toybox `grep` and
   `sed` have no `\|` in a basic pattern and its `awk` rejects a bare `<` in
   `printf` arguments: a helper using either misbehaves there without an error.
-- `refs/android` screens are square, so a region written for a 4:3 screen can land
-  on the letterbox: `rcr-two-player`'s top-of-screen regions there are black on
-  both sides and prove nothing. `check.sh` and the host's regions do the judging.
+- `refs/android` screens are the whole screen. On a square one `run.sh` maps
+  each region, written for a 4:3 picture, into the letterboxed band
+  (`android_regions`).
+
+## muOS
+
+`run.sh` drives muOS (`muos-h700`) over SSH, with Pickles or RetroArch: both
+devices armed, muOS sitting in DevBridge. Pass a device reachable only through
+the other one as the local end of a tunnel (`127.0.0.1:PORT`). Screens borrow
+the same device's references under NextUI (`refs/h700`), then `refs/common`.

@@ -138,11 +138,19 @@ sshd() {
 
 # NextUI: the Tools/<platform> holding Netplay.pak. spruce: spruce-<the
 # platform its App/Netplay build runs as>. Onion: onion-<the same>.
+# muOS: muos-h700, the one platform its app builds for (gap M2).
 platform_of() {
 	is_android "$1" && { echo android; return; }
 	# NextUI: the running platform first (see device/ctl.sh: a card moved
 	# from an RG35XXH to a Brick still has Tools/h700).
 	p=$(sshd "$1" '
+		if [ -d /opt/muos/script ]; then
+			for a in /mnt/mmc/MUOS/application /mnt/sdcard/MUOS/application; do
+				for n in Netplay Netplay-Beta; do
+					[ -f "$a/$n/launcher/firmware.sh" ] && { echo muos-h700; exit; }
+				done
+			done
+		fi
 		r=$(for x in /proc/[0-9]*; do e=$(readlink "$x/exe" 2>/dev/null)
 			case "$e" in /mnt/[Ss][Dd][Cc][Aa][Rr][Dd]/.system/*/bin/*) e=${e#*/.system/}; echo "${e%%/*}"; break ;; esac
 		done)
@@ -183,6 +191,25 @@ spruce_roms() {
 				$0 = gensub(/"[^"\/]* \(([A-Z0-9]+)\)\//, "\"\\1/", 1)
 			print
 		}'
+}
+
+# A test's regions are fractions of a 4:3 picture. A square Android screen
+# shows that picture in a band three quarters as tall, centred, and refs/android
+# are captures of the whole screen: map the regions into the band. Unmapped,
+# rcr-two-player's landed on black on both sides, and passed on the title.
+square_android() {
+	is_android "$1" || return 1
+	adb -s "${1#adb:}" shell wm size 2>/dev/null | tr -d '\r' |
+		awk '/[0-9]+x[0-9]+/ { split($NF, s, "x"); square = (s[1] == s[2]) } END { exit !square }'
+}
+android_regions() {
+	if [ "$square" != 1 ]; then cat; return; fi
+	awk '
+		/\/refs\/android\// && match($0, /region=[0-9.]+,[0-9.]+,[0-9.]+,[0-9.]+/) {
+			split(substr($0, RSTART + 7, RLENGTH - 7), r, ",")
+			$0 = substr($0, 1, RSTART - 1) sprintf("region=%s,%.4f,%s,%.4f", r[1], 0.125 + r[2] * 0.75, r[3], r[4] * 0.75) substr($0, RSTART + RLENGTH)
+		}
+		{ print }'
 }
 
 # --play-only: from `all:WAIT_FOR game` on (what launched the game is gone),
@@ -243,7 +270,10 @@ pair_refs() {
 				alt = refs "/" plat "/with-" partner "/" name
 				if (exists(alt)) tok = "/refs/" plat "/with-" partner "/" name
 				else if (!exists(refs "/" plat "/" name)) {
-					if (exists(refs "/common/" name)) {
+					if (plat ~ /^muos-/ && exists(refs "/" substr(plat, 6) "/" name)) {
+						# The same panel and scale as that device under NextUI.
+						tok = "/refs/" substr(plat, 6) "/" name
+					} else if (exists(refs "/common/" name)) {
 						tok = "/refs/common/" name
 					} else {
 						found = ""
@@ -300,6 +330,10 @@ auth="--identity $identity"
 host_platform=$(platform_of "$host")
 guest_platform=$(platform_of "$guest")
 echo "host $host ($host_platform), guest $guest ($guest_platform)"
+square=0
+for device in "$host" "$guest"; do
+	if square_android "$device"; then square=1; fi
+done
 if [ "${DEVBRIDGE_HELPERS_READY:-0}" != 1 ]; then
 	push_helpers "$host"
 	push_helpers "$guest"
@@ -370,7 +404,7 @@ for test in "$@"; do
 		else
 			pair_refs
 		fi
-	} | sync_guard > "$script"
+	} | android_regions | sync_guard > "$script"
 	if [ -n "${DEVBRIDGE_ATTEMPT_DIR:-}" ]; then
 		cp "$script" "$DEVBRIDGE_ATTEMPT_DIR/rendered-$name.test"
 	fi
@@ -383,7 +417,7 @@ for test in "$@"; do
 	# new one, whatever the files' dates and the shell's time zone say.
 	# The old marker goes first: one that survived a failed write would
 	# let check.sh take the previous test's log for this one's.
-	mark="rm -f $HELPERS/started; { echo '# netplay game logs before this test'; find /mnt/SDCARD/.userdata/*/logs/netplay-games /mnt/SDCARD/Saves/netplay/logs/netplay-games -name '*.log' 2>/dev/null; true; } > $HELPERS/started"
+	mark="rm -f $HELPERS/started; { echo '# netplay game logs before this test'; find /mnt/SDCARD/.userdata/*/logs/netplay-games /mnt/SDCARD/Saves/netplay/logs/netplay-games /mnt/mmc/MUOS/netplay/logs/netplay-games /mnt/sdcard/MUOS/netplay/logs/netplay-games -name '*.log' 2>/dev/null; true; } > $HELPERS/started"
 	if [ $play_only = 1 ]; then
 		sshd "$host" "$mark" || echo "WARN: could not mark the host's game logs"
 	else
