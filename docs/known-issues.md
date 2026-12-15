@@ -150,9 +150,11 @@ Gaps and bugs found 2026-12-15 are in
 [analysis/fw-parity.md](analysis/fw-parity.md), by number. The ones that make a
 session wrong rather than incomplete:
 
-- **Android plays a system agreed offline** and desyncs (A1).
-- **An Android host's end does not reach its guests** (A2).
-- **An Android host that hosts again can keep a stale broker** (A3).
+- **An Android host's app restart strands its guests** (A3).
+- **Cheats reach the core during a session** (A15, every firmware).
+- **Netplay stops any hostapd and udhcpd, not only its own** (H3, every
+  firmware): never host, end or turn it off on a device serving DevBridge's
+  network.
 - **`make app-muos` fails for tg5040** (M2).
 
 ## Platforms
