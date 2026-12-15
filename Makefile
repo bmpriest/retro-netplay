@@ -1150,6 +1150,7 @@ test:
 	@./testing/test-quick-menu.sh
 	@./testing/test-varnish-install.sh
 	@./launcher/test.sh
+	@sh ./launcher/test-muos.sh
 	@PYTHONDONTWRITEBYTECODE=1 python3 testing/test-spruce-ui.py
 	@PYTHONDONTWRITEBYTECODE=1 python3 testing/test-spruce-targets.py
 	@PYTHONDONTWRITEBYTECODE=1 python3 testing/test-hybrid-setting.py

@@ -123,7 +123,7 @@ if [ "${NETPLAY_ALLOW_ANY_CORE:-0}" != "1" ] && [ ! -f /tmp/netplay/allow-any-co
 	case "$(basename "$CORE")" in
 		fceumm_libretro.so|snes9x_libretro.so|snes9x2005_libretro.so|\
 		mednafen_supafaust_libretro.so|picodrive_libretro.so|pcsx_rearmed_libretro.so|\
-		gpsp_libretro.so|gpsp_plus_libretro.so|gambatte_libretro.so|mgba_libretro.so|armgba_libretro.so|\
+		gpsp_libretro.so|gpsp_plus_libretro.so|gambatte_libretro.so|mgba_libretro.so|armgba_libretro.so|arq_gba_libretro.so|\
 		genesis_plus_gx_libretro.so|gearsystem_libretro.so|\
 		gearsystem_link_libretro.so|race_dual_libretro.so|\
 		mednafen_wswan_dual_libretro.so|tgbdual_libretro.so|superwhizkid_libretro.so|\
@@ -167,20 +167,24 @@ else
 	# config on exit). RetroArch keeps one --appendconfig, a |-separated
 	# list; muOS passes it as --appendconfig=<list> (no-autoload and
 	# achievements files), which ours joins.
+	# Saves stay in the folder of the core the player launched (np_save_cfg);
+	# Pickles names its own by the staged file, so it needs none of this.
 	SESSION_CFG="$NP/launcher/retroarch-session.cfg"
+	SAVES_CFG=$(np_save_cfg "$MUOS_CORE" "$REAL_CORE" "$ROM" "$@")
+	[ -n "$SAVES_CFG" ] && [ -f "$SESSION_CFG" ] && SESSION_CFG="$SESSION_CFG|$SAVES_CFG"
 	count=$#
 	prev=
 	appended=0
 	for a in "$@"; do
 		if [ "$prev" = "-L" ]; then
 			set -- "$@" "$SHIM_AS"
-		elif [ "$prev" = "--appendconfig" ] && [ -f "$SESSION_CFG" ]; then
+		elif [ "$prev" = "--appendconfig" ] && [ -f "${SESSION_CFG%%|*}" ]; then
 			set -- "$@" "$a|$SESSION_CFG"
 			appended=1
 		else
 			case "$a" in
 				--appendconfig=*)
-					if [ -f "$SESSION_CFG" ]; then
+					if [ -f "${SESSION_CFG%%|*}" ]; then
 						set -- "$@" "$a|$SESSION_CFG"
 						appended=1
 					else
@@ -193,7 +197,7 @@ else
 		prev="$a"
 	done
 	shift "$count"
-	[ "$appended" = 1 ] || [ ! -f "$SESSION_CFG" ] || set -- "--appendconfig=$SESSION_CFG" "$@"
+	[ "$appended" = 1 ] || [ ! -f "${SESSION_CFG%%|*}" ] || set -- "--appendconfig=$SESSION_CFG" "$@"
 fi
 
 # Pass a stop on rather than dying before the frontend has saved and the shim

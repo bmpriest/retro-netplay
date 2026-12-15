@@ -294,7 +294,10 @@ np_save_cfg() {
 		_prev=$_a
 	done
 	if [ -z "$_cfg" ]; then
-		for _c in "${HOME:-/nonexistent}/.retroarch/retroarch.cfg" \
+		_muos_cfg=
+		# muOS passes no --config: RetroArch follows a link to this file.
+		[ "${NETPLAY_FIRMWARE:-}" = muos ] && _muos_cfg="${MUOS_SHARE:-/opt/muos/share}/info/config/retroarch.cfg"
+		for _c in "$_muos_cfg" "${HOME:-/nonexistent}/.retroarch/retroarch.cfg" \
 			"$SDCARD_PATH/RetroArch/.retroarch/retroarch.cfg"; do
 			[ -f "$_c" ] && { _cfg=$_c; break; }
 		done

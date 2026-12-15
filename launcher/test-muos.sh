@@ -121,6 +121,31 @@ run muxretro "$CORES/snes9x_libretro.so" "$SFCDIR/Game.sfc"
 check "a system with no common engine plays offline" "$(args muxretro)" "$CORES/snes9x_libretro.so $SFCDIR/Game.sfc"
 rm -f "$STATE/session"
 
+echo "== what main's RetroArch shadows do, muOS's does too"
+check "a paired core's shutdown exits RetroArch, for the relaunch" \
+	"$(grep -c '^load_dummy_on_core_shutdown = "false"' "$CFG")" 1
+GBADIR="$MMC/ROMS/Nintendo Game Boy Advance (GBA)"
+mkdir -p "$GBADIR" "$MUOS_SHARE/info/config" "$MUOS_STORE/save/file/gpSP"
+: > "$GBADIR/Ruby.gba"
+: > "$CORES/arq_gba_libretro.so"
+: > "$STATE/force-shim"
+run muxretro "$CORES/arq_gba_libretro.so" "$GBADIR/Ruby.gba"
+check "arqGBA runs behind the shim" "$(args muxretro)" "$NP/cores/arq_gba_libretro.so $GBADIR/Ruby.gba --fresh"
+rm -f "$STATE/force-shim"
+: > "$CORES/gpsp_libretro.so"
+: > "$CORES/gpsp_plus_libretro.so"
+printf 'savefile_directory = "%s/save/file"\nsort_savefiles_enable = "true"\n' "$MUOS_STORE" \
+	> "$MUOS_SHARE/info/config/retroarch.cfg"
+printf 'role=host\nsession_id=00ff\nengine.GBA=gpsp-plus\nengine_core.GBA=%s\n' "$CORES/gpsp_plus_libretro.so" > "$STATE/session"
+export NETPLAY_RA_SAVES_CFG="$ROOT/ra-saves.cfg"
+run retroarch -v -f -L "$CORES/gpsp_libretro.so" "$GBADIR/Ruby.gba"
+check "another session core keeps the player's save folder" \
+	"$(sed -n 's/^savefile_directory = "\(.*\)"$/\1/p' "$NETPLAY_RA_SAVES_CFG" 2>/dev/null)" "$MUOS_STORE/save/file/gpSP"
+check "the save config joins RetroArch's list" "$(head -n 1 "$ROOT/retroarch.args")" "--appendconfig=$CFG|$NETPLAY_RA_SAVES_CFG"
+run muxretro "$CORES/gpsp_libretro.so" "$GBADIR/Ruby.gba"
+check "Pickles takes no RetroArch config" "$(args muxretro)" "$NP/cores/gpsp_libretro.so $GBADIR/Ruby.gba --fresh"
+rm -f "$STATE/session"
+
 echo "== systems.sh"
 mkdir -p "$MUOS_SHARE/info/content/Nintendo Entertainment System (FC)" "$MUOS_STORE/info/manifest" "$MUOS_SHARE/info/manifest"
 printf 'fceumm_libretro.so\nNintendo NES - Famicom\nNintendo NES - Famicom\n0\nmu-fceumm\n' \
