@@ -221,13 +221,17 @@ restore_wifi() {
 # moved screenshots, ad hoc pings took 0.6-2.5 s, and an A30 guest gave up
 # mid-race 4 s after its game link had reconnected (2026-12-05). The shim
 # drops that TCP link itself after a silence timeout, so an established one
-# means the host is still there. /proc/net/tcp shows addresses as
-# little-endian hex: 10.0.0.1 is 0100000A.
+# means the host is still there. Only the session's game port counts: any
+# other connection between the two (a test rig's SSH) proves nothing about
+# the game. /proc/net/tcp shows addresses as little-endian hex and ports as
+# hex: 10.0.0.1:55437 is 0100000A:D88D.
 PROC_TCP=${NETPLAY_PROC_TCP:-/proc/net/tcp}
 HOST_HEX=$(echo "$HOST" | awk 'BEGIN { FS = "." } { printf "%02X%02X%02X%02X", $4, $3, $2, $1 }')
 host_link_up() {
-	awk -v h="$HOST_HEX" '$4 == "01" && substr($3, 1, 8) == h { found = 1 } END { exit !found }' \
-		"$PROC_TCP" 2>/dev/null
+	_port=$(sed -n 's/^port=\([0-9][0-9]*\)$/\1/p' "$NETPLAY_STATE/session" 2>/dev/null | head -n 1)
+	[ -n "$_port" ] || return 1
+	awk -v r="$(printf '%s:%04X' "$HOST_HEX" "$_port")" \
+		'$4 == "01" && $3 == r { found = 1 } END { exit !found }' "$PROC_TCP" 2>/dev/null
 }
 
 log "watching (host $HOST, every ${INTERVAL}s, act after $FAILS_NEEDED failures)"

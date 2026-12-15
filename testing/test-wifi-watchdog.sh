@@ -104,10 +104,25 @@ grep -q 'still armed after' "$STATE/watchdog.log" &&
 rm -f "$ROOT/associated" "$ROOT/pings" "$ROOT/host-up" "$ROOT/gameswitcher-idle"
 touch "$ROOT/adhoc"
 printf '%s\n' "$BIN/wpa_supplicant -iwlan0 -c/tmp/original.conf" > "$STATE/wifi_restore"
-printf 'role=client\npeer=10.0.0.1\nadhoc_ssid=netplay-TEST\nadhoc_psk=testpass\n' > "$STATE/session"
+printf 'role=client\npeer=10.0.0.1\nport=55555\nadhoc_ssid=netplay-TEST\nadhoc_psk=testpass\n' > "$STATE/session"
+# An SSH session between the two (a test rig's) must not count: only the
+# session's game port (55555 = D903).
 cat > "$ROOT/tcp" <<'TCP'
   sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
-   0: 1400000A:C350 0100000A:D903 01 00000000:00000000 00:00000000 00000000     0        0 1 1
+   0: 1400000A:0016 0100000A:CCC4 01 00000000:00000000 00:00000000 00000000     0        0 1 1
+TCP
+PATH="$BIN:$PATH" SDCARD_PATH="$ROOT" NETPLAY_WATCHDOG_INTERVAL=0 NETPLAY_WATCHDOG_FAILS=1 \
+	NETPLAY_WATCHDOG_MAX_CHECKS=2 NETPLAY_PROC_TCP="$ROOT/tcp" "$NP/launcher/wifi-watchdog.sh" "$NP"
+[ -e "$ROOT/associated" ] && [ ! -e "$STATE/session" ] &&
+	ok "another connection to the host is not the game link" || bad "an SSH session kept the guest"
+rm -f "$ROOT/associated" "$ROOT/pings" "$ROOT/gameswitcher-idle"
+touch "$ROOT/adhoc"
+printf '%s\n' "$BIN/wpa_supplicant -iwlan0 -c/tmp/original.conf" > "$STATE/wifi_restore"
+printf 'role=client\npeer=10.0.0.1\nport=55555\nadhoc_ssid=netplay-TEST\nadhoc_psk=testpass\n' > "$STATE/session"
+cat > "$ROOT/tcp" <<'TCP'
+  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 1400000A:0016 0100000A:CCC4 01 00000000:00000000 00:00000000 00000000     0        0 1 1
+   1: 1400000A:C350 0100000A:D903 01 00000000:00000000 00:00000000 00000000     0        0 1 1
 TCP
 PATH="$BIN:$PATH" SDCARD_PATH="$ROOT" NETPLAY_WATCHDOG_INTERVAL=0 NETPLAY_WATCHDOG_FAILS=1 \
 	NETPLAY_WATCHDOG_MAX_CHECKS=3 NETPLAY_PROC_TCP="$ROOT/tcp" "$NP/launcher/wifi-watchdog.sh" "$NP" &

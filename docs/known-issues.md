@@ -9,18 +9,10 @@ Bugs and limits found and not yet fixed. What is planned is in [upcoming.md](upc
   RG35XXH, 2026-12-10): once in eight sessions its log said "restored wifi via
   saved supplicant command", but it had no house address until Wi-Fi was
   turned off and on. Not reproduced yet.
-- **Guest Wi-Fi watchdog ends a live session on a slow link**:
-  `wifi-watchdog.sh` judges the host by `ping -c2 -W2` every 20 s and
-  restores house Wi-Fi after 3 misses. With the Flip hosting, ad hoc pings
-  ran 0.6-2.5 s while its house link carried traffic (2026-12-05), so an A30
-  guest gave up mid-CTR 4 s after the game link had reconnected. It should
-  count a connected game link (or a longer ping wait) as the host answering.
 - **Mini Flip hosting: one radio for house Wi-Fi and the AP**: any bulk
   traffic on the Flip's house link (test screenshots, SSH) takes Flip-A30 ad
   hoc pings from 2-30 ms to 0.6-2.5 s; lockstep stalls, then "peer lost". The
   Ad Hoc Network Switch avoids it, but then the Flip is out of reach for tests.
-- **Mini Flip off the network after a session**: the Flip drops off every
-  network when a session ends or the host's ad hoc network restarts.
 
 ## Invitations
 
@@ -32,13 +24,13 @@ Bugs and limits found and not yet fixed. What is planned is in [upcoming.md](upc
 
 ## Internet play
 
-- Two ways a third party who knows a host's or guest's address can spoil a
-  pairing, found by fuzzing the pipe (2026-11-28). Neither lets anyone in:
-  a forged CONFIRM to a host that has just answered a guest ends that
-  attempt, and a forged REPLY that reaches a joining guest makes it give up
-  with "passkey refused". The handshake could be bound to the address its
-  HELLO came from, and a guest could wait out its timeout for a REPLY that
-  verifies before calling the passkey wrong.
+- **A forged REPLY can refuse a joining guest** (found by fuzzing the pipe,
+  2026-11-28): a third party who knows a joining guest's address and sends it
+  a REPLY first makes it give up with "passkey refused". It does not let
+  anyone in. A guest could instead wait out its timeout for a REPLY that
+  verifies, at the cost of telling a player with a wrong passkey only then.
+  (The host's half, a forged CONFIRM ending a real guest's pairing, is fixed:
+  the host takes a CONFIRM only from the address its HELLO came from.)
 - **Known limits, left as they are**: an internet host serves one connection
   at a time, so a second arming while a guest's link is up gets "no room"; the
   LAN link listener takes a link from any device on the network; a guest on a
@@ -48,15 +40,6 @@ Bugs and limits found and not yet fixed. What is planned is in [upcoming.md](upc
 
 ## Checks and state
 
-- **Host checkpoints often not promoted**: check hashes ride UDP with 8-deep
-  redundancy, and `store_peer_hash` dedups only against hashes still queued,
-  so a guest compares, logs "in sync" and acks each check frame up to 8 times.
-  It acks in slot order (`(frame/300) % 8`), and the host keeps one ack per
-  peer (`checkpoint_ack_*`), so the newest frame's ack is usually overwritten
-  by an older one. CTR Flip host/A30 guest 2026-12-05: all 43 checks matched,
-  only 18 promoted (every slot-7 frame, plus some lucky reads); the resumable
-  checkpoint lagged up to 40 s. Fix: guest skips frames it already compared,
-  host queues acks; check.sh should count distinct frames.
 - The state hash needs a volatile-field exclusion list before it can be trusted
   for RTC cartridges (Gambatte writes the host clock into state at power-on).
 - `CORE MISMATCH` folds in `library_version`, so builds differing only in flags
@@ -69,9 +52,6 @@ Bugs and limits found and not yet fixed. What is planned is in [upcoming.md](upc
   virtual pad's numbering). Players are unaffected; DevBridge's virtual pad on
   H700 presses other buttons, so the rig cannot drive DSperate on the RG
   (2026-12-10).
-- **The DraStic overlay check is the binary's hash alone**: NDS.pak 0.12.0
-  carries the same DraStic as 0.14.1, passes, and comes up on a white screen
-  under the 0.14.1 launcher ([nintendo-ds/drastic.md](nintendo-ds/drastic.md)).
 - **PlayStation across architectures**: same-architecture play works (with
   `drc_thread` off, which the shim forces). A 32-bit PCSX against a 64-bit
   one desyncs from frame 0, so such a session plays PS offline (v1.3.0).
@@ -146,18 +126,3 @@ Bugs and limits found and not yet fixed. What is planned is in [upcoming.md](upc
 
 - tg5050 and my355 build but have never run on hardware.
 - H700 is about a dozen devices; only the RG35XXH has been tested.
-- **The shim leaves CPU scaling pinned after a session where every CPU shares
-  one policy** (spruce Bricks: `cpu0..3/cpufreq` are one policy):
-  `cpu_pin_performance` saves each alias's governor and minimum, so cpu1-3
-  record the values it has just written, and `cpu_restore` writes them back
-  after cpu0's. The device stays on `performance` with the minimum at the
-  maximum (spruce Brick, 2026-12-14). Closing it: dedupe aliases by the
-  resolved policy, or restore in reverse order.
-
-## Test rig
-
-- **`check.sh` can pass on an old log**: when a run fails before the game
-  writes its log, it reads the previous session's per-game log and reports
-  that log's fps (2026-12-10).
-- **`nds-mk-rooms-guest` matches an empty room list** (difference 2.17), so
-  that step passes when no room is listed (2026-12-10).

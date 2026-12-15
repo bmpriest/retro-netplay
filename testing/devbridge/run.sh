@@ -118,8 +118,13 @@ sshd() {
 # NextUI: the Tools/<platform> holding Netplay.pak. spruce: spruce-<the
 # platform its App/Netplay build runs as>. Onion: onion-<the same>.
 platform_of() {
+	# NextUI: the running platform first (see device/ctl.sh: a card moved
+	# from an RG35XXH to a Brick still has Tools/h700).
 	p=$(sshd "$1" '
-		for d in /mnt/SDCARD/Tools/*/Netplay.pak /mnt/SDCARD/Tools/*/Netplay-Beta.pak; do
+		r=$(for x in /proc/[0-9]*; do e=$(readlink "$x/exe" 2>/dev/null)
+			case "$e" in /mnt/[Ss][Dd][Cc][Aa][Rr][Dd]/.system/*/bin/*) e=${e#*/.system/}; echo "${e%%/*}"; break ;; esac
+		done)
+		for d in ${r:+/mnt/SDCARD/Tools/$r/Netplay.pak /mnt/SDCARD/Tools/$r/Netplay-Beta.pak} /mnt/SDCARD/Tools/*/Netplay.pak /mnt/SDCARD/Tools/*/Netplay-Beta.pak; do
 			[ -d "$d" ] && basename "$(dirname "$d")"
 		done
 		for a in Netplay Netplay-Beta; do

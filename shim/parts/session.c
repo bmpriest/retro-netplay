@@ -137,7 +137,7 @@ static void cpu_pin_performance(void) {
 				seen = realpath(other, other_real) && !strcmp(real, other_real);
 			}
 			if (seen) continue;
-			snprintf(dir, sizeof(dir), "%s", real);
+			memcpy(dir, real, strlen(real) + 1);   /* length checked above */
 			snprintf(path, sizeof(path), "%s/scaling_governor", dir);
 		}
 

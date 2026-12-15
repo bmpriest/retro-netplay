@@ -53,7 +53,17 @@ elif [ -f "/mnt/SDCARD/App/$_spruce_dir/launcher/firmware.sh" ]; then
 	HOME=$NETPLAY_STATE/home
 	export PLATFORM LOGS_PATH HOME
 else
-	for pak in /mnt/SDCARD/Tools/*/"$_nextui_pak"; do
+	# The platform NextUI is running (its daemons run from .system/<platform>/bin)
+	# first: a card moved between devices keeps the other one's Tools/<platform>,
+	# and Tools/h700 sorted before Tools/tg5040 on a Brick, so a test armed the
+	# h700 pak, whose hooks covered .system/h700 and left the Brick's MinArch
+	# playing alone (2026-12-15).
+	_running=$(for _p in /proc/[0-9]*; do
+		_e=$(readlink "$_p/exe" 2>/dev/null)
+		case "$_e" in /mnt/[Ss][Dd][Cc][Aa][Rr][Dd]/.system/*/bin/*)
+			_e=${_e#*/.system/}; echo "${_e%%/*}"; break ;; esac
+	done)
+	for pak in ${_running:+"/mnt/SDCARD/Tools/$_running/$_nextui_pak"} /mnt/SDCARD/Tools/*/"$_nextui_pak"; do
 		[ -x "$pak/launch.sh" ] && break
 	done
 	[ -d "$pak" ] || { echo "error no $_nextui_pak"; exit 1; }
