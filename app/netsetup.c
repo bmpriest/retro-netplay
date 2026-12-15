@@ -93,6 +93,9 @@ static NS_ProgressFn ns_progress;      /* lets the UI animate a blocking join */
 static bool file_exists(const char* p);
 static void ns_log(const char* fmt, ...);
 static bool hotspot_processes_alive(void);
+static bool is_beta_pak(void);
+static bool ap_hostapd_alive(void);
+static bool foreign_hotspot(void);
 
 /* Everything that differs per platform lives in launcher/wifi-platform.sh, and
  * this is how the app reaches it.
@@ -671,6 +674,10 @@ bool NS_wifiPowerSaveNeedsReload(void) {
 bool NS_wifiPowerSaveReload(bool off, char* err, int errlen) {
 	/* The reload takes the whole radio down, and on the H700 the AP's wlan1
 	 * with it: a hosted session would lose every guest. */
+	if (foreign_hotspot()) {
+		snprintf(err, errlen, "Another app is hosting a network - the reload would stop it.");
+		return false;
+	}
 	if (hotspot_processes_alive()) {
 		snprintf(err, errlen, "End the hosted session first - the reload stops its network.");
 		return false;
@@ -3563,8 +3570,7 @@ bool NS_sessionInfo(NS_SessionInfo* out) {
 			snprintf(out->psk, sizeof(out->psk), "%s", value);
 	}
 	fclose(f);
-	if (out->role == NS_ROLE_HOST && !out->network[0] &&
-	    system("pidof hostapd >/dev/null 2>&1") == 0) {
+	if (out->role == NS_ROLE_HOST && !out->network[0] && ap_hostapd_alive()) {
 		/* Upgrade an already-running host created before host metadata was
 		 * written into the shared session record. */
 		f = fopen("/tmp/netplay_hostapd.conf", "r");
@@ -5046,6 +5052,8 @@ static bool ap_interface(char* out, int len) {
 #define AP_WPA_CTRL  "/tmp/netplay_ap_ctrl"
 #define AP_WPA_PID   "/tmp/netplay_apwpa.pid"
 #define AP_IFACE     "/tmp/netplay_ap_iface"
+#define AP_HOSTAPD_CONF "/tmp/netplay_hostapd.conf"
+#define AP_UDHCPD_CONF  "/tmp/netplay_udhcpd.conf"
 
 static bool have_command(const char* name) {
 	char cmd[128];
@@ -5054,6 +5062,94 @@ static bool have_command(const char* name) {
 }
 
 static bool ap_via_supplicant(void) { return !have_command("hostapd"); }
+
+/* Whose access point is it? A hostapd or udhcpd is Netplay's when it was
+ * started on Netplay's own config: that is in its command line, so it holds
+ * after an app restart and for an AP another Netplay install started. Anyone
+ * else's (DevBridge, the firmware's hotspot) runs on a config of its own.
+ *
+ * Side-by-side Netplay-Beta installs act only on their own. A release install
+ * still finds and stops these daemons by name. */
+static bool proc_uses(int pid, const char* prog, const char* conf) {
+	char path[64], buf[1024];
+	snprintf(path, sizeof(path), "/proc/%d/cmdline", pid);
+	int fd = open(path, O_RDONLY);
+	if (fd < 0) return false;
+	ssize_t n = read(fd, buf, sizeof(buf) - 1);
+	close(fd);
+	if (n <= 0) return false;   /* gone, or a zombie */
+	buf[n] = '\0';
+	const char* base = strrchr(buf, '/');
+	if (strcmp(base ? base + 1 : buf, prog)) return false;
+	if (!conf) return true;
+	for (char* arg = buf + strlen(buf) + 1; arg < buf + n; arg += strlen(arg) + 1)
+		if (!strcmp(arg, conf)) return true;
+	return false;
+}
+
+/* Every process running prog on conf; sends sig to each unless it is 0. */
+static int procs_using(const char* prog, const char* conf, int sig) {
+	DIR* d = opendir("/proc");
+	if (!d) return 0;
+	struct dirent* e;
+	int n = 0;
+	while ((e = readdir(d))) {
+		int pid = atoi(e->d_name);
+		if (pid <= 1 || !proc_uses(pid, prog, conf)) continue;
+		if (sig) kill(pid, sig);
+		n++;
+	}
+	closedir(d);
+	return n;
+}
+
+static bool daemon_named(const char* prog) {
+	char cmd[96];
+	snprintf(cmd, sizeof(cmd), "pidof %s >/dev/null 2>&1", prog);
+	return system(cmd) == 0;
+}
+
+static bool ap_daemon_alive(const char* prog, const char* conf) {
+	return is_beta_pak() ? procs_using(prog, conf, 0) > 0 : daemon_named(prog);
+}
+
+static void ap_daemon_signal(const char* prog, const char* conf, int sig) {
+	if (is_beta_pak()) {
+		procs_using(prog, conf, sig);
+		return;
+	}
+	char cmd[96];
+	snprintf(cmd, sizeof(cmd), "killall -q %s%s 2>/dev/null", sig == SIGKILL ? "-9 " : "", prog);
+	system(cmd);
+}
+
+static bool ap_hostapd_alive(void) { return ap_daemon_alive("hostapd", AP_HOSTAPD_CONF); }
+static bool ap_udhcpd_alive(void) { return ap_daemon_alive("udhcpd", AP_UDHCPD_CONF); }
+
+/* Beta only: a hostapd or udhcpd here that is not Netplay's. The radio serves
+ * one AP and has one channel, so while one runs Netplay neither hosts ad hoc,
+ * moves the station nor resets the interface. udhcpd counts on its own: an AP
+ * served by wpa_supplicant has no hostapd. */
+static bool foreign_daemon(const char* prog, const char* conf) {
+	char cmd[96], line[512];
+	snprintf(cmd, sizeof(cmd), "pidof %s 2>/dev/null", prog);
+	FILE* p = popen(cmd, "r");
+	if (!p) return false;
+	bool got = fgets(line, sizeof(line), p) != NULL;
+	pclose(p);
+	char* save = NULL;
+	for (char* t = got ? strtok_r(line, " \n", &save) : NULL; t; t = strtok_r(NULL, " \n", &save)) {
+		int pid = atoi(t);
+		/* Running as prog (one that is exiting has no command line left). */
+		if (pid > 1 && proc_uses(pid, prog, NULL) && !proc_uses(pid, prog, conf)) return true;
+	}
+	return false;
+}
+
+static bool foreign_hotspot(void) {
+	return is_beta_pak() && (foreign_daemon("hostapd", AP_HOSTAPD_CONF) ||
+	                         foreign_daemon("udhcpd", AP_UDHCPD_CONF));
+}
 
 /* The AP supplicant's pid, or 0 when it is not running. */
 static int ap_supplicant_pid(void) {
@@ -5067,7 +5163,10 @@ static int ap_supplicant_pid(void) {
 	if (!f) return 0;
 	if (!fgets(comm, sizeof(comm), f)) comm[0] = '\0';
 	fclose(f);
-	return !strncmp(comm, "wpa_supplicant", 14) ? pid : 0;
+	if (strncmp(comm, "wpa_supplicant", 14)) return 0;
+	/* A pid file left behind can name someone else's supplicant by now. */
+	if (is_beta_pak() && !proc_uses(pid, "wpa_supplicant", AP_WPA_CONF)) return 0;
+	return pid;
 }
 
 static void ap_supplicant_stop(const char* apif) {
@@ -5683,7 +5782,7 @@ NS_Recovery NS_wifiRecoverIfStranded(void) {
 	if (!file_exists(path)) return NS_RECOVERY_NONE;   /* never moved the stack */
 	/* A host serving its own AP after the Ad Hoc Network Switch is off its
 	 * station network on purpose; ending the session reconnects it. */
-	if (hotspot_processes_alive()) return NS_RECOVERY_NONE;
+	if (hotspot_processes_alive() || foreign_hotspot()) return NS_RECOVERY_NONE;
 
 	bool connected = wifi_associated(NULL);
 	bool has_ip    = wifi_has_ip();
@@ -5756,9 +5855,7 @@ static void wifi_client_leave_adhoc(void) {
  * quit that skipped teardown, and a hotspot left running still has to be
  * cleanable. */
 static bool hotspot_processes_alive(void) {
-	return system("pidof hostapd >/dev/null 2>&1") == 0
-	    || system("pidof udhcpd  >/dev/null 2>&1") == 0
-	    || ap_supplicant_pid() != 0;
+	return ap_hostapd_alive() || ap_udhcpd_alive() || ap_supplicant_pid() != 0;
 }
 
 static bool active_hotspot_interface(char* out, int len) {
@@ -5871,7 +5968,7 @@ bool NS_hotspotStart(const char* ssid, const char* psk, char* err, int errlen) {
 	char cur[256];
 	bool supplicant_ap = ap_via_supplicant();
 	if (hotspot_running && ns_ap_if[0] &&
-	    (supplicant_ap ? ap_supplicant_pid() != 0 : system("pidof hostapd >/dev/null 2>&1") == 0)) {
+	    (supplicant_ap ? ap_supplicant_pid() != 0 : ap_hostapd_alive())) {
 		if (supplicant_ap)
 			snprintf(cur, sizeof(cur), "wpa_cli -p %s -i %s status 2>/dev/null | grep -qx 'ssid=%s'",
 			         AP_WPA_CTRL, ns_ap_if, ssid);
@@ -5883,6 +5980,10 @@ bool NS_hotspotStart(const char* ssid, const char* psk, char* err, int errlen) {
 		}
 	}
 
+	if (foreign_hotspot()) {
+		snprintf(err, errlen, "another app is hosting a network here - stop it first");
+		return false;
+	}
 	drop_monitor_interfaces();
 
 	char apif[64];
@@ -5950,14 +6051,14 @@ bool NS_hotspotStart(const char* ssid, const char* psk, char* err, int errlen) {
 
 	/* Same graceful shutdown as the teardown path - see NS_hotspotStop. A
 	 * SIGKILL here with a client still associated can wedge the radio. */
-	system("killall -q hostapd 2>/dev/null");
+	ap_daemon_signal("hostapd", AP_HOSTAPD_CONF, SIGTERM);
 	for (int i = 0; i < 10; i++) {
-		if (system("pidof hostapd >/dev/null 2>&1") != 0) break;
+		if (!ap_hostapd_alive()) break;
 		usleep(500 * 1000);
 	}
-	system("killall -q -9 hostapd 2>/dev/null");
-	system("killall -q udhcpd 2>/dev/null");
-	system("killall -q -9 udhcpd 2>/dev/null");
+	ap_daemon_signal("hostapd", AP_HOSTAPD_CONF, SIGKILL);
+	ap_daemon_signal("udhcpd", AP_UDHCPD_CONF, SIGTERM);
+	ap_daemon_signal("udhcpd", AP_UDHCPD_CONF, SIGKILL);
 	if (supplicant_ap) ap_supplicant_stop(apif);
 	sleep(1);
 
@@ -6038,7 +6139,7 @@ bool NS_hotspotStart(const char* ssid, const char* psk, char* err, int errlen) {
 	bool up = false;
 	for (int i = 0; i < 12 && !up; i++) {
 		sleep(1);
-		if (supplicant_ap ? !ap_supplicant_pid() : system("pidof hostapd >/dev/null 2>&1") != 0) break;
+		if (supplicant_ap ? !ap_supplicant_pid() : !ap_hostapd_alive()) break;
 		up = system("grep -q AP-ENABLED /tmp/netplay_hostapd.log 2>/dev/null") == 0;
 	}
 	if (!up) {
@@ -6046,7 +6147,7 @@ bool NS_hotspotStart(const char* ssid, const char* psk, char* err, int errlen) {
 		ns_log("%s\n", err);
 		system("sed 's/^/[netplay-app]   hostapd: /' /tmp/netplay_hostapd.log 1>&2 2>/dev/null");
 		if (supplicant_ap) ap_supplicant_stop(apif);
-		else system("killall -q hostapd 2>/dev/null");
+		else ap_daemon_signal("hostapd", AP_HOSTAPD_CONF, SIGTERM);
 		host_switch_back();
 		return false;
 	}
@@ -6058,11 +6159,11 @@ bool NS_hotspotStart(const char* ssid, const char* psk, char* err, int errlen) {
 
 	snprintf(cmd, sizeof(cmd), "%s /tmp/netplay_udhcpd.conf >/dev/null 2>&1", udhcpd);
 	system(cmd);
-	if (system("pidof udhcpd >/dev/null 2>&1") != 0) {
+	if (!ap_udhcpd_alive()) {
 		snprintf(err, errlen, "AP up but udhcpd would not run - clients get no address");
 		ns_log("%s\n", err);
 		if (supplicant_ap) ap_supplicant_stop(apif);
-		else system("killall -q hostapd 2>/dev/null");
+		else ap_daemon_signal("hostapd", AP_HOSTAPD_CONF, SIGTERM);
 		host_switch_back();
 		return false;
 	}
@@ -6103,6 +6204,10 @@ static bool platform_ctrl_dir(char* out, int len) {
 bool NS_hotspotJoin(const char* ssid, const char* psk, char* err, int errlen) {
 	if (!NS_validAdhocSsid(ssid) || !NS_validAdhocPsk(psk)) {
 		snprintf(err, errlen, "invalid network name or passphrase");
+		return false;
+	}
+	if (foreign_hotspot()) {
+		snprintf(err, errlen, "another app is hosting a network here - stop it first");
 		return false;
 	}
 	char ctrl[256];
@@ -6255,6 +6360,8 @@ void NS_hotspotStop(void) {
 	/* Host and client undo different things, and doing the wrong one is how
 	 * Turn off used to take a device off WiFi with no way back. */
 	if (hotspot_running || hotspot_processes_alive()) {
+		/* Asked first: someone else's AP may have the interface by now. */
+		bool foreign = foreign_hotspot();
 		/* Let hostapd shut down properly. This is not politeness.
 		 *
 		 * SIGTERM makes hostapd deauthenticate its stations and hand the
@@ -6268,14 +6375,14 @@ void NS_hotspotStop(void) {
 		 *
 		 * udhcpd genuinely does ignore SIGTERM on these images, so it still
 		 * needs escalating - but separately, and only it. */
-		system("killall -q hostapd 2>/dev/null");
+		ap_daemon_signal("hostapd", AP_HOSTAPD_CONF, SIGTERM);
 		for (int i = 0; i < 10; i++) {          /* up to ~5s for a clean exit */
-			if (system("pidof hostapd >/dev/null 2>&1") != 0) break;
+			if (!ap_hostapd_alive()) break;
 			usleep(500 * 1000);
 		}
-		if (system("pidof hostapd >/dev/null 2>&1") == 0) {
+		if (ap_hostapd_alive()) {
 			ns_log("hostapd did not exit on SIGTERM - escalating\n");
-			system("killall -q -9 hostapd 2>/dev/null");
+			ap_daemon_signal("hostapd", AP_HOSTAPD_CONF, SIGKILL);
 			sleep(1);
 		}
 
@@ -6283,13 +6390,13 @@ void NS_hotspotStop(void) {
 		 * deauthenticates its stations the same orderly way. */
 		if (ns_ap_if[0]) ap_supplicant_stop(ns_ap_if);
 
-		system("killall -q udhcpd 2>/dev/null");
-		system("killall -q -9 udhcpd 2>/dev/null");
+		ap_daemon_signal("udhcpd", AP_UDHCPD_CONF, SIGTERM);
+		ap_daemon_signal("udhcpd", AP_UDHCPD_CONF, SIGKILL);
 		/* Put the interface back to a state the next hostapd can configure.
 		 * Leaving it type AP with a channel claimed is what made the second
 		 * session fail where the first succeeded. */
-		drop_monitor_interfaces();
-		if (ns_ap_if[0]) {
+		if (!foreign) drop_monitor_interfaces();
+		if (ns_ap_if[0] && !foreign) {
 			char cmd[256];
 			snprintf(cmd, sizeof(cmd), "ip addr flush dev %s 2>/dev/null", ns_ap_if);   system(cmd);
 			snprintf(cmd, sizeof(cmd), "ip link set %s down 2>/dev/null", ns_ap_if);    system(cmd);
@@ -6346,6 +6453,11 @@ void NS_setProgressCallback(NS_ProgressFn fn) { ns_progress = fn; }
 void NS_wifiRestore(void) {
 	char path[512];
 	snprintf(path, sizeof(path), "%s/wifi_restore", ns_state);
+
+	if (foreign_hotspot()) {
+		ns_log("restore wifi: another app serves a network on this radio - left alone\n");
+		return;
+	}
 
 	/* Stop serving too - on one radio, an AP left running is part of why the
 	 * client stack cannot settle. */
