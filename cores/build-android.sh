@@ -24,7 +24,9 @@ case "$NAME" in
 		PATCHES="$(pin PICODRIVE_PATCH) cores/patches/android/picodrive-001-version.patch" ;;
 	# Beside Strudel's own PCSX, which isn't the build the handhelds run.
 	pcsx_rearmed) REPO=$(pin PCSX_REPO) REV=$(pin PCSX_REV) OUT=pcsx_rearmed_netplay ABIS=arm64-v8a \
-		PATCHES="cores/patches/pcsx-rearmed-old-arm-hwcap.patch cores/patches/pcsx-rearmed-savestate-heap-garbage.patch cores/patches/android/pcsx-rearmed-001-build-info.patch" ;;
+		PATCHES="cores/patches/pcsx-rearmed-old-arm-hwcap.patch cores/patches/pcsx-rearmed-savestate-heap-garbage.patch \
+cores/patches/rollback/pcsx-rearmed-001-exact-loads.patch cores/patches/rollback/pcsx-rearmed-002-auto-exact-clock.patch \
+cores/patches/rollback/pcsx-rearmed-003-fast-states.patch cores/patches/android/pcsx-rearmed-001-build-info.patch" ;;
 	gearsystem) REPO=$(pin GEARSYSTEM_REPO) REV=$(pin GEARSYSTEM_REV) OUT=gearsystem_link ABIS=arm64-v8a \
 		PATCHES=$(pin GEARSYSTEM_PATCH) ;;
 	mgba-dual) REPO=$(pin MGBA_REPO) REV=$(pin MGBA_REV) OUT=mgba_dual ABIS=arm64-v8a \
