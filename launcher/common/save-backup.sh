@@ -8,6 +8,7 @@ rom=$1
 case "$rom" in
 	"$SDCARD_PATH/Roms/"*) rel=${rom#"$SDCARD_PATH/Roms/"} ;;
 	/mnt/sdcard/Roms/*) rel=${rom#/mnt/sdcard/Roms/} ;;
+	*/ROMS/*) [ "$NETPLAY_FIRMWARE" = muos ] || exit 0; rel=${rom#*/ROMS/} ;;
 	*) exit 0 ;;
 esac
 system=${rel%%/*}
@@ -47,11 +48,18 @@ mkdir "$stage" || exit 1
 
 printf 'rom=%s\ndate=%s\n' "$rel" "$(date '+%Y-%m-%d %H:%M:%S')" > "$stage/session.txt"
 # NextUI uses Saves/<system>; spruce RetroArch uses Saves/saves and, with
-# sort_savefiles_enable, one directory below it for the core.
-for system_dir in "$SDCARD_PATH/Saves/$system" "$SDCARD_PATH/Saves/$tag" \
-	"$SDCARD_PATH/Saves/saves" "$SDCARD_PATH/Saves/saves"/*; do
+# sort_savefiles_enable, one directory below it for the core. muOS keeps them
+# under its storage views: Pickles in pickles/sram/<core>, RetroArch in
+# save/file (and save/file/<core> when sorted).
+saves_root=$SDCARD_PATH/Saves
+set -- "$saves_root/$system" "$saves_root/$tag" "$saves_root/saves" "$saves_root/saves"/*
+if [ "$NETPLAY_FIRMWARE" = muos ]; then
+	saves_root=${MUOS_STORE:-/run/muos/storage}
+	set -- "$saves_root/pickles/sram"/* "$saves_root/save/file" "$saves_root/save/file"/*
+fi
+for system_dir in "$@"; do
 	[ -d "$system_dir" ] || continue
-	subdir=${system_dir#"$SDCARD_PATH/Saves/"}
+	subdir=${system_dir#"$saves_root/"}
 	for extension in srm sav dsv rtc eep fla sra mcr mcd; do
 		for candidate in "$system_dir/$stem.$extension" "$system_dir/$game.$extension"; do
 			[ -f "$candidate" ] || continue

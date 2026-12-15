@@ -352,6 +352,29 @@ mkstub wpa_cli 'exit 0'
 check "named probe missing, falls through" "$(run assoc-kind)" "wpa_cli"
 
 echo
+echo "== muOS: its own supplicant and dhcpcd, whatever the hardware"
+newenv h700
+NETPLAY_FIRMWARE=muos
+export NETPLAY_FIRMWARE
+mkstub iw 'case "$*" in "dev wlan0 link") echo "Connected to aa:bb"; echo "	SSID: netplay-45VJ";; esac'
+mkstub dhcpcd 'exit 0'
+mkstub udhcpc 'exit 0'
+mkstub wpa_cli 'case "$*" in
+	*list_networks*) printf "network id / ssid / bssid / flags\n0\thome\tany\t[DISABLED]\n1\tnetplay-45VJ\tany\t[CURRENT]\n";;
+	*) echo OK;;
+esac'
+check "an H700 on muOS asks iw, not wpa_cli" "$(run assoc-ssid)" "netplay-45VJ"
+check "and uses muOS's dhcpcd, though udhcpc is there" "$(run dhcp-kind)" "dhcpcd"
+check "is-muos" "$(run is-muos && echo yes)" "yes"
+: > "$ROOT/calls"
+run spruce-leave
+called "wpa_cli -p /var/run/wpa_supplicant -i wlan0 remove_network 1" && ok "leaving removes Netplay's network" || bad "leaving removes Netplay's network"
+grep -q 'remove_network 0' "$ROOT/calls" && bad "leaving kept muOS's own network" || ok "leaving kept muOS's own network"
+called "wpa_cli -p /var/run/wpa_supplicant -i wlan0 reconfigure" && ok "leaving reloads muOS's network file, through muOS's socket" || bad "leaving reloads muOS's network file, through muOS's socket"
+grep -q 'save_config' "$ROOT/calls" && bad "leaving never saves into muOS's file" || ok "leaving never saves into muOS's file"
+unset NETPLAY_FIRMWARE
+
+echo
 echo "== sourcing does not trigger the CLI dispatcher"
 newenv tg5040
 cat > "$ROOT/sourcer.sh" <<EOF

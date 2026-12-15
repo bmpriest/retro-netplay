@@ -14,10 +14,14 @@
 # np_run_session <rom path> <args...>, whose status it exits with.
 
 # The session's system for a ROM (sets _sys), from its folder: spruce names it
-# Roms/<TAG>, NextUI Roms/<Name> (<TAG>). Returns 1 for a ROM outside Roms.
+# Roms/<TAG>, NextUI Roms/<Name> (<TAG>), muOS ROMS/<Name> (<TAG>). Returns 1
+# for a ROM outside them.
 np_rom_system() {
-	case "$1" in */Roms/*) ;; *) return 1 ;; esac
-	_folder=${1#*/Roms/}
+	case "$1" in
+		*/Roms/*) _folder=${1#*/Roms/} ;;
+		*/ROMS/*) _folder=${1#*/ROMS/} ;;
+		*) return 1 ;;
+	esac
 	_folder=${_folder%%/*}
 	_sys=$(printf '%s\n' "$_folder" | sed -n 's/.*(\([^()]*\))[^()]*$/\1/p')
 	[ -n "$_sys" ] || _sys=$_folder

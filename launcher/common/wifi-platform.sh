@@ -71,6 +71,17 @@ np_platform_profile() {
 	NP_PS=nl80211
 	NP_CTRL=
 
+	# muOS, whatever the hardware: muOS's own supplicant and dhcpcd, iw on
+	# every image, and no NextUI wifi_init.sh or wpa_cli action hook. Power
+	# save stays the nl80211 policy for now; the H700's 8821cs only changes it
+	# on a driver reload, which here would have to go through S02network.sh.
+	if np_is_muos; then
+		NP_ASSOC=iw
+		NP_DHCP=dhcpcd
+		NP_CTRL=/var/run/wpa_supplicant
+		return 0
+	fi
+
 	case "$PLATFORM" in
 	tg5040|tg5050)
 		# Stock TrimUI ships its own /etc/wifi/wifi_init.sh and NextUI installs
@@ -172,6 +183,9 @@ np_ctrl_dir_resolve() {
 		*/wpa_supplicant|wpa_supplicant) ;;
 		*) continue ;;
 		esac
+		# Not Netplay's own AP supplicant (a host without hostapd serves the
+		# ad hoc network with one on wlan1): its socket is not the station's.
+		{ tr '\0' ' ' < "$_d/cmdline"; } 2>/dev/null | grep -q 'netplay_ap' && continue
 		# Three spellings occur across these platforms: `-O/etc/wifi/sockets`
 		# joined (tg5040), `-c /path` split (my282), `-C /tmp/wifi/sockets`
 		# split (h700). Handling only the first two found nothing on the H700.
@@ -412,6 +426,20 @@ np_is_spruce() {
 	[ "${NETPLAY_FIRMWARE:-}" = spruce ] || [ -f "$SDCARD_PATH/spruce/scripts/wifi.sh" ]
 }
 
+# muOS: its S02network.sh owns wpa_supplicant (ctrl in /var/run/wpa_supplicant,
+# config written from /opt/muos/config/network) and dhcpcd.
+np_is_muos() {
+	[ "${NETPLAY_FIRMWARE:-}" = muos ] || [ -d /opt/muos/script ]
+}
+
+# Firmwares whose own station supplicant stays through a session: the ad hoc
+# network is added to it at runtime and removed after (np_spruce_join and
+# np_spruce_leave), never by replacing the supplicant. spruce restarts a missing
+# one after every game; muOS's network script would fight a replacement too.
+np_shared_supplicant() {
+	np_is_spruce || np_is_muos
+}
+
 np_spruce_cli() {
 	np_ctrl_dir_resolve
 	wpa_cli ${NP_CTRL_CACHE:+-p "$NP_CTRL_CACHE"} -i "$NP_WIFI_IF" "$@" 2>/dev/null
@@ -466,6 +494,15 @@ np_spruce_leave() {
 	# the session's end) preferred to the house network. Save the cleaned
 	# list back. Onion only: spruce manages its own file.
 	[ -n "$_removed" ] && np_is_onion && np_spruce_cli save_config >/dev/null
+	# muOS writes only its one configured network into the supplicant's file
+	# (S02network.sh, from /opt/muos/config/network), and Netplay never saves
+	# into it. A muOS that joined an ad hoc network from its own Wi-Fi menu,
+	# or whose runtime list lost that network, has nothing left to enable:
+	# reload the file, which puts muOS's network back as muOS configured it.
+	if np_is_muos; then
+		np_spruce_cli reconfigure >/dev/null
+		return 0
+	fi
 	np_spruce_cli reassociate >/dev/null
 }
 
@@ -735,6 +772,11 @@ np_onion_has_networks() {
 # whose supplicant had gone ran spruce's missing wifi.sh and stayed off every
 # network.
 np_station_start() {
+	if np_is_muos; then
+		# muOS's own bring-up: its saved network, its supplicant and dhcpcd.
+		/opt/muos/script/init/async/S02network.sh restart >/dev/null 2>&1
+		return 0
+	fi
 	if np_is_onion; then
 		[ -x "$NP_ONION_SUPPLICANT" ] || { echo "[netplay-wifi] no $NP_ONION_SUPPLICANT" >&2; return 1; }
 		ifconfig "$NP_WIFI_IF" up 2>/dev/null
@@ -920,6 +962,7 @@ wifi-platform.sh)
 	powersave-needs-reload) np_powersave_needs_reload ;;
 	powersave-reload) np_rtw_reload "${2:-off}" ;;
 	is-spruce)      np_is_spruce ;;
+	is-muos)        np_is_muos ;;
 	spruce-join)    np_spruce_join "${2:-}" "${3:-}" ;;
 	spruce-leave)   np_spruce_leave ;;
 	spruce-renew)   np_spruce_renew ;;

@@ -43,8 +43,8 @@ include $(PLATDIR)/makefile.env
 
 FIRMWARE ?= nextui
 SPRUCE_RUNTIME_PLATFORM ?= $(PLATFORM)
-ifeq (,$(filter $(FIRMWARE),nextui spruce onion))
-$(error invalid FIRMWARE '$(FIRMWARE)'. Supported: nextui spruce onion)
+ifeq (,$(filter $(FIRMWARE),nextui spruce onion muos))
+$(error invalid FIRMWARE '$(FIRMWARE)'. Supported: nextui spruce onion muos)
 endif
 
 SOURCE   = main.c control.c netsetup.c linkreq.c cableproto.c engines.c hints.c onboarding.c qoi.c nextui/chordcap.c \
@@ -85,6 +85,20 @@ SOURCE   = spruce/engine.c control.c netsetup.c linkreq.c cableproto.c engines.c
 BIN      = ../bin/onion/$(SPRUCE_RUNTIME_PLATFORM)
 FIRMWARE_FLAGS = -DNETPLAY_SPRUCE -DNETPLAY_ONION
 endif
+# muOS: NextUI's front end (main.c and NextUI's common and platform code) on
+# the same hardware, with spruce's engine paths (NETPLAY_SPRUCE: Pickles and
+# RetroArch behind one mounted shadow, launcher/muos) and muOS's own
+# (NETPLAY_MUOS: cores in /opt/muos/share/core, aarch64 only). The platform
+# layer is NextUI's, staged with muOS's pad codes and paths
+# (muos/stage-platform.sh), and libmsettings is a stub (muos/msettings.c):
+# volume, brightness and display belong to muOS. --ctl still runs headless.
+ifeq (muos,$(FIRMWARE))
+MUOS_PLATDIR := build/muos-platform/$(PLATFORM)
+PLATDIR  = $(MUOS_PLATDIR)
+SOURCE  += muos/msettings.c
+BIN      = ../bin/muos/$(PLATFORM)
+FIRMWARE_FLAGS = -DNETPLAY_SPRUCE -DNETPLAY_MUOS
+endif
 HEADLESS = $(filter spruce onion,$(FIRMWARE))
 
 CFLAGS  += $(OPT) $(INCDIR) -DPLATFORM=\"$(if $(HEADLESS),$(SPRUCE_RUNTIME_PLATFORM),$(PLATFORM))\" $(FIRMWARE_FLAGS) -std=gnu99
@@ -110,6 +124,10 @@ CABLE_PRODUCT = $(BIN)/$(CABLE_TARGET)
 
 all:
 	@mkdir -p $(BIN)
+ifeq (muos,$(FIRMWARE))
+	@rm -rf $(MUOS_PLATDIR)
+	@sh muos/stage-platform.sh $(WS)/$(PLATFORM)/platform $(MUOS_PLATDIR)
+endif
 ifneq (,$(HEADLESS))
 	$(CROSS_COMPILE)gcc $(SOURCE) -o $(PRODUCT) $(CFLAGS) $(BROKER_LDFLAGS)
 else
@@ -133,6 +151,6 @@ ifneq (,$(filter $(PLATFORM),tg5040 h700))
 endif
 
 clean:
-	rm -f ../bin/*/$(TARGET) ../bin/spruce/*/* ../bin/onion/*/* ../bin/*/$(BROKER_TARGET) ../bin/*/$(WIFIPS_TARGET) ../bin/*/$(QUICKMENU_TARGET) ../bin/*/$(CABLE_TARGET)
+	rm -f ../bin/*/$(TARGET) ../bin/spruce/*/* ../bin/onion/*/* ../bin/muos/*/* ../bin/*/$(BROKER_TARGET) ../bin/*/$(WIFIPS_TARGET) ../bin/*/$(QUICKMENU_TARGET) ../bin/*/$(CABLE_TARGET)
 
 .PHONY: all clean

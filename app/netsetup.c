@@ -1011,7 +1011,15 @@ void NS_settingsSave(void) {
  * copies are aarch64 files it can never load, and advertising their ELF
  * machine would make a peer think it is talking to a 64-bit device. */
 static void system_core_path(const char* core, char* out, int len) {
-#ifdef NETPLAY_SPRUCE
+#if defined(NETPLAY_MUOS)
+	/* muOS keeps one core directory for Pickles and RetroArch alike. The link
+	 * builds Netplay needs (network Game Link gambatte, gpSP's RFU fixes) are
+	 * the pak's, as on Onion, where muOS's own would not do. */
+	snprintf(out, len, "/opt/muos/share/core/%s_libretro.so", core);
+	if ((!strcmp(core, "mgba") || !strcmp(core, "gambatte") ||
+	     !strcmp(core, "gpsp") || !strcmp(core, "tgbdual")) && !file_exists(out))
+		snprintf(out, len, "%s/cores/override/%s/%s_libretro.so", ns_pak, ns_platform, core);
+#elif defined(NETPLAY_SPRUCE)
 	if (platform_is_32bit())
 		snprintf(out, len, "%s/RetroArch/.retroarch/cores/%s_libretro.so", ns_sd, core);
 	else
@@ -1873,7 +1881,10 @@ static bool engine_local_core(const NS_Engine* e, char* out, int len, bool* inst
  * cores: spruce ships ra32 on every device, but a TrimUI Brick has no armhf
  * loader to start it with (only the H700 and the like do). */
 static bool can_run_32(void) {
-#ifdef NETPLAY_SPRUCE
+#if defined(NETPLAY_MUOS)
+	/* muOS has an armhf loader but no 32-bit RetroArch or Pickles to run. */
+	return false;
+#elif defined(NETPLAY_SPRUCE)
 	return file_exists("/lib/ld-linux-armhf.so.3");
 #else
 	return false;
@@ -3308,7 +3319,21 @@ int NS_runChecks(NS_Check* out, int max, NS_CheckResult* worst) {
 	NS_CheckResult w = NS_CHECK_OK;
 	char path[512], line[512];
 
-#if defined(NETPLAY_ONION)
+#if defined(NETPLAY_MUOS)
+	/* 1. muOS launches every libretro game through Pickles (muxretro) or
+	 *    RetroArch, which the hook covers; with neither there is nothing to
+	 *    cover. launcher/firmware.sh finds Pickles, which moves between
+	 *    releases. */
+	(void)line;
+	{
+		snprintf(path, sizeof(path),
+		         "sh -c '. \"%s/launcher/firmware.sh\"; p=$(np_muos_pickles_bin); "
+		         "[ -n \"$p\" ] && [ -f \"$p\" ] || [ -f \"$(np_muos_retroarch_bin)\" ]'", ns_pak);
+		bool ok = system(path) == 0;
+		add(out, &n, max, ok ? NS_CHECK_OK : NS_CHECK_FAIL, "Pickles or RetroArch",
+		    ok ? "muOS's frontends found" : "neither Pickles nor RetroArch found");
+	}
+#elif defined(NETPLAY_ONION)
 	/* 1. Onion launches every game through RetroArch/retroarch (the Mini Plus
 	 *    and Mini Flip bind retroarch_miyoo354 there at boot), which the hook
 	 *    covers; with no binary there is nothing to cover. */
