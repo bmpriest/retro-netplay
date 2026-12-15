@@ -391,6 +391,25 @@ lasts. What is left to win is the load (about 5 ms) and the save (about 4):
 saving every Kth frame no longer helps, since frames run on real input no
 longer save at all.
 
+### PlayStation in app sessions, two spruce Bricks (2026-12-14)
+
+Armed through the app, RetroArch, `ctr.test`'s menus and an 8-minute race
+with both devices driving. Two devices with the same installed PCSX keep it
+in lockstep; when the host chooses rollback and both builds know the exact
+clock (`NPF_PCSX_EXACT_CLOCK`), both run Netplay's PCSX instead
+(`compat_core.pcsx_rearmed=1`, then `pcsx_exact_clock=1`), and the shim offers
+PlayStation rollback only on that build. A stock PCSX saves in about 5.9 ms,
+under the 6 ms gate, but its loads are not exact.
+
+- **Ad hoc:** rollback at delay 1 for 72% of the session, 127 rollbacks, no
+  desyncs, 59.5 fps, 1.0% stalled. It left for lockstep (delay 3) after 6.5
+  minutes for no time to replay, started again 41 s later, and left again
+  34 s after that; a second leave for the device's cost is final.
+- **House Wi-Fi, lockstep (rollback off for the run):** the handshake's
+  90th percentile (30 ms) kept the floor of 5; in play the delay followed the
+  router's 95th percentile (80-180 ms) six times, 5 -> 12 -> 7 -> 12 -> 6 ->
+  9 -> 7, at 3.9% stalled.
+
 ## Paired consoles (Gambatte Dual)
 
 A paired core runs both consoles and the cable between them on each device,

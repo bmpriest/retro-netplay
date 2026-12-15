@@ -54,6 +54,27 @@ static int session_exact_clock(const char* path) {
 	return v;
 }
 
+/* The pair's core selection, which the app makes after deciding rollback:
+ * both devices have the same PCSX installed, and Netplay's own build where
+ * peer_compat says. True if it selected Netplay's build. */
+static bool pair_selects_pcsx(bool peer_compat) {
+	NS_CoreInfo mine[1], theirs[1];
+	memset(mine, 0, sizeof(mine));
+	snprintf(mine[0].core, sizeof(mine[0].core), "pcsx_rearmed");
+	snprintf(mine[0].version, sizeof(mine[0].version), "r25 febf224");
+	snprintf(mine[0].compat_version, sizeof(mine[0].compat_version), "r25 febf224");
+	mine[0].installed = mine[0].compat_available = true;
+	mine[0].machine = 183;
+	theirs[0] = mine[0];
+	if (!peer_compat) {
+		theirs[0].compat_available = false;
+		theirs[0].compat_version[0] = '\0';
+	}
+	CompatPair c;
+	compat_pair(mine, 1, theirs, 1, true, false, 0, &c);
+	return name_in(c.selected, c.count, "pcsx_rearmed");
+}
+
 int main(void) {
 	char dir[] = "/tmp/rollback-agree-XXXXXX";
 	assert(mkdtemp(dir));
@@ -65,21 +86,25 @@ int main(void) {
 	char want_features[40];
 	snprintf(want_features, sizeof(want_features), "netplay_features=%x\n", (unsigned)NPF_LOCAL);
 
-	/* exact: PCSX's auto-exact clock, only with rollback and a guest whose
-	 * core knows it (NPF_PCSX_EXACT_CLOCK, 0x100). */
-	struct { const char* name; bool host_on; const char* guest; int want, exact; } host_cases[] = {
-		{ "host on, guest knows",        true,  "netplay_features=f\n", 1, 0 },
-		{ "host on, guest has the exact clock", true, "netplay_features=1ff\n", 1, 1 },
-		{ "host off, guest has the exact clock", false, "netplay_features=1ff\n", 0, 0 },
-		{ "host off, guest knows",       false, "netplay_features=f\n", 0, 0 },
-		{ "host on, guest v1.1.0",       true,  "gpsp_serial_supported=1\n", 0, 0 },
-		{ "host on, guest without NPF_ROLLBACK", true, "netplay_features=1\n", 0, 0 },
-		{ "host on, guest sent no block", true, NULL, 0, 0 },
+	/* exact: PCSX's auto-exact clock, only with rollback, a guest whose build
+	 * knows it (NPF_PCSX_EXACT_CLOCK, 0x100) and Netplay's PCSX on both, which
+	 * the pair then runs even though their installed PCSX match. */
+	NS_settings()->compatibility_cores = true;
+	struct { const char* name; bool host_on; const char* guest; bool compat; int want, exact; } host_cases[] = {
+		{ "host on, guest knows",        true,  "netplay_features=f\n", true, 1, 0 },
+		{ "host on, guest has the exact clock", true, "netplay_features=1ff\n", true, 1, 1 },
+		{ "host on, exact clock, guest lacks Netplay's PCSX", true, "netplay_features=1ff\n", false, 1, 0 },
+		{ "host off, guest has the exact clock", false, "netplay_features=1ff\n", true, 0, 0 },
+		{ "host off, guest knows",       false, "netplay_features=f\n", true, 0, 0 },
+		{ "host on, guest v1.1.0",       true,  "gpsp_serial_supported=1\n", true, 0, 0 },
+		{ "host on, guest without NPF_ROLLBACK", true, "netplay_features=1\n", true, 0, 0 },
+		{ "host on, guest sent no block", true, NULL, true, 0, 0 },
 	};
 	for (size_t i = 0; i < sizeof(host_cases) / sizeof(host_cases[0]); i++) {
 		NS_settings()->rollback = host_cases[i].host_on;
 		peer_says(host_cases[i].guest);
 		decide_rollback();
+		assert(pair_selects_pcsx(host_cases[i].compat) == (host_cases[i].exact == 1));
 		FILE* f = fopen(conf, "w"); fputs(armed, f); fclose(f);
 		f = fopen(live, "w"); fputs(armed, f); fclose(f);
 		assert(settle_rollback());
@@ -112,6 +137,7 @@ int main(void) {
 		assert(strstr(block, want_features) && !strstr(block, "rollback_chosen="));
 		peer_says(guest_cases[i].host);
 		accept_host_rollback();
+		assert(pair_selects_pcsx(true) == (guest_cases[i].exact == 1));
 		FILE* f = fopen(conf, "w"); fputs(armed, f); fclose(f);
 		f = fopen(live, "w"); fputs(armed, f); fclose(f);
 		assert(settle_rollback());

@@ -210,9 +210,9 @@ static int session_input_delay(const char* path) {
 }
 
 /* Frames of delay the measured link actually needs: one frame per frame of the
- * worst observed round trip, plus one for jitter.
+ * slow end of the observed round trips, plus one for jitter.
  *
- * From the maximum rather than the median, because the window has to survive
+ * From the high end rather than the median, because the window has to survive
  * the spikes. Checked against the measurements in app/netsetup.h, which were
  * taken on these two devices and hand-tuned into NS_INPUT_DELAY_ADHOC/WIFI:
  *
@@ -222,11 +222,17 @@ static int session_input_delay(const char* path) {
  *
  * Sizing from the median would have proposed 2 and 4 for those same links, and
  * the 3-over-AP case is already recorded there as 33-47fps with 63-74% of
- * frames stalled. Returns 0 when nothing has been measured yet. */
-/* Internet sessions size from the 90th percentile of at least a dozen round
- * trips instead: cellular spikes are rarer and far larger than Wi-Fi's, and
- * from the maximum of three, one 314 ms spike among 135 ms ones set 20 frames
- * (333 ms) for a whole River City Ransom session (2026-11-17). */
+ * frames stalled. Returns 0 when nothing has been measured yet.
+ *
+ * Not the maximum of three any more, but the 90th percentile of at least a
+ * dozen: one probe can be far slower than the link. One 314 ms spike among
+ * 135 ms ones set 20 frames (333 ms) for a whole internet River City Ransom
+ * session (2026-11-17); the host of 3-4 players measures just after a guest
+ * joined, when one probe can take 200 ms; and two Bricks over ad hoc with
+ * 2-4 ms round trips took one 88-209 ms probe while both loaded Crash Team
+ * Racing, which made lockstep run at delay 7-14 (2026-12-14). The app's
+ * transport floor still stands under it, and the delay adapts in play from
+ * the 95th percentile (link_delay_proposal). */
 static int delay_for_rtt(uint32_t us) {
 	long delay = ((long)us + 16700 - 1) / 16700 + 1;
 	if (delay < 2) delay = 2;
@@ -234,56 +240,30 @@ static int delay_for_rtt(uint32_t us) {
 	return (int)delay;
 }
 
-static bool rtt_wants_percentile(void) {
-	return NetLink_isInternet() || roster.players > 2;
-}
-
 static int rtt_proposed_delay(void) {
-	uint32_t max_us = 0, median_us = 0;
+	uint32_t max_us = 0, median_us = 0, p90 = 0;
 	unsigned samples = 0;
 	if (!NetLink_rttStats(&median_us, &max_us, &samples)) return 0;
-	/* Internet sessions, and 3-4 players (the host measures just after a
-	 * guest joined the network, when one probe can take 200 ms): a
-	 * percentile of more samples, not the worst of three. */
-	if (rtt_wants_percentile()) {
-		uint32_t p90 = 0;
-		NetLink_rttPercentile(90, &p90, NULL);
-		int d = delay_for_rtt(p90);
-		shim_log("link rtt over %u samples: median %u.%ums, p90 %u.%ums, max %u.%ums -> delay %d (%s: from p90)\n",
-		         samples, median_us / 1000, (median_us % 1000) / 100, p90 / 1000, (p90 % 1000) / 100,
-		         max_us / 1000, (max_us % 1000) / 100, d,
-		         NetLink_isInternet() ? "internet" : "3-4 players");
-		return d;
-	}
-	long frames = ((long)max_us + 16700 - 1) / 16700;
-	long delay = frames + 1;
-	if (delay < 2) delay = 2;
-	if (delay > 20) delay = 20;
-	shim_log("link rtt over %u samples: median %u.%ums, max %u.%ums -> delay %ld\n",
-	         samples, median_us / 1000, (median_us % 1000) / 100,
-	         max_us / 1000, (max_us % 1000) / 100, delay);
-	return (int)delay;
+	NetLink_rttPercentile(90, &p90, NULL);
+	int d = delay_for_rtt(p90);
+	shim_log("link rtt over %u samples: median %u.%ums, p90 %u.%ums, max %u.%ums -> delay %d (%s: from p90)\n",
+	         samples, median_us / 1000, (median_us % 1000) / 100, p90 / 1000, (p90 % 1000) / 100,
+	         max_us / 1000, (max_us % 1000) / 100, d,
+	         NetLink_isInternet() ? "internet" : roster.players > 2 ? "3-4 players" : "LAN");
+	return d;
 }
 
-/* Propose once this many round trips have arrived. A maximum needs more than
- * one sample to mean anything; three keeps startup well under a second. */
-#define RTT_MIN_SAMPLES 3
-/* ...or give up after this. It was 1 s, but a lost probe holds the next for
- * netlink's RTT_LOST_MS (1.5 s), so a link that lost its first had no samples
- * yet and kept the floor; on a healthy link three arrive in ~300 ms. */
-#define RTT_SETTLE_MS 4000
-
-/* Internet sessions wait for a percentile's worth: about 1.5 s of probes. */
-#define RTT_MIN_SAMPLES_INET 12
-#define RTT_SETTLE_MS_INET   6000   /* 3 s settled on 2 samples of a 752 ms startup spike */
+/* Propose once a percentile's worth of round trips has arrived: about 1.5 s
+ * of probes. Or give up after RTT_SETTLE_MS and use what there is: a lost
+ * probe holds the next for netlink's RTT_LOST_MS (1.5 s), and 3 s settled on
+ * 2 samples of a 752 ms internet startup spike. */
+#define RTT_MIN_SAMPLES 12
+#define RTT_SETTLE_MS   6000
 
 static bool rtt_settled(const struct timeval* since) {
 	unsigned samples = 0;
 	NetLink_rttStats(NULL, NULL, &samples);
-	long ms = elapsed_ms(since);
-	if (rtt_wants_percentile())
-		return samples >= RTT_MIN_SAMPLES_INET || ms >= RTT_SETTLE_MS_INET;
-	return samples >= RTT_MIN_SAMPLES || ms >= RTT_SETTLE_MS;
+	return samples >= RTT_MIN_SAMPLES || elapsed_ms(since) >= RTT_SETTLE_MS;
 }
 
 /* Both sides adopt the higher proposal. Order-independent and needs no extra

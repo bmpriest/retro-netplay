@@ -2114,6 +2114,12 @@ static uint32_t peer_features(void) {
  * rollback, and leaves it when it cannot keep up. */
 static bool rollback_chosen;
 static bool rollback_decided;   /* the host's manifest carries rollback_chosen */
+/* PlayStation rollback runs Netplay's own PCSX on both devices: its loads are
+ * exact and it has the clock whose rounding a load cannot change
+ * (cores/patches/rollback/pcsx-rearmed-00*). Set by compat_pair when it
+ * selects that build for the reason, and only then is pcsx_exact_clock
+ * written: a stock PCSX of the same revision would ignore the clock. */
+static bool pcsx_rollback_compat;
 
 static void decide_rollback(void) {
 	bool peer_knows = (peer_features() & NPF_ROLLBACK) != 0;
@@ -2150,8 +2156,7 @@ static bool write_rollback_file(const char* path) {
 	fprintf(out, "rollback=%d\n", rollback_chosen ? 1 : 0);
 	/* PlayStation rollback runs the CPU at a clock whose cycle rounding a
 	 * load cannot change (NPF_PCSX_EXACT_CLOCK); both cores must know it. */
-	fprintf(out, "pcsx_exact_clock=%d\n",
-	        rollback_chosen && (peer_features() & NPF_PCSX_EXACT_CLOCK) ? 1 : 0);
+	fprintf(out, "pcsx_exact_clock=%d\n", pcsx_rollback_compat ? 1 : 0);
 	fclose(in);
 	if (fclose(out) != 0 || rename(tmp, path) != 0) {
 		remove(tmp);
@@ -2604,6 +2609,11 @@ static void compat_pair(NS_CoreInfo* mine, int mn, NS_CoreInfo* theirs, int tn,
 	memset(out, 0, sizeof(*out));
 	bool enabled = NS_settings()->compatibility_cores && peer_enabled;
 	bool forced = enabled && (NS_settings()->force_compatibility || peer_force);
+	/* Both devices decide this alike: rollback is the host's choice, which the
+	 * guest has accepted by now, and both builds must know the exact clock
+	 * (an older one would keep its installed PCSX). */
+	bool pcsx_rollback = rollback_chosen && (peer_features() & NPF_PCSX_EXACT_CLOCK);
+	pcsx_rollback_compat = false;
 
 	for (size_t i = 0; i < sizeof(MANIFEST_CORES) / sizeof(MANIFEST_CORES[0]); i++) {
 		NS_CoreInfo* a = find_core(mine, mn, MANIFEST_CORES[i]);
@@ -2617,6 +2627,13 @@ static void compat_pair(NS_CoreInfo* mine, int mn, NS_CoreInfo* theirs, int tn,
 				ns_log("%s: testing override requested but no common packaged core exists\n",
 				       MANIFEST_CORES[i]);
 			}
+			continue;
+		}
+		if (enabled && pcsx_rollback && !strcmp(MANIFEST_CORES[i], "pcsx_rearmed") &&
+		    compatibility_builds_match(a, b)) {
+			snprintf(out->selected[out->count++], sizeof(out->selected[0]), "%s", MANIFEST_CORES[i]);
+			pcsx_rollback_compat = true;
+			ns_log("%s: rollback chosen; both will use Netplay's build\n", MANIFEST_CORES[i]);
 			continue;
 		}
 		if (installed_builds_match(MANIFEST_CORES[i], a, b)) {

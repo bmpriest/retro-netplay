@@ -86,6 +86,8 @@ static int      rb_peer_lead;           /* the peer's, from its newest input */
 static unsigned rb_hold_frames;
 #define RB_HOLD_MAX 4
 static unsigned rb_sync_ticks;
+static int      rb_lead_x10;            /* the last second's lead, tenths of a frame */
+static int      rb_lead_x10_max = -1000; /* this report's largest */
 static unsigned rb_poor_reports;
 static int      rb_probed;
 static uint32_t rb_stat_rollbacks, rb_stat_replayed, rb_stat_deepest, rb_stat_predicted;
@@ -325,6 +327,8 @@ static void rb_consider_offer(void) {
 	rb_fp = rb_dual ? &dual_frame : &netplay_frame;
 	if (ra_mode || armgba_together || (dual_link_mode && !rb_dual))
 		why = dual_link_mode ? "rollback is not measured for this paired core" : "not a plain shared-screen session";
+	else if (core_is_pcsx() && !(pcsx_exact_clock && pcsx_netplay_build()))
+		why = "PlayStation rollback runs only on Netplay's PCSX at the exact clock";
 	else if (!rb_alloc()) why = "the state is too large to save every frame";
 	if (!why) {
 		uint64_t best = UINT64_MAX;
@@ -796,7 +800,9 @@ static bool rb_hold_for_peer(void) {
 	rb_sync_peer_sum += rb_peer_lead;
 	if (++rb_sync_ticks < RB_SYNC_WINDOW) return false;
 	rb_sync_ticks = 0;
-	long frames = (rb_sync_sum - rb_sync_peer_sum) / (2 * RB_SYNC_WINDOW);
+	rb_lead_x10 = (int)((rb_sync_sum - rb_sync_peer_sum) * 10 / (2 * RB_SYNC_WINDOW));
+	if (rb_lead_x10 > rb_lead_x10_max) rb_lead_x10_max = rb_lead_x10;
+	long frames = rb_lead_x10 / 10;
 	if (frames < 1) return false;
 	rb_hold_frames = (unsigned)(frames > RB_HOLD_MAX ? RB_HOLD_MAX : frames) - 1;
 	return true;
@@ -807,11 +813,13 @@ static void rb_report(void) {
 	int window = rb_window();
 	shim_log("rollback: %u rollbacks, %u frames replayed (deepest %u), %u predicted, "
 	         "%u held, window %d, run %u replay %u save %u load %u us, worst tick %u us, "
-	         "budget %d%%, %u late, saved %u of %u frames run\n",
+	         "budget %d%%, %u late, saved %u of %u frames run, lead %s%d.%d max %s%d.%d\n",
 	         rb_stat_rollbacks, rb_stat_replayed, rb_stat_deepest, rb_stat_predicted,
 	         rb_stat_holds, window, rb_us_run, rb_us_replay, rb_us_save, rb_us_load,
 	         rb_stat_tick_max, rb_stretching() ? rb_stretch_pct : rb_budget_pct, rb_stat_late,
-	         rb_stat_saves, rb_stat_ran);
+	         rb_stat_saves, rb_stat_ran,
+	         rb_lead_x10 < 0 ? "-" : "", abs(rb_lead_x10) / 10, abs(rb_lead_x10) % 10,
+	         rb_lead_x10_max < 0 ? "-" : "", abs(rb_lead_x10_max) / 10, abs(rb_lead_x10_max) % 10);
 	/* Off: rollbacks this report at the base budget stand for the late frames
 	 * the stretch would have made. Quiet long enough and it comes back. */
 	if (!rb_stretch_on && rb_stretch_pct > rb_budget_pct) {
@@ -836,6 +844,7 @@ static void rb_report(void) {
 	rb_stat_rollbacks = rb_stat_replayed = rb_stat_deepest = rb_stat_predicted = 0;
 	rb_stat_holds = rb_stat_tick_max = rb_stat_late = 0;
 	rb_stat_saves = rb_stat_ran = 0;
+	rb_lead_x10_max = -1000;
 }
 
 /* One frontend frame of a rollback session, from input sampling to the core

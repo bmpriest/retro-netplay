@@ -31,6 +31,14 @@ static int core_is_mgba(void) {
 	return info.library_name && contains_ci(info.library_name, "mgba");
 }
 
+/* The launcher routed Netplay's compatibility build (core-route.sh), the one
+ * with exact loads and the exact clock; a stock PCSX of the same revision
+ * reports the same name and version. */
+static bool pcsx_netplay_build(void) {
+	const char* e = getenv("NETPLAY_COMPAT_CORE");
+	return e && !strcmp(e, "1");
+}
+
 static int core_is_pcsx(void) {
 	struct retro_system_info info;
 	memset(&info, 0, sizeof(info));

@@ -431,8 +431,10 @@ echo "== losing every copy of one input is recovered by retransmit request"
 # cannot cover it. The host must ask for it again (CMD_INPUT_REQUEST) and
 # the client must resend it from the inputs it still holds.
 PORT51=$((PORT + 22))
-printf 'role=host\nport=%s\nmode=netplay\n'                    "$PORT51" > "$OUT/h51.session"
-printf 'role=client\nport=%s\npeer=127.0.0.1\nmode=netplay\n' "$PORT51" > "$OUT/c51.session"
+# A pinned delay: the dropped datagrams include the round-trip probes, and an
+# auto delay would spend the short run settling on them.
+printf 'role=host\nport=%s\nmode=netplay\ninput_delay=3\n'                    "$PORT51" > "$OUT/h51.session"
+printf 'role=client\nport=%s\npeer=127.0.0.1\nmode=netplay\ninput_delay=3\n' "$PORT51" > "$OUT/c51.session"
 
 HARNESS_BUTTONS=17 NETPLAY_REAL_CORE="$OUT/fake_libretro.so" NETPLAY_SESSION="$OUT/h51.session" \
 	"$OUT/harness" "$SHIM" 400 10 > "$OUT/h51.log" 2>&1 &
