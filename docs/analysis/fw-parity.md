@@ -161,9 +161,6 @@ Closed 2026-12-15:
 - **A7**: a session has a notification with End or Leave, from a foreground
   service; a host also holds the CPU and Wi-Fi awake (75 s with the screen off,
   on USB power; not yet on battery, or on Android 13's permission prompt).
-- **A16**: not a Netplay gap. The host list showed a muOS host in 1 of 15
-  samples behind a Smart Pro S's access point and 6 of 6 behind a Brick's.
-  There is still no join by address.
 
 Wrong today:
 
@@ -173,6 +170,12 @@ Wrong today:
 - **A15. Cheats in a session** (S). The shim's `retro_cheat_set` passes
   through on every firmware, and Strudel's menu offers them, so one device's
   cheat can desync the game.
+- **A16. The host list is patchy on an access point** (M). A muOS host showed
+  in 1 of 15 samples behind a Smart Pro S's access point, and behind a Brick's
+  in 6 of 6, then 11 of 30. The Brick hears every broadcast and logs
+  "Multicast delivery timeout" passing them on. A low-latency Wi-Fi lock
+  changed nothing (10 of 30). Needs something other than broadcast: a unicast
+  probe, or join by address.
 - **A17. Android hosts without rollback** (S). `NetplayController.write`
   defaults `rollback` to 0, and the host decides: River City Ransom ran at
   83 ms of delay with Android hosting and 33 ms with muOS hosting.
