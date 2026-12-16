@@ -152,9 +152,11 @@ session wrong rather than incomplete:
 
 - **An Android host's app restart strands its guests** (A3).
 - **Cheats reach the core during a session** (A15, every firmware).
-- **Netplay stops any hostapd and udhcpd, not only its own** (H3, every
-  firmware): never host, end or turn it off on a device serving DevBridge's
-  network.
+- **A release install stops any hostapd and udhcpd, not only its own** (H3,
+  every firmware; fixed for Netplay-Beta): never host, end or turn release
+  Netplay off on a device serving DevBridge's network.
+- **A leave or end takes 30 s to show in the other player's game** (H4, every
+  firmware).
 - **`make app-muos` fails for tg5040** (M2).
 
 ## Platforms

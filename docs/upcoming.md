@@ -112,6 +112,10 @@ while its own menu is open. A panel beside that menu (session status, end
 session, rejoin) needs a narrow MinArch hook. Do not read `/dev/input` behind
 the frontend's back from inside a game.
 
+Strudel has that panel (players, End or Leave). Still wanted from the shim on
+every firmware: hear a leave or an end over the session link and say so at
+once, instead of 30 s of "Waiting for other player" (fw-parity H4).
+
 ### PlayStation memory card 2
 
 Card 2 is disabled during sessions so the guest cannot persist anything. A

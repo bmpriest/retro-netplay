@@ -1,8 +1,8 @@
 # Firmware parity
 
 NextUI, spruce, Onion/RedOnion, muOS and Android (Strudel), as of 2026-12-15,
-evening: Netplay `fw/expansion` at e95d273, Strudel `main` at ceb58adb. Read
-from source and earlier test notes, plus one device run that day: an RG Rotate
+night: Netplay `fw/expansion` at 9b96c7d, Strudel `main` at fc830e8a. Read
+from source and earlier test notes, plus device runs that day: an RG Rotate
 (Android 12) and an RG35XX H (muOS 2606, Pickles) on DevBridge's network.
 
 It gets more detailed as it goes. Stop reading when you have what you need.
@@ -10,8 +10,8 @@ It gets more detailed as it goes. Stop reading when you have what you need.
 ## The short version
 
 **NextUI and spruce are complete. Onion is close. muOS and Android now play
-each other (River City Ransom, 5 minutes, 59.8 fps, no desync), but that is
-one game on one pair.**
+each other in both directions (`rcr.test`: 60.1 fps, no stalls, no desync),
+but that is one game on one pair.**
 
 | | State | Biggest things missing |
 |---|---|---|
@@ -19,14 +19,15 @@ one game on one pair.**
 | **spruce** | Shipped, at parity | Only NextUI's overlay extras |
 | **Onion / RedOnion** | Shipped, experimental | Game invitations; N64; proven DS |
 | **muOS** | Early: one device, two games | Invitations; DS; TrimUI devices; nearly all testing |
-| **Android** | In progress: two-player LAN | Invitations; internet play; about half the link systems; a session notification; wider testing |
+| **Android** | In progress: two-player LAN | Invitations; internet play; about half the link systems; wider testing |
 
 Next:
 
-1. The test harness still can't drive muOS (**T1**); the run above was by hand.
-2. On a device serving someone else's access point, Netplay kills it (**H3**).
-   Don't host, end or turn off Netplay on such a device.
-3. Cheats reach the core during a session (**A15**).
+1. Cheats reach the core during a session (**A15**).
+2. When a player leaves or the host ends mid-game, the other game waits 30 s
+   before it says so (**H4**).
+3. On a device serving someone else's access point, a **release** install still
+   kills it (**H3**). Netplay-Beta no longer does.
 
 ## Highlights at a glance
 
@@ -43,17 +44,17 @@ Next:
 | Internet play (beta) | Yes | Yes | Yes | Untested | No |
 | USB cable | Yes | Yes | - | Untested | - |
 | Game invitations | Yes | Yes | No | No | No |
-| Session survives the app closing | Yes | Yes | Yes | Yes | Part |
+| Session survives the app closing | Yes | Yes | Yes | Yes | Part: kept by its notification, not across a restart (A3) |
 | Feels native to the firmware | Yes | Yes | Yes | Part | Part |
 
 ## Closing the gaps, in order
 
 | Step | Gaps | Done when |
 |---|---|---|
-| 1. Make the pair repeatable | T1 | `run.sh` passes River City Ransom, Android against muOS |
-| 2. Finish session correctness | A3, A15, H3 | Restart keeps guests; cheats are off; only Netplay's own AP is ever stopped |
+| 1. Make the pair repeatable | T1: done | `run.sh` passes River City Ransom, Android against muOS |
+| 2. Finish session correctness | A3, A15, A17, H3, H4 | Restart keeps guests; cheats are off; only Netplay's own AP is ever stopped |
 | 3. Prove muOS and Android | M1-M4 | The smoke suite passes both directions, on Pickles and RetroArch |
-| 4. Finish the Android feel | A6, A7 | Translatable text; a session notification |
+| 4. Finish the Android feel | A6 | Translatable text |
 | 5. Invitations everywhere | A8, M5, O1 | A game started on any firmware prompts on the other four |
 | 6. Widen Android | A9, A11, A12 | Internet play and the missing cores |
 | 7. The long tail | Everything else | As wanted |
@@ -80,12 +81,13 @@ Next:
 | Feature | NextUI | spruce | Onion | muOS | Android |
 |---|---|---|---|---|---|
 | Cores agreed per session | Yes | Yes | Yes | Yes | Yes |
-| Host end reaches guests | Yes | Yes | Yes | Untested | Yes |
+| Host end reaches guests | Yes | Yes | Yes | Yes | Yes |
 | Host can end and host again | Yes | Yes | Yes | Untested | Yes; not across an app restart (A3) |
 | View the session's cores | Yes | Yes | Yes | Untested | Yes |
 | Player list | Yes | Yes | Yes | Untested | Yes; tested with two |
-| Peer lost: wait, solo or exit | Yes | Yes | Yes | Untested | Untested |
-| Rollback | Yes | Yes | Yes | Untested | Untested |
+| Peer lost: wait, solo or exit | Yes | Yes | Yes | Yes: the prompt | Yes: rejoin into a running game |
+| Session controls in the game's menu | No | No | No | No | Yes |
+| Rollback | Yes | Yes | Yes | Yes | Part: as a guest; off when it hosts (A17) |
 | RetroArch host protocol | Yes | Yes | Yes | Untested | No |
 | Guest's save protected | Yes | Yes | Yes | Untested | Untested |
 | Saves follow the player's core | - | Yes | Yes | Untested | Untested |
@@ -101,7 +103,7 @@ Next:
 | Onboarding and What's New | Yes | Yes | Yes | Untested | No |
 | Run checks | Yes | Yes | Yes | Untested | Part: its own short list |
 | Translations | - | - | - | - | No, though Strudel has Crowdin |
-| Quick menu, status icon, Game Switcher | Yes | - | - | - | Menu and icon |
+| Quick menu, status icon, Game Switcher | Yes | - | - | - | Menu, icon and notification |
 | In a release | Yes | Yes | Yes | No | No |
 
 ### Systems
@@ -135,11 +137,9 @@ Size: **S** is hours, **M** a day or two, **L** more.
 
 ### Testing Android against muOS
 
-- **T1. The harness doesn't know muOS** (M). `testing/devbridge/run.sh`
-  `platform_of` looks only under `/mnt/SDCARD` and stops with "no Netplay".
-  `check.sh`, `sync.sh` and `quit.sh` don't know muOS's paths or Pickles.
-  `ctl.sh` and DevBridge already do.
-Closed 2026-12-15: **T2** (both PlayStation cores rebuilt with main's patches;
+Closed 2026-12-15: **T1** (`run.sh` drives muOS; `rcr.test` passes with either
+device hosting. Its Android screen check used to pass on the title screen).
+Also closed 2026-12-15: **T2** (both PlayStation cores rebuilt with main's patches;
 no PlayStation session run since) and **T3** (Strudel's submodule follows
 `fw/expansion`).
 
@@ -158,6 +158,12 @@ Closed 2026-12-15:
 - Found on the devices and fixed: **joining any host failed** (no
   `session.conf`; this report had it as working), a second session counted the
   last one's guest, and Save State in a session deleted the oldest slot.
+- **A7**: a session has a notification with End or Leave, from a foreground
+  service; a host also holds the CPU and Wi-Fi awake (75 s with the screen off,
+  on USB power; not yet on battery, or on Android 13's permission prompt).
+- **A16**: not a Netplay gap. The host list showed a muOS host in 1 of 15
+  samples behind a Smart Pro S's access point and 6 of 6 behind a Brick's.
+  There is still no join by address.
 
 Wrong today:
 
@@ -167,18 +173,15 @@ Wrong today:
 - **A15. Cheats in a session** (S). The shim's `retro_cheat_set` passes
   through on every firmware, and Strudel's menu offers them, so one device's
   cheat can desync the game.
-- **A16. The host list is patchy on an access point** (M). A muOS host showed
-  in 1 of 15 samples on DevBridge's network: its broadcasts mostly don't
-  arrive. There is no join by address.
+- **A17. Android hosts without rollback** (S). `NetplayController.write`
+  defaults `rollback` to 0, and the host decides: River City Ransom ran at
+  83 ms of delay with Android hosting and 33 ms with muOS hosting.
 
 Not Android enough:
 
 - **A6. English only** (M). The Netplay screens' text is hard-coded outside
   `strings.xml`, so Crowdin never sees it. (The nickname now uses Strudel's
   own keyboard.)
-- **A7. No presence outside Strudel** (M). No foreground service or
-  notification, so Android may kill a hosted session, and there is no way to
-  see or end one from elsewhere.
 
 Missing:
 
@@ -201,7 +204,7 @@ Run so far: an RG35XX H on 2606 with Pickles, in Streets of Rage 2 with a
 NextUI Brick and River City Ransom with an Android RG Rotate. RetroArch on
 muOS has never run a session.
 
-- **M1. Smoke suite** (M, needs T1). Link and paired cores, both runtimes,
+- **M1. Smoke suite** (M). Link and paired cores, both runtimes,
   saves, and Wi-Fi restore.
 - **M2. TrimUI doesn't build** (M). `make app-muos` fails for tg5040, which is
   in its default platforms: `app/muos/stage-platform.sh` only knows the H700's
@@ -253,11 +256,22 @@ muOS has never run a session.
 
 ### Every handheld
 
-- **H3. Netplay stops any access point** (M). `hotspot_processes_alive` is
-  `pidof hostapd` or `udhcpd`, and `NS_hotspotStop` then kills them by name.
-  Host over Wi-Fi, End and Off all get there. On a device serving DevBridge's
-  network that strands every device on it. Found by reading; deliberately
-  not run.
+- **H3. A release install stops any access point** (S). It finds `hostapd` and
+  `udhcpd` by name, so Host over Wi-Fi, End, Off and Restore Wi-Fi kill another
+  app's, such as DevBridge's, and strand every device on it. Fixed for
+  Netplay-Beta (e284baf): it touches only daemons on Netplay's own config, and
+  refuses ad hoc, driver reload and restore while another app serves a
+  network. Verified on a spruce Brick serving DevBridge's network. For
+  release, drop the `is_beta_pak()` conditions. One path remains in Beta: a
+  NextUI guest of an ad hoc session restarts `wpa_supplicant` by name when it
+  leaves, which would stop another app's supplicant-served AP started since.
+- **H4. A session's end is slow to show in a game** (M). The shim never learns
+  that a player left or the session ended: the other game says "Waiting for
+  other player" for 30 s, then offers Wait, Solo or Exit. The session link
+  knows within 3 s. Strudel covers only a guest hearing the host's end.
+- **H5. The wrong address shown on a device serving a network** (S). A Brick
+  serving DevBridge's 10.44.0.1 said "Hosting on 192.168.0.143", its house
+  address; joining 10.44.0.1 works.
 
 ### Every handheld, with an Android host
 
